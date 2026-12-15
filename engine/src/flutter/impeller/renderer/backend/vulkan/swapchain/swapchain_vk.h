@@ -8,7 +8,10 @@
 #include <memory>
 
 #include "flutter/fml/build_config.h"
+#include "flutter/fml/synchronization/waitable_event.h"
+#include "impeller/core/gpu_submission_tracker.h"
 #include "impeller/geometry/size.h"
+#include "impeller/renderer/backend/vulkan/context_vk.h"
 #include "impeller/renderer/backend/vulkan/vk.h"
 #include "impeller/renderer/command_buffer.h"
 #include "impeller/renderer/context.h"
@@ -16,9 +19,14 @@
 
 #if FML_OS_ANDROID
 #include "impeller/toolkit/android/native_window.h"
+#include "impeller/toolkit/android/surface_transaction.h"
 #endif  // FML_OS_ANDROID
 
 namespace impeller {
+
+#if FML_OS_ANDROID
+using CreateTransactionCB = std::function<android::SurfaceTransaction()>;
+#endif  // FML_OS_ANDROID
 
 //------------------------------------------------------------------------------
 /// @brief      A swapchain that adapts to the underlying surface going out of
@@ -38,6 +46,7 @@ class SwapchainVK {
   static std::shared_ptr<SwapchainVK> Create(
       const std::shared_ptr<Context>& context,
       ANativeWindow* window,
+      const CreateTransactionCB& cb,
       bool enable_msaa = true);
 #endif  // FML_OS_ANDROID
 
@@ -63,6 +72,18 @@ class SwapchainVK {
  protected:
   SwapchainVK();
 };
+
+/// Submits [submit_info] on [context]'s graphics queue through [FenceWaiterVK].
+/// When the GPU finishes, [submission] is marked complete in
+/// [GpuSubmissionTracker] and the returned event is signaled so the swapchain
+/// can synchronize frame reuse without an extra queue submit or fence wait on
+/// the raster thread.
+///
+/// Returns `nullptr` if fence creation or submission fails.
+std::shared_ptr<fml::ManualResetWaitableEvent> SubmitSwapchainCommandBuffer(
+    const ContextVK& context,
+    const vk::SubmitInfo& submit_info,
+    PendingGpuSubmission submission);
 
 }  // namespace impeller
 

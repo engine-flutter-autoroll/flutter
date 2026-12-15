@@ -11,11 +11,7 @@ class GenL10nProject extends Project {
   GenL10nProject({required this.useNamedParameters});
 
   @override
-  Future<void> setUpIn(
-    Directory dir, {
-    bool useDeferredLoading = false,
-    bool useSyntheticPackage = false,
-  }) {
+  Future<void> setUpIn(Directory dir, {bool useDeferredLoading = false, bool generateMain = true}) {
     this.dir = dir;
     writeFile(fileSystem.path.join(dir.path, 'lib', 'l10n', 'app_en.arb'), appEn);
     writeFile(fileSystem.path.join(dir.path, 'lib', 'l10n', 'app_en_CA.arb'), appEnCa);
@@ -28,17 +24,13 @@ class GenL10nProject extends Project {
     writeFile(fileSystem.path.join(dir.path, 'lib', 'l10n', 'app_zh_Hant_TW.arb'), appZhHantTw);
     writeFile(
       fileSystem.path.join(dir.path, 'l10n.yaml'),
-      l10nYaml(
-        useDeferredLoading: useDeferredLoading,
-        useSyntheticPackage: useSyntheticPackage,
-        useNamedParameters: useNamedParameters,
-      ),
+      l10nYaml(useDeferredLoading: useDeferredLoading, useNamedParameters: useNamedParameters),
     );
-    return super.setUpIn(dir);
+    return super.setUpIn(dir, generateMain: generateMain);
   }
 
   @override
-  final String pubspec = '''
+  final pubspec = '''
 name: test_l10n_project
 environment:
   sdk: ^3.7.0-0
@@ -49,6 +41,9 @@ dependencies:
   flutter_localizations:
     sdk: flutter
   intl: any # Pick up the pinned version from flutter_localizations
+
+flutter:
+  generate: true
 ''';
 
   String? _main;
@@ -58,7 +53,7 @@ dependencies:
 
   final bool useNamedParameters;
 
-  final String appEn = r'''
+  final appEn = r'''
 {
   "@@locale": "en",
 
@@ -433,14 +428,14 @@ dependencies:
 }
 ''';
 
-  final String appEnCa = r'''
+  final appEnCa = r'''
 {
   "@@locale": "en_CA",
   "helloWorld": "CA Hello World"
 }
 ''';
 
-  final String appEnGb = r'''
+  final appEnGb = r'''
 {
   "@@locale": "en_GB",
   "helloWorld": "GB Hello World"
@@ -450,7 +445,7 @@ dependencies:
   // All these messages are the template language's message with 'ES - '
   // appended. This makes validating test behavior easier. The interpolated
   // messages are different where applicable.
-  final String appEs = r'''
+  final appEs = r'''
 {
   "@@locale": "es",
   "helloWorld": "ES - Hello world",
@@ -482,7 +477,7 @@ dependencies:
 }
 ''';
 
-  final String appEs419 = r'''
+  final appEs419 = r'''
 {
   "@@locale": "es_419",
   "helloWorld": "ES 419 - Hello World",
@@ -490,7 +485,7 @@ dependencies:
 }
 ''';
 
-  final String appZh = r'''
+  final appZh = r'''
 {
   "@@locale": "zh",
   "helloWorld": "你好世界",
@@ -499,21 +494,21 @@ dependencies:
 }
 ''';
 
-  final String appZhHans = r'''
+  final appZhHans = r'''
 {
   "@@locale": "zh_Hans",
   "helloWorld": "简体你好世界"
 }
   ''';
 
-  final String appZhHant = r'''
+  final appZhHant = r'''
 {
   "@@locale": "zh_Hant",
   "helloWorld": "繁體你好世界"
 }
   ''';
 
-  final String appZhHantTw = r'''
+  final appZhHantTw = r'''
 {
   "@@locale": "zh_Hant_TW",
   "helloWorld": "台灣繁體你好世界"
@@ -1089,19 +1084,11 @@ void main() {
   );
 }''';
 
-  String l10nYaml({
-    required bool useDeferredLoading,
-    required bool useSyntheticPackage,
-    required bool useNamedParameters,
-  }) {
-    String l10nYamlString = '';
+  String l10nYaml({required bool useDeferredLoading, required bool useNamedParameters}) {
+    var l10nYamlString = '';
 
     if (useDeferredLoading) {
       l10nYamlString += 'use-deferred-loading: true\n';
-    }
-
-    if (!useSyntheticPackage) {
-      l10nYamlString += 'synthetic-package: false\n';
     }
 
     if (useNamedParameters) {
@@ -1110,4 +1097,97 @@ void main() {
 
     return l10nYamlString;
   }
+}
+
+class MaterialUiGenL10nProject extends Project {
+  @override
+  Future<void> setUpIn(Directory dir, {bool generateMain = true}) {
+    this.dir = dir;
+    writeFile(fileSystem.path.join(dir.path, 'l10n.yaml'), '');
+    writeFile(fileSystem.path.join(dir.path, 'lib', 'l10n', 'app_en.arb'), _appEn);
+    writeFile(fileSystem.path.join(dir.path, 'lib', 'l10n', 'app_es.arb'), _appEs);
+    return super.setUpIn(dir, generateMain: generateMain);
+  }
+
+  static const _appEn = '''
+{
+  "@@locale": "en",
+  "helloWorld": "Hello World"
+}
+''';
+
+  static const _appEs = '''
+{
+  "@@locale": "es",
+  "helloWorld": "Hola Mundo"
+}
+''';
+
+  @override
+  final pubspec = '''
+name: test_material_ui_l10n_project
+environment:
+  sdk: ^3.7.0-0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  material_ui: ^1.1.0
+
+flutter:
+  uses-material-design: true
+  generate: true
+''';
+
+  @override
+  final main = r'''
+import 'package:material_ui/material_ui.dart';
+
+import 'l10n/app_localizations.dart';
+
+void main() {
+  runApp(
+    const MaterialApp(
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      home: _Home(),
+    ),
+  );
+}
+
+class _Home extends StatelessWidget {
+  const _Home();
+
+  @override
+  Widget build(BuildContext context) {
+    final results = <String>[];
+    return Column(
+      children: <Widget>[
+        for (final String code in <String>['en', 'es'])
+          Localizations.override(
+            context: context,
+            locale: Locale(code),
+            child: Builder(
+              builder: (BuildContext context) {
+                final AppLocalizations appL10n = AppLocalizations.of(context)!;
+                final MaterialLocalizations materialL10n = MaterialLocalizations.of(context);
+                results.add('$code (${appL10n.helloWorld} / ${materialL10n.okButtonLabel})');
+                return const SizedBox.shrink();
+              },
+            ),
+          ),
+        Builder(
+          builder: (BuildContext context) {
+            for (final String result in results) {
+              debugPrint('#l10n $result');
+            }
+            debugPrint('#l10n END');
+            return const SizedBox.shrink();
+          },
+        ),
+      ],
+    );
+  }
+}
+''';
 }

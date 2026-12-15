@@ -35,10 +35,16 @@ void PlatformView::DispatchPointerDataPacket(
   delegate_.OnPlatformViewDispatchPointerDataPacket(std::move(packet));
 }
 
-void PlatformView::DispatchSemanticsAction(int32_t node_id,
+HitTestResponse PlatformView::HitTest(int64_t view_id,
+                                      const flutter::PointData offset) {
+  return delegate_.OnPlatformViewHitTest(view_id, offset);
+}
+
+void PlatformView::DispatchSemanticsAction(int64_t view_id,
+                                           int32_t node_id,
                                            SemanticsAction action,
                                            fml::MallocMapping args) {
-  delegate_.OnPlatformViewDispatchSemanticsAction(node_id, action,
+  delegate_.OnPlatformViewDispatchSemanticsAction(view_id, node_id, action,
                                                   std::move(args));
 }
 
@@ -78,6 +84,10 @@ void PlatformView::NotifyCreated() {
   delegate_.OnPlatformViewCreated(std::move(surface));
 }
 
+void PlatformView::NotifyCreatedDeferred(SurfaceFactory surface_factory) {
+  delegate_.OnPlatformViewCreatedDeferred(std::move(surface_factory));
+}
+
 void PlatformView::NotifyDestroyed() {
   delegate_.OnPlatformViewDestroyed();
 }
@@ -97,6 +107,10 @@ void PlatformView::RemoveView(int64_t view_id, RemoveViewCallback callback) {
   delegate_.OnPlatformViewRemoveView(view_id, std::move(callback));
 }
 
+void PlatformView::SendViewFocusEvent(const ViewFocusEvent& event) {
+  delegate_.OnPlatformViewSendViewFocusEvent(event);
+}
+
 sk_sp<GrDirectContext> PlatformView::CreateResourceContext() const {
   FML_DLOG(WARNING) << "This platform does not set up the resource "
                        "context on the IO thread for async texture uploads.";
@@ -109,20 +123,23 @@ std::shared_ptr<impeller::Context> PlatformView::GetImpellerContext() const {
 
 void PlatformView::ReleaseResourceContext() const {}
 
-PointerDataDispatcherMaker PlatformView::GetDispatcherMaker() {
-  return [](DefaultPointerDataDispatcher::Delegate& delegate) {
-    return std::make_unique<DefaultPointerDataDispatcher>(delegate);
-  };
-}
-
 fml::WeakPtr<PlatformView> PlatformView::GetWeakPtr() const {
   return weak_factory_.GetWeakPtr();
 }
 
 void PlatformView::UpdateSemantics(
+    int64_t view_id,
     SemanticsNodeUpdates update,  // NOLINT(performance-unnecessary-value-param)
     // NOLINTNEXTLINE(performance-unnecessary-value-param)
     CustomAccessibilityActionUpdates actions) {}
+
+void PlatformView::SetApplicationLocale(
+    std::string locale  // NOLINT(performance-unnecessary-value-param)
+) {}
+
+void PlatformView::SetSemanticsTreeEnabled(
+    bool enabled  // NOLINT(performance-unnecessary-value-param)
+) {}
 
 void PlatformView::SendChannelUpdate(const std::string& name, bool listening) {}
 
@@ -217,6 +234,11 @@ double PlatformView::GetScaledFontSize(double unscaled_font_size,
   // and the Flutter application never invokes this method.
   FML_UNREACHABLE();
   return -1;
+}
+
+void PlatformView::RequestViewFocusChange(
+    const ViewFocusChangeRequest& request) {
+  // No-op by default.
 }
 
 }  // namespace flutter

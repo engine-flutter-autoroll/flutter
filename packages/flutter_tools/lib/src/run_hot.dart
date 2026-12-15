@@ -10,7 +10,10 @@ import 'package:pool/pool.dart';
 import 'package:unified_analytics/unified_analytics.dart';
 import 'package:vm_service/vm_service.dart' as vm_service;
 
-import 'base/context.dart';
+import 'asset.dart';
+import 'base/async_guard.dart';
+import 'base/common.dart';
+import 'base/dds.dart';
 import 'base/file_system.dart';
 import 'base/logger.dart';
 import 'base/platform.dart';
@@ -20,21 +23,8 @@ import 'compile.dart';
 import 'convert.dart';
 import 'devfs.dart';
 import 'device.dart';
-import 'globals.dart' as globals;
-import 'project.dart';
-import 'reporting/reporting.dart';
 import 'resident_runner.dart';
 import 'vmservice.dart';
-
-ProjectFileInvalidator get projectFileInvalidator =>
-    context.get<ProjectFileInvalidator>() ??
-    ProjectFileInvalidator(
-      fileSystem: globals.fs,
-      platform: globals.platform,
-      logger: globals.logger,
-    );
-
-HotRunnerConfig? get hotRunnerConfig => context.get<HotRunnerConfig>();
 
 class HotRunnerConfig {
   /// Should the hot runner assume that the minimal Dart dependencies do not change?
@@ -67,7 +57,7 @@ class HotRunnerConfig {
   }
 }
 
-const bool kHotReloadDefault = true;
+const kHotReloadDefault = true;
 
 class DeviceReloadReport {
   DeviceReloadReport(this.device, this.reports);
@@ -79,32 +69,46 @@ class DeviceReloadReport {
 class HotRunner extends ResidentRunner {
   HotRunner(
     super.flutterDevices, {
-    required super.target,
+    required super.analytics,
+    required super.applicationPackageFactory,
+    required super.assetBundleFactory,
+    required super.buildSystem,
+    required super.buildTargets,
     required super.debuggingOptions,
-    this.benchmarkMode = false,
+    required super.featureFlags,
+    required super.target,
+    required super.toolContext,
+    required super.xcode,
     this.applicationBinary,
-    this.hostIsIde = false,
-    super.projectRootPath,
+    this.benchmarkMode = false,
+    super.dartBuilder,
     super.dillOutputPath,
-    super.stayResident,
+    this.hostIsIde = false,
+    super.hotMode,
+    HotRunnerConfig? hotRunnerConfig,
     super.machine,
-    super.devtoolsHandler,
-    StopwatchFactory stopwatchFactory = const StopwatchFactory(),
-    ReloadSourcesHelper reloadSourcesHelper = defaultReloadSourcesHelper,
-    ReassembleHelper reassembleHelper = _defaultReassembleHelper,
-    String? nativeAssetsYamlFile,
-    required Analytics analytics,
-  }) : _stopwatchFactory = stopwatchFactory,
-       _reloadSourcesHelper = reloadSourcesHelper,
-       _reassembleHelper = reassembleHelper,
-       _nativeAssetsYamlFile = nativeAssetsYamlFile,
-       _analytics = analytics,
-       super(hotMode: true);
+    this._nativeAssetsYamlFile,
+    ProjectFileInvalidator? projectFileInvalidator,
+    super.projectRootPath,
+    this._reassembleHelper,
+    this._reloadSourcesHelper = defaultReloadSourcesHelper,
+    super.stayResident,
+    this._stopwatchFactory = const StopwatchFactory(),
+  }) : hotRunnerConfig = hotRunnerConfig ?? HotRunnerConfig(),
+       projectFileInvalidator =
+           projectFileInvalidator ??
+           ProjectFileInvalidator(
+             fileSystem: toolContext.fs,
+             platform: toolContext.platform,
+             logger: toolContext.logger,
+           );
 
   final StopwatchFactory _stopwatchFactory;
   final ReloadSourcesHelper _reloadSourcesHelper;
-  final ReassembleHelper _reassembleHelper;
-  final Analytics _analytics;
+  final ReassembleHelper? _reassembleHelper;
+  final String? _nativeAssetsYamlFile;
+  final ProjectFileInvalidator projectFileInvalidator;
+  final HotRunnerConfig hotRunnerConfig;
 
   final bool benchmarkMode;
   final File? applicationBinary;
@@ -121,35 +125,63 @@ class HotRunner extends ResidentRunner {
   ///
   /// This is only used for hot restart, incremental dills uploaded as part of the hot
   /// reload process do not have this issue.
-  bool _swap = false;
+  var _swap = false;
+  var _isRestarting = false;
 
-  final Map<String, List<int>> benchmarkData = <String, List<int>>{};
+  bool get _anyDeferredDevice =>
+      flutterDevices.any((FlutterDevice? device) => device!.defersServiceProtocolConnection);
 
-  String? _targetPlatform;
+  void _checkSupportedDeferredDeviceConfiguration() {
+    if (_anyDeferredDevice && flutterDevices.length > 1) {
+      throwToolExit(
+        'Running on multiple devices is not supported when a device requires a '
+        'deferred service protocol connection.',
+      );
+    }
+  }
+
+  final benchmarkData = <String, List<int>>{};
+
+  @visibleForTesting
+  String? get targetPlatformName => _targetPlatformName;
+  String? _targetPlatformName;
+  final _targetPlatforms = <TargetPlatform>{};
+
   String? _sdkName;
   bool? _emulator;
 
-  final String? _nativeAssetsYamlFile;
-
   String? flavor;
 
+  @override
+  bool get supportsDetach => stopAppDuringCleanup;
+
+  @override
+  bool get reloadIsRestart => false;
+
   Future<void> _calculateTargetPlatform() async {
-    if (_targetPlatform != null) {
+    if (_targetPlatformName != null) {
       return;
     }
-
+    assert(_targetPlatforms.isEmpty);
     switch (flutterDevices.length) {
       case 1:
         final Device device = flutterDevices.first.device!;
-        _targetPlatform = getNameForTargetPlatform(await device.targetPlatform);
+        final TargetPlatform targetPlatform = await device.targetPlatform;
+        _targetPlatformName = targetPlatform.getName();
+        _targetPlatforms.add(targetPlatform);
         _sdkName = await device.sdkNameAndVersion;
         _emulator = await device.isLocalEmulator;
       case > 1:
-        _targetPlatform = 'multiple';
+        _targetPlatformName = 'multiple';
+        _targetPlatforms.addAll(
+          await Future.wait([
+            for (final flutterDevice in flutterDevices) flutterDevice.device!.targetPlatform,
+          ]),
+        );
         _sdkName = 'multiple';
         _emulator = false;
       default:
-        _targetPlatform = 'unknown';
+        _targetPlatformName = 'unknown';
         _sdkName = 'unknown';
         _emulator = false;
     }
@@ -230,14 +262,12 @@ class HotRunner extends ResidentRunner {
   Future<int> attach({
     Completer<DebugConnectionInfo>? connectionInfoCompleter,
     Completer<void>? appStartedCompleter,
-    bool allowExistingDdsInstance = false,
     bool needsFullRestart = true,
   }) async {
     stopAppDuringCleanup = false;
     return _attach(
       connectionInfoCompleter: connectionInfoCompleter,
       appStartedCompleter: appStartedCompleter,
-      allowExistingDdsInstance: allowExistingDdsInstance,
       needsFullRestart: needsFullRestart,
     );
   }
@@ -245,41 +275,26 @@ class HotRunner extends ResidentRunner {
   Future<int> _attach({
     Completer<DebugConnectionInfo>? connectionInfoCompleter,
     Completer<void>? appStartedCompleter,
-    bool allowExistingDdsInstance = false,
     bool needsFullRestart = true,
   }) async {
+    if (_anyDeferredDevice) {
+      throwToolExit(
+        'Attaching to a device with a deferred service protocol connection is not yet supported.',
+      );
+    }
     try {
       await connectToServiceProtocol(
         reloadSources: _reloadSourcesService,
         restart: _restartService,
         compileExpression: _compileExpressionService,
-        getSkSLMethod: writeSkSL,
-        allowExistingDdsInstance: allowExistingDdsInstance,
       );
       // Catches all exceptions, non-Exception objects are rethrown.
     } catch (error) {
-      // ignore: avoid_catches_without_on_clauses
       if (error is! Exception && error is! String) {
         rethrow;
       }
-      globals.printError('Error connecting to the service protocol: $error');
+      logger.printError('Error connecting to the service protocol: $error');
       return 2;
-    }
-
-    if (debuggingOptions.serveObservatory) {
-      await enableObservatory();
-    }
-
-    // TODO(bkonyi): remove when ready to serve DevTools from DDS.
-    if (debuggingOptions.enableDevTools) {
-      // The method below is guaranteed never to return a failing future.
-      unawaited(
-        residentDevtoolsHandler!.serveAndAnnounceDevTools(
-          devToolsServerAddress: debuggingOptions.devToolsServerAddress,
-          flutterDevices: flutterDevices,
-          isStartPaused: debuggingOptions.startPaused,
-        ),
-      );
     }
 
     for (final FlutterDevice? device in flutterDevices) {
@@ -288,22 +303,32 @@ class HotRunner extends ResidentRunner {
     try {
       final List<Uri?> baseUris = await _initDevFS();
       if (connectionInfoCompleter != null) {
+        final FlutterVmService vmService = flutterDevices.first.vmService!;
+        final DartDevelopmentService dds = flutterDevices.first.device!.dds;
         // Only handle one debugger connection.
         connectionInfoCompleter.complete(
           DebugConnectionInfo(
-            httpUri: flutterDevices.first.vmService!.httpAddress,
-            wsUri: flutterDevices.first.vmService!.wsAddress,
+            httpUri: vmService.httpAddress,
+            wsUri: vmService.wsAddress,
             baseUri: baseUris.first.toString(),
+            devToolsUri: dds.devToolsUri,
+            dtdUri: dds.dtdUri,
           ),
         );
       }
     } on DevFSException catch (error) {
-      globals.printError('Error initializing DevFS: $error');
+      logger.printError('Error initializing DevFS: $error');
       return 3;
     }
 
-    final Stopwatch initialUpdateDevFSsTimer = Stopwatch()..start();
-    final UpdateFSReport devfsResult = await _updateDevFS(fullRestart: needsFullRestart);
+    await _calculateTargetPlatform();
+
+    final initialUpdateDevFSsTimer = Stopwatch()..start();
+    final UpdateFSReport devfsResult = await _updateDevFS(
+      fullRestart: needsFullRestart,
+      targetPlatforms: _targetPlatforms,
+    );
+
     _addBenchmarkData(
       'hotReloadInitialDevFSSyncMilliseconds',
       initialUpdateDevFSsTimer.elapsed.inMilliseconds,
@@ -319,16 +344,9 @@ class HotRunner extends ResidentRunner {
         device.generator!.accept();
       }
       final List<FlutterView> views = await device.vmService!.getFlutterViews();
-      for (final FlutterView view in views) {
-        globals.printTrace('Connected to $view.');
+      for (final view in views) {
+        logger.printTrace('Connected to $view.');
       }
-    }
-
-    // In fast-start mode, apps are initialized from a placeholder splashscreen
-    // app. We must do a restart here to load the program and assets for the
-    // real app.
-    if (debuggingOptions.fastStart) {
-      await restart(fullRestart: true, reason: 'restart', silent: true);
     }
 
     appStartedCompleter?.complete();
@@ -337,33 +355,33 @@ class HotRunner extends ResidentRunner {
       // Wait multiple seconds for the isolate to have fully started.
       await Future<void>.delayed(const Duration(seconds: 10));
       // We are running in benchmark mode.
-      globals.printStatus('Running in benchmark mode.');
+      logger.printStatus('Running in benchmark mode.');
       // Measure time to perform a hot restart.
-      globals.printStatus('Benchmarking hot restart');
+      logger.printStatus('Benchmarking hot restart');
       await restart(fullRestart: true);
       // Wait multiple seconds to stabilize benchmark on slower device lab hardware.
       // Hot restart finishes when the new isolate is started, not when the new isolate
       // is ready. This process can actually take multiple seconds.
       await Future<void>.delayed(const Duration(seconds: 10));
 
-      globals.printStatus('Benchmarking hot reload');
+      logger.printStatus('Benchmarking hot reload');
       // Measure time to perform a hot reload.
       await restart();
       if (stayResident) {
         await waitForAppToFinish();
       } else {
-        globals.printStatus('Benchmark completed. Exiting application.');
+        logger.printStatus('Benchmark completed. Exiting application.');
         await _cleanupDevFS();
         await stopEchoingDeviceLog();
         await exitApp();
       }
-      final File benchmarkOutput = globals.fs.file('hot_benchmark.json');
+      final File benchmarkOutput = fileSystem.file('hot_benchmark.json');
       benchmarkOutput.writeAsStringSync(toPrettyJson(benchmarkData));
       return 0;
     }
     writeVmServiceFile();
 
-    int result = 0;
+    var result = 0;
     if (stayResident) {
       result = await waitForAppToFinish();
     }
@@ -377,18 +395,38 @@ class HotRunner extends ResidentRunner {
     Completer<void>? appStartedCompleter,
     String? route,
   }) async {
+    _checkSupportedDeferredDeviceConfiguration();
+    if (_anyDeferredDevice) {
+      try {
+        return await asyncGuard(
+          () => _runDeferred(
+            connectionInfoCompleter: connectionInfoCompleter,
+            appStartedCompleter: appStartedCompleter,
+            route: route,
+          ),
+        );
+      } on ToolExit {
+        appFailedToStart();
+        rethrow;
+      } on Exception catch (error, stackTrace) {
+        appFailedToStart();
+        flutterDevices.single.handleConnectionException(error, stackTrace);
+      }
+    }
+
     await _calculateTargetPlatform();
 
-    final Uri? nativeAssetsYaml =
-        _nativeAssetsYamlFile != null ? globals.fs.path.toUri(_nativeAssetsYamlFile) : null;
+    final Uri? nativeAssetsYaml = _nativeAssetsYamlFile != null
+        ? fileSystem.path.toUri(_nativeAssetsYamlFile)
+        : null;
 
-    final Stopwatch appStartedTimer = Stopwatch()..start();
-    final File mainFile = globals.fs.file(mainPath);
+    final appStartedTimer = Stopwatch()..start();
+    final File mainFile = fileSystem.file(mainPath);
 
     Duration totalCompileTime = Duration.zero;
     Duration totalLaunchAppTime = Duration.zero;
 
-    final List<Future<bool>> startupTasks = <Future<bool>>[];
+    final startupTasks = <Future<bool>>[];
     for (final FlutterDevice? device in flutterDevices) {
       // Here we initialize the frontend_server concurrently with the platform
       // build, reducing overall initialization time. This is safe because the first
@@ -396,7 +434,7 @@ class HotRunner extends ResidentRunner {
       // subsequent invocation in devfs will not overwrite.
       await runSourceGenerators();
       if (device!.generator != null) {
-        final Stopwatch compileTimer = Stopwatch()..start();
+        final compileTimer = Stopwatch()..start();
         startupTasks.add(
           device.generator!
               .recompile(
@@ -408,11 +446,13 @@ class HotRunner extends ResidentRunner {
                 // should only be displayed once.
                 suppressErrors: applicationBinary == null,
                 checkDartPluginRegistry: true,
-                dartPluginRegistrant: FlutterProject.current().dartPluginRegistrant,
+                dartPluginRegistrant: toolContext.projectFactory
+                    .fromDirectory(fileSystem.currentDirectory)
+                    .dartPluginRegistrant,
                 outputPath: dillOutputPath,
                 packageConfig: debuggingOptions.buildInfo.packageConfig,
-                projectRootPath: FlutterProject.current().directory.absolute.path,
-                fs: globals.fs,
+                projectRootPath: fileSystem.directory(projectRootPath).absolute.path,
+                fs: fileSystem,
                 nativeAssetsYaml: nativeAssetsYaml,
               )
               .then((CompilerOutput? output) {
@@ -423,7 +463,7 @@ class HotRunner extends ResidentRunner {
         );
       }
 
-      final Stopwatch launchAppTimer = Stopwatch()..start();
+      final launchAppTimer = Stopwatch()..start();
       startupTasks.add(
         device.runHot(hotRunner: this, route: route).then((int result) {
           totalLaunchAppTime += launchAppTimer.elapsed;
@@ -434,21 +474,10 @@ class HotRunner extends ResidentRunner {
 
     unawaited(
       appStartedCompleter?.future.then((_) {
-        HotEvent(
-          'reload-ready',
-          targetPlatform: _targetPlatform!,
-          sdkName: _sdkName!,
-          emulator: _emulator!,
-          fullRestart: false,
-          overallTimeInMs: appStartedTimer.elapsed.inMilliseconds,
-          compileTimeInMs: totalCompileTime.inMilliseconds,
-          transferTimeInMs: totalLaunchAppTime.inMilliseconds,
-        ).send();
-
-        _analytics.send(
+        analytics.send(
           Event.hotRunnerInfo(
             label: 'reload-ready',
-            targetPlatform: _targetPlatform!,
+            targetPlatform: _targetPlatformName!,
             sdkName: _sdkName!,
             emulator: _emulator!,
             fullRestart: false,
@@ -468,7 +497,7 @@ class HotRunner extends ResidentRunner {
       }
       cacheInitialDillCompilation();
     } on Exception catch (err) {
-      globals.printError(err.toString());
+      logger.printError(err.toString());
       appFailedToStart();
       return 1;
     }
@@ -480,25 +509,96 @@ class HotRunner extends ResidentRunner {
     );
   }
 
+  Future<int> _runDeferred({
+    Completer<DebugConnectionInfo>? connectionInfoCompleter,
+    Completer<void>? appStartedCompleter,
+    String? route,
+  }) async {
+    await _calculateTargetPlatform();
+    for (final FlutterDevice device in flutterDevices) {
+      await device.prepareHotLaunch(hotRunner: this);
+    }
+    await runSourceGenerators();
+    final UpdateFSReport report = await _updateDevFS(
+      fullRestart: true,
+      targetPlatforms: _targetPlatforms,
+    );
+    if (!report.success) {
+      logger.printError('Failed to compile application.');
+      appFailedToStart();
+      return 1;
+    }
+    for (final FlutterDevice device in flutterDevices) {
+      device.generator?.accept();
+    }
+    cacheInitialDillCompilation();
+    for (final FlutterDevice device in flutterDevices) {
+      final int result = await device.runHot(hotRunner: this, route: route);
+      if (result != 0) {
+        appFailedToStart();
+        return result;
+      }
+    }
+    for (final FlutterDevice device in flutterDevices) {
+      device.attachDeferredConnection(
+        hotRunner: this,
+        reloadSources: canHotReload ? _reloadSourcesService : null,
+        onConnected: (DebugConnectionInfo info) {
+          if (supportsServiceProtocol) {
+            writeVmServiceFile();
+            printDebuggerList(connectionInfo: info);
+          }
+          if (connectionInfoCompleter != null && !connectionInfoCompleter.isCompleted) {
+            connectionInfoCompleter.complete(info);
+          }
+        },
+        onDisconnected: onServiceDisconnected,
+      );
+    }
+    appStartedCompleter?.complete();
+    if (stayResident) {
+      return waitForAppToFinish();
+    }
+    await stopEchoingDeviceLog();
+    await exitApp();
+    await cleanupAtFinish();
+    return 0;
+  }
+
   Future<List<Uri?>> _initDevFS() async {
-    final String fsName = globals.fs.path.basename(projectRootPath);
+    final String fsName = fileSystem.path.basename(projectRootPath);
     return <Uri?>[
       for (final FlutterDevice? device in flutterDevices)
-        await device!.setupDevFS(fsName, globals.fs.directory(projectRootPath)),
+        await device!.setupDevFS(fsName, fileSystem.directory(projectRootPath)),
     ];
   }
 
-  Future<UpdateFSReport> _updateDevFS({bool fullRestart = false}) async {
+  Future<UpdateFSReport> _updateDevFS({
+    bool fullRestart = false,
+    required Set<TargetPlatform> targetPlatforms,
+  }) async {
     final bool isFirstUpload = !assetBundle.wasBuiltOnce();
-    final bool rebuildBundle = assetBundle.needsBuild();
+    final String manifestPath = projectRootPath == fileSystem.currentDirectory.path
+        ? defaultManifestPath
+        : fileSystem.path.join(projectRootPath, defaultManifestPath);
+    final bool rebuildBundle = assetBundle.needsBuild(manifestPath: manifestPath);
     if (rebuildBundle) {
-      globals.printTrace('Updating assets');
-      final int result = await assetBundle.build(
-        packageConfigPath: debuggingOptions.buildInfo.packageConfigPath,
-        flavor: debuggingOptions.buildInfo.flavor,
-      );
-      if (result != 0) {
-        return UpdateFSReport();
+      for (final targetPlatform in targetPlatforms) {
+        logger.printTrace('Updating assets for ${targetPlatform.osName}');
+        final int result = await assetBundle.build(
+          flutterHookResult: await dartBuilder?.runHooks(
+            targetPlatform: targetPlatform,
+            environment: environment,
+            logger: logger,
+          ),
+          manifestPath: manifestPath,
+          packageConfigPath: debuggingOptions.buildInfo.packageConfigPath,
+          flavor: debuggingOptions.buildInfo.flavor,
+          targetPlatform: targetPlatform,
+        );
+        if (result != 0) {
+          return UpdateFSReport();
+        }
       }
     }
 
@@ -509,20 +609,20 @@ class HotRunner extends ResidentRunner {
       lastCompiled: devFS.lastCompiled,
       urisToMonitor: devFS.sources,
       packagesPath: packagesFilePath,
-      asyncScanning: hotRunnerConfig!.asyncScanning,
+      asyncScanning: hotRunnerConfig.asyncScanning,
       packageConfig: devFS.lastPackageConfig ?? debuggingOptions.buildInfo.packageConfig,
     );
     findInvalidationTimer.stop();
-    final File entrypointFile = globals.fs.file(mainPath);
+    final File entrypointFile = fileSystem.file(mainPath);
     if (!entrypointFile.existsSync()) {
-      globals.printError(
+      logger.printError(
         'The entrypoint file (i.e. the file with main()) ${entrypointFile.path} '
         'cannot be found. Moving or renaming this file will prevent changes to '
         'its contents from being discovered during hot reload/restart until '
         'flutter is restarted or the file is restored.',
       );
     }
-    final UpdateFSReport results = UpdateFSReport(
+    final results = UpdateFSReport(
       success: true,
       scannedSourcesCount: devFS.sources.length,
       findInvalidatedDuration: findInvalidationTimer.elapsed,
@@ -556,32 +656,12 @@ class HotRunner extends ResidentRunner {
       }
       devFS.assetPathsToEvict.clear();
       devFS.shaderPathsToEvict.clear();
-      devFS.scenePathsToEvict.clear();
     }
   }
 
-  Future<void> _cleanupDevFS() async {
-    final List<Future<void>> futures = <Future<void>>[];
-    for (final FlutterDevice device in flutterDevices) {
-      if (device.devFS != null) {
-        // Cleanup the devFS, but don't wait indefinitely.
-        // We ignore any errors, because it's not clear what we would do anyway.
-        futures.add(
-          device.devFS!
-              .destroy()
-              .timeout(const Duration(milliseconds: 250))
-              .then<void>(
-                (Object? _) {},
-                onError: (Object? error, StackTrace stackTrace) {
-                  globals.printTrace('Ignored error while cleaning up DevFS: $error\n$stackTrace');
-                },
-              ),
-        );
-      }
-      device.devFS = null;
-    }
-    await Future.wait(futures);
-  }
+  Future<void> _cleanupDevFS() => Future.wait<void>(<Future<void>>[
+    for (final FlutterDevice device in flutterDevices) device.destroyDevFS(),
+  ]);
 
   Future<void> _launchInView(FlutterDevice device, Uri main, Uri assetsDirectory) async {
     final List<FlutterView> views = await device.vmService!.getFlutterViews();
@@ -591,14 +671,14 @@ class HotRunner extends ResidentRunner {
     ]);
   }
 
-  Future<void> _launchFromDevFS() async {
-    final List<Future<void>> futures = <Future<void>>[];
-    for (final FlutterDevice? device in flutterDevices) {
-      final Uri deviceEntryUri = device!.devFS!.baseUri!.resolve(
+  Future<void> _launchFromDevFS(List<FlutterDevice> devices) async {
+    final futures = <Future<void>>[];
+    for (final device in devices) {
+      final Uri deviceEntryUri = device.devFS!.baseUri!.resolve(
         _swap ? 'main.dart.swap.dill' : 'main.dart.dill',
       );
       final Uri deviceAssetsDirectoryUri = device.devFS!.baseUri!.resolveUri(
-        globals.fs.path.toUri(getAssetBuildDirectory()),
+        fileSystem.path.toUri(getAssetBuildDirectory(config, fileSystem)),
       );
       futures.add(_launchInView(device, deviceEntryUri, deviceAssetsDirectoryUri));
     }
@@ -606,12 +686,12 @@ class HotRunner extends ResidentRunner {
   }
 
   Future<OperationResult> _restartFromSources({String? reason}) async {
-    final Stopwatch restartTimer = Stopwatch()..start();
+    final restartTimer = Stopwatch()..start();
     UpdateFSReport updatedDevFS;
     try {
-      updatedDevFS = await _updateDevFS(fullRestart: true);
+      updatedDevFS = await _updateDevFS(fullRestart: true, targetPlatforms: _targetPlatforms);
     } finally {
-      hotRunnerConfig!.updateDevFSComplete();
+      hotRunnerConfig.updateDevFSComplete();
     }
     if (!updatedDevFS.success) {
       for (final FlutterDevice? device in flutterDevices) {
@@ -629,12 +709,27 @@ class HotRunner extends ResidentRunner {
         device.generator!.accept();
       }
     }
-    // Check if the isolate is paused and resume it.
-    final List<Future<void>> operations = <Future<void>>[];
+    var restartedAnyClient = false;
+    final nativeDevices = <FlutterDevice>[];
     for (final FlutterDevice? device in flutterDevices) {
-      final Set<String?> uiIsolatesIds = <String?>{};
-      final List<FlutterView> views = await device!.vmService!.getFlutterViews();
-      for (final FlutterView view in views) {
+      final bool? customRestart = await device!.performRestart(runner: this);
+      if (customRestart != null) {
+        restartedAnyClient = restartedAnyClient || customRestart;
+      } else {
+        restartedAnyClient = true;
+        nativeDevices.add(device);
+      }
+    }
+    if (!restartedAnyClient) {
+      logger.printStatus(kNoClientConnectedMessage);
+      return OperationResult(0, '', noClientsConnected: true, updateFSReport: updatedDevFS);
+    }
+    // Check if the isolate is paused and resume it.
+    final operations = <Future<void>>[];
+    for (final device in nativeDevices) {
+      final uiIsolatesIds = <String?>{};
+      final List<FlutterView> views = await device.vmService!.getFlutterViews();
+      for (final view in views) {
         if (view.uiIsolate == null) {
           continue;
         }
@@ -645,7 +740,7 @@ class HotRunner extends ResidentRunner {
         );
         operations.add(
           reloadIsolate.then((vm_service.Isolate? isolate) async {
-            if ((isolate != null) && isPauseEvent(isolate.pauseEvent!.kind!)) {
+            if (isolate != null) {
               // The embedder requires that the isolate is unpaused, because the
               // runInView method requires interaction with dart engine APIs that
               // are not thread-safe, and thus must be run on the same thread that
@@ -655,10 +750,10 @@ class HotRunner extends ResidentRunner {
               // or in a frequently called method) or an exception. Instead, all
               // breakpoints are first disabled and exception pause mode set to
               // None, and then the isolate resumed.
-              // These settings to not need restoring as Hot Restart results in
+              // These settings do not need restoring as Hot Restart results in
               // new isolates, which will be configured by the editor as they are
               // started.
-              final List<Future<void>> breakpointAndExceptionRemoval = <Future<void>>[
+              final breakpointAndExceptionRemoval = <Future<void>>[
                 device.vmService!.service.setIsolatePauseMode(
                   isolate.id!,
                   exceptionPauseMode: vm_service.ExceptionPauseMode.kNone,
@@ -667,11 +762,21 @@ class HotRunner extends ResidentRunner {
                   device.vmService!.service.removeBreakpoint(isolate.id!, breakpoint.id!),
               ];
               await Future.wait(breakpointAndExceptionRemoval);
-              await device.vmService!.service.resume(view.uiIsolate!.id!);
+              if (isPauseEvent(isolate.pauseEvent!.kind!)) {
+                await device.vmService!.service.resume(view.uiIsolate!.id!);
+              }
             }
           }),
         );
       }
+
+      // Wait for the UI isolates to have their breakpoints removed and exception pause mode
+      // cleared while also ensuring the isolate's are no longer paused. If we don't clear
+      // the exception pause mode before we start killing child isolates, it's possible that
+      // any UI isolate waiting on a result from a child isolate could throw an unhandled
+      // exception and re-pause the isolate, causing hot restart to hang.
+      await Future.wait(operations);
+      operations.clear();
 
       // The engine handles killing and recreating isolates that it has spawned
       // ("uiIsolates"). The isolates that were spawned from these uiIsolates
@@ -705,27 +810,28 @@ class HotRunner extends ResidentRunner {
         );
       }
     }
-    await Future.wait(operations);
-    globals.printTrace('Finished waiting on operations.');
-    await _launchFromDevFS();
+    if (nativeDevices.isNotEmpty) {
+      await Future.wait(operations);
+      logger.printTrace('Finished waiting on operations.');
+      await _launchFromDevFS(nativeDevices);
+      // Toggle the main dill name after successfully uploading.
+      _swap = !_swap;
+    }
     restartTimer.stop();
-    globals.printTrace(
+    logger.printTrace(
       'Hot restart performed in ${getElapsedAsMilliseconds(restartTimer.elapsed)}.',
     );
     _addBenchmarkData('hotRestartMillisecondsToFrame', restartTimer.elapsed.inMilliseconds);
 
     // Send timing analytics.
     final Duration elapsedDuration = restartTimer.elapsed;
-    _analytics.send(
+    analytics.send(
       Event.timing(
         workflow: 'hot',
-        variableName: 'restart',
+        variableName: flutterDevices.first.hotRestartTimingVariableName,
         elapsedMilliseconds: elapsedDuration.inMilliseconds,
       ),
     );
-
-    // Toggle the main dill name after successfully uploading.
-    _swap = !_swap;
 
     return OperationResult(
       OperationResult.ok.code,
@@ -734,24 +840,25 @@ class HotRunner extends ResidentRunner {
     );
   }
 
-  /// Returns [true] if the reload was successful.
-  /// Prints errors if [printErrors] is [true].
+  /// Returns `true` if the reload was successful.
+  /// Prints errors if [printErrors] is `true`.
   static bool validateReloadReport(
     vm_service.ReloadReport? reloadReport, {
     bool printErrors = true,
+    Logger? logger,
   }) {
     if (reloadReport == null) {
       if (printErrors) {
-        globals.printError('Hot reload did not receive reload report.');
+        logger?.printError('Hot reload did not receive reload report.');
       }
       return false;
     }
-    final ReloadReportContents contents = ReloadReportContents.fromReloadReport(reloadReport);
+    final contents = ReloadReportContents.fromReloadReport(reloadReport);
     if (!reloadReport.success!) {
       if (printErrors) {
-        globals.printError('Hot reload was rejected:');
+        logger?.printError('Hot reload was rejected:');
         for (final ReasonForCancelling reason in contents.notices) {
-          globals.printError(reason.toString());
+          logger?.printError(reason.toString());
         }
       }
       return false;
@@ -766,54 +873,68 @@ class HotRunner extends ResidentRunner {
     bool silent = false,
     bool pause = false,
   }) async {
+    _checkSupportedDeferredDeviceConfiguration();
+    if (exited) {
+      return OperationResult(1, 'Application has exited.');
+    }
+    if (_isRestarting) {
+      return OperationResult(1, 'A restart is already in progress.');
+    }
     if (flutterDevices.any((FlutterDevice? device) => device!.devFS == null)) {
       return OperationResult(1, 'Device initialization has not completed.');
     }
-    await _calculateTargetPlatform();
-    final Stopwatch timer = Stopwatch()..start();
+    _isRestarting = true;
+    try {
+      await _calculateTargetPlatform();
+      final timer = Stopwatch()..start();
 
-    // Run source generation if needed.
-    await runSourceGenerators();
+      // Run source generation if needed.
+      await runSourceGenerators();
 
-    if (fullRestart) {
-      final OperationResult result = await _fullRestartHelper(
-        targetPlatform: _targetPlatform,
+      if (fullRestart) {
+        final OperationResult result = await _fullRestartHelper(
+          targetPlatform: _targetPlatformName,
+          sdkName: _sdkName,
+          emulator: _emulator,
+          reason: reason,
+          silent: silent,
+        );
+        if (!result.noClientsConnected) {
+          if (!silent) {
+            logger.printStatus(
+              'Restarted application in ${getElapsedAsMilliseconds(timer.elapsed)}.',
+            );
+          }
+          for (final FlutterDevice? device in flutterDevices) {
+            unawaited(device?.handleHotRestart());
+          }
+        }
+        return result;
+      }
+      final OperationResult result = await _hotReloadHelper(
+        targetPlatform: _targetPlatformName,
         sdkName: _sdkName,
         emulator: _emulator,
         reason: reason,
-        silent: silent,
+        pause: pause,
       );
-      if (!silent) {
-        globals.printStatus('Restarted application in ${getElapsedAsMilliseconds(timer.elapsed)}.');
-      }
-      // TODO(bkonyi): remove when ready to serve DevTools from DDS.
-      unawaited(residentDevtoolsHandler!.hotRestart(flutterDevices));
-      // for (final FlutterDevice? device in flutterDevices) {
-      //   unawaited(device?.handleHotRestart());
-      // }
-      return result;
-    }
-    final OperationResult result = await _hotReloadHelper(
-      targetPlatform: _targetPlatform,
-      sdkName: _sdkName,
-      emulator: _emulator,
-      reason: reason,
-      pause: pause,
-    );
-    if (result.isOk) {
-      final String elapsed = getElapsedAsMilliseconds(timer.elapsed);
-      if (!silent) {
-        if (result.extraTimings.isNotEmpty) {
-          final String extraTimingsString = result.extraTimings
-              .map((OperationResultExtraTiming e) => '${e.description}: ${e.timeInMs} ms')
-              .join(', ');
-          globals.printStatus('${result.message} in $elapsed ($extraTimingsString).');
-        } else {
-          globals.printStatus('${result.message} in $elapsed.');
+      if (result.isOk && !result.noClientsConnected) {
+        final String elapsed = getElapsedAsMilliseconds(timer.elapsed);
+        if (!silent) {
+          if (result.extraTimings.isNotEmpty) {
+            final String extraTimingsString = result.extraTimings
+                .map((OperationResultExtraTiming e) => '${e.description}: ${e.timeInMs} ms')
+                .join(', ');
+            logger.printStatus('${result.message} in $elapsed ($extraTimingsString).');
+          } else {
+            logger.printStatus('${result.message} in $elapsed.');
+          }
         }
       }
+      return result;
+    } finally {
+      _isRestarting = false;
     }
-    return result;
   }
 
   Future<OperationResult> _fullRestartHelper({
@@ -828,42 +949,27 @@ class HotRunner extends ResidentRunner {
     }
     Status? status;
     if (!silent!) {
-      status = globals.logger.startProgress('Performing hot restart...', progressId: 'hot.restart');
+      status = logger.startProgress('Performing hot restart...', progressId: 'hot.restart');
     }
     OperationResult result;
     String? restartEvent;
     try {
       final Stopwatch restartTimer = _stopwatchFactory.createStopwatch('fullRestartHelper')
         ..start();
-      if ((await hotRunnerConfig!.setupHotRestart()) != true) {
+      if ((await hotRunnerConfig.setupHotRestart()) != true) {
         return OperationResult(1, 'setupHotRestart failed');
       }
       result = await _restartFromSources(reason: reason);
       restartTimer.stop();
       if (!result.isOk) {
         restartEvent = 'restart-failed';
-      } else {
-        HotEvent(
-          'restart',
-          targetPlatform: targetPlatform!,
-          sdkName: sdkName!,
-          emulator: emulator!,
-          fullRestart: true,
-          reason: reason,
-          overallTimeInMs: restartTimer.elapsed.inMilliseconds,
-          syncedBytes: result.updateFSReport?.syncedBytes,
-          invalidatedSourcesCount: result.updateFSReport?.invalidatedSourcesCount,
-          transferTimeInMs: result.updateFSReport?.transferDuration.inMilliseconds,
-          compileTimeInMs: result.updateFSReport?.compileDuration.inMilliseconds,
-          findInvalidatedTimeInMs: result.updateFSReport?.findInvalidatedDuration.inMilliseconds,
-          scannedSourcesCount: result.updateFSReport?.scannedSourcesCount,
-        ).send();
-        _analytics.send(
+      } else if (!result.noClientsConnected) {
+        analytics.send(
           Event.hotRunnerInfo(
             label: 'restart',
-            targetPlatform: targetPlatform,
-            sdkName: sdkName,
-            emulator: emulator,
+            targetPlatform: targetPlatform!,
+            sdkName: sdkName!,
+            emulator: emulator!,
             fullRestart: true,
             reason: reason,
             overallTimeInMs: restartTimer.elapsed.inMilliseconds,
@@ -886,20 +992,12 @@ class HotRunner extends ResidentRunner {
       // The `restartEvent` variable will be null if restart succeeded. We will
       // only handle the case when it failed here.
       if (restartEvent != null) {
-        HotEvent(
-          restartEvent,
-          targetPlatform: targetPlatform!,
-          sdkName: sdkName!,
-          emulator: emulator!,
-          fullRestart: true,
-          reason: reason,
-        ).send();
-        _analytics.send(
+        analytics.send(
           Event.hotRunnerInfo(
             label: restartEvent,
-            targetPlatform: targetPlatform,
-            sdkName: sdkName,
-            emulator: emulator,
+            targetPlatform: targetPlatform!,
+            sdkName: sdkName!,
+            emulator: emulator!,
             fullRestart: true,
             reason: reason,
           ),
@@ -917,10 +1015,7 @@ class HotRunner extends ResidentRunner {
     String? reason,
     bool? pause,
   }) async {
-    Status status = globals.logger.startProgress(
-      'Performing hot reload...',
-      progressId: 'hot.reload',
-    );
+    Status status = logger.startProgress('Performing hot reload...', progressId: 'hot.reload');
     OperationResult result;
     try {
       result = await _reloadSources(
@@ -931,12 +1026,12 @@ class HotRunner extends ResidentRunner {
         pause: pause,
         onSlow: (String message) {
           status.cancel();
-          status = globals.logger.startProgress(message, progressId: 'hot.reload');
+          status = logger.startProgress(message, progressId: 'hot.reload');
         },
       );
     } on vm_service.RPCError catch (error) {
-      String errorMessage = 'hot reload failed to complete';
-      int errorCode = 1;
+      var errorMessage = 'hot reload failed to complete';
+      var errorCode = 1;
       if (error.code == kIsolateReloadBarred) {
         errorCode = error.code;
         errorMessage =
@@ -944,39 +1039,23 @@ class HotRunner extends ResidentRunner {
             'the source code. Please address the error and then use "R" to '
             'restart the app.\n'
             '${error.message} (error code: ${error.code})';
-        HotEvent(
-          'reload-barred',
-          targetPlatform: targetPlatform!,
-          sdkName: sdkName!,
-          emulator: emulator!,
-          fullRestart: false,
-          reason: reason,
-        ).send();
-        _analytics.send(
+        analytics.send(
           Event.hotRunnerInfo(
             label: 'reload-barred',
-            targetPlatform: targetPlatform,
-            sdkName: sdkName,
-            emulator: emulator,
+            targetPlatform: targetPlatform!,
+            sdkName: sdkName!,
+            emulator: emulator!,
             fullRestart: false,
             reason: reason,
           ),
         );
       } else {
-        HotEvent(
-          'exception',
-          targetPlatform: targetPlatform!,
-          sdkName: sdkName!,
-          emulator: emulator!,
-          fullRestart: false,
-          reason: reason,
-        ).send();
-        _analytics.send(
+        analytics.send(
           Event.hotRunnerInfo(
             label: 'exception',
-            targetPlatform: targetPlatform,
-            sdkName: sdkName,
-            emulator: emulator,
+            targetPlatform: targetPlatform!,
+            sdkName: sdkName!,
+            emulator: emulator!,
             fullRestart: false,
             reason: reason,
           ),
@@ -997,11 +1076,14 @@ class HotRunner extends ResidentRunner {
     String? reason,
     void Function(String message)? onSlow,
   }) async {
-    final Map<FlutterDevice?, List<FlutterView>> viewCache = <FlutterDevice?, List<FlutterView>>{};
+    final viewCache = <FlutterDevice?, List<FlutterView>>{};
     for (final FlutterDevice? device in flutterDevices) {
-      final List<FlutterView> views = await device!.vmService!.getFlutterViews();
+      if (device!.defersServiceProtocolConnection) {
+        continue;
+      }
+      final List<FlutterView> views = await device.vmService!.getFlutterViews();
       viewCache[device] = views;
-      for (final FlutterView view in views) {
+      for (final view in views) {
         if (view.uiIsolate == null) {
           return OperationResult(2, 'Application isolate not found', fatal: true);
         }
@@ -1010,32 +1092,52 @@ class HotRunner extends ResidentRunner {
 
     final Stopwatch reloadTimer = _stopwatchFactory.createStopwatch('reloadSources:reload')
       ..start();
-    if ((await hotRunnerConfig!.setupHotReload()) != true) {
+    if ((await hotRunnerConfig.setupHotReload()) != true) {
       return OperationResult(1, 'setupHotReload failed');
     }
-    final Stopwatch devFSTimer = Stopwatch()..start();
+    final devFSTimer = Stopwatch()..start();
     UpdateFSReport updatedDevFS;
     try {
-      updatedDevFS = await _updateDevFS();
+      updatedDevFS = await _updateDevFS(targetPlatforms: _targetPlatforms);
     } finally {
-      hotRunnerConfig!.updateDevFSComplete();
+      hotRunnerConfig.updateDevFSComplete();
     }
     // Record time it took to synchronize to DevFS.
-    bool shouldReportReloadTime = true;
+    var shouldReportReloadTime = true;
     _addBenchmarkData('hotReloadDevFSSyncMilliseconds', devFSTimer.elapsed.inMilliseconds);
     if (!updatedDevFS.success) {
-      return OperationResult(1, 'DevFS synchronization failed');
+      for (final FlutterDevice? device in flutterDevices) {
+        if (device!.generator != null) {
+          await device.generator!.reject();
+        }
+      }
+      if (updatedDevFS.hotReloadRejected) {
+        analytics.send(
+          Event.hotRunnerInfo(
+            label: 'reload-reject',
+            targetPlatform: targetPlatform!,
+            sdkName: sdkName!,
+            emulator: emulator!,
+            fullRestart: false,
+            reason: reason,
+          ),
+        );
+      }
+      return OperationResult(1, 'DevFS synchronization failed', updateFSReport: updatedDevFS);
     }
 
-    final List<OperationResultExtraTiming> extraTimings = <OperationResultExtraTiming>[];
+    final extraTimings = <OperationResultExtraTiming>[];
     extraTimings.add(
       OperationResultExtraTiming('compile', updatedDevFS.compileDuration.inMilliseconds),
     );
 
-    String reloadMessage = 'Reloaded 0 libraries';
+    var reloadMessage = 'Reloaded 0 libraries';
     final Stopwatch reloadVMTimer = _stopwatchFactory.createStopwatch('reloadSources:vm')..start();
-    final Map<String, Object?> firstReloadDetails = <String, Object?>{};
-    if (updatedDevFS.invalidatedSourcesCount > 0) {
+    final firstReloadDetails = <String, Object?>{};
+    final bool shouldReloadSources =
+        updatedDevFS.invalidatedSourcesCount > 0 ||
+        flutterDevices.any((FlutterDevice? device) => device!.alwaysReloadSources);
+    if (shouldReloadSources) {
       final OperationResult result = await _reloadSourcesHelper(
         this,
         flutterDevices,
@@ -1045,9 +1147,9 @@ class HotRunner extends ResidentRunner {
         sdkName,
         emulator,
         reason,
-        globals.analytics,
+        analytics,
       );
-      if (result.code != 0) {
+      if (result.code != 0 || result.noClientsConnected) {
         return result;
       }
       reloadMessage = result.message;
@@ -1059,15 +1161,30 @@ class HotRunner extends ResidentRunner {
 
     await evictDirtyAssets();
 
+    for (final FlutterDevice? device in flutterDevices) {
+      if (!viewCache.containsKey(device)) {
+        final List<FlutterView>? views = await device!.vmService?.getFlutterViews(
+          returnEarly: true,
+        );
+        if (views == null || views.isEmpty) {
+          logger.printStatus(kNoClientConnectedMessage);
+          return OperationResult(0, '', noClientsConnected: true);
+        }
+        for (final FlutterView view in views) {
+          if (view.uiIsolate == null) {
+            return OperationResult(2, 'Application isolate not found', fatal: true);
+          }
+        }
+        viewCache[device] = views;
+      }
+    }
+
     final Stopwatch reassembleTimer = _stopwatchFactory.createStopwatch('reloadSources:reassemble')
       ..start();
 
-    final ReassembleResult reassembleResult = await _reassembleHelper(
-      flutterDevices,
-      viewCache,
-      onSlow,
-      reloadMessage,
-    );
+    final ReassembleResult reassembleResult = _reassembleHelper != null
+        ? await _reassembleHelper(flutterDevices, viewCache, onSlow, reloadMessage)
+        : await _defaultReassembleHelper(this, flutterDevices, viewCache, onSlow, reloadMessage);
     shouldReportReloadTime = reassembleResult.shouldReportReloadTime;
     if (reassembleResult.reassembleViews.isEmpty) {
       return OperationResult(OperationResult.ok.code, reloadMessage);
@@ -1089,33 +1206,12 @@ class HotRunner extends ResidentRunner {
     // many libraries were affected by the hot reload request.
     // Relation of [invalidatedSourcesCount] to [syncedLibraryCount] should help
     // understand sync/transfer "overhead" of updating this number of source files.
-    HotEvent(
-      'reload',
-      targetPlatform: targetPlatform!,
-      sdkName: sdkName!,
-      emulator: emulator!,
-      fullRestart: false,
-      reason: reason,
-      overallTimeInMs: reloadInMs,
-      finalLibraryCount: firstReloadDetails['finalLibraryCount'] as int? ?? 0,
-      syncedLibraryCount: firstReloadDetails['receivedLibraryCount'] as int? ?? 0,
-      syncedClassesCount: firstReloadDetails['receivedClassesCount'] as int? ?? 0,
-      syncedProceduresCount: firstReloadDetails['receivedProceduresCount'] as int? ?? 0,
-      syncedBytes: updatedDevFS.syncedBytes,
-      invalidatedSourcesCount: updatedDevFS.invalidatedSourcesCount,
-      transferTimeInMs: updatedDevFS.transferDuration.inMilliseconds,
-      compileTimeInMs: updatedDevFS.compileDuration.inMilliseconds,
-      findInvalidatedTimeInMs: updatedDevFS.findInvalidatedDuration.inMilliseconds,
-      scannedSourcesCount: updatedDevFS.scannedSourcesCount,
-      reassembleTimeInMs: reassembleTimer.elapsed.inMilliseconds,
-      reloadVMTimeInMs: reloadVMTimer.elapsed.inMilliseconds,
-    ).send();
-    _analytics.send(
+    analytics.send(
       Event.hotRunnerInfo(
         label: 'reload',
-        targetPlatform: targetPlatform,
-        sdkName: sdkName,
-        emulator: emulator,
+        targetPlatform: targetPlatform!,
+        sdkName: sdkName!,
+        emulator: emulator!,
         fullRestart: false,
         reason: reason,
         overallTimeInMs: reloadInMs,
@@ -1135,7 +1231,7 @@ class HotRunner extends ResidentRunner {
     );
 
     if (shouldReportReloadTime) {
-      globals.printTrace('Hot reload performed in ${getElapsedAsMilliseconds(reloadDuration)}.');
+      logger.printTrace('Hot reload performed in ${getElapsedAsMilliseconds(reloadDuration)}.');
       // Record complete time it took for the reload.
       _addBenchmarkData('hotReloadMillisecondsToFrame', reloadInMs);
     }
@@ -1143,7 +1239,7 @@ class HotRunner extends ResidentRunner {
     if ((reassembleResult.reassembleViews.length == 1) &&
         !reassembleResult.failedReassemble &&
         shouldReportReloadTime) {
-      _analytics.send(
+      analytics.send(
         Event.timing(
           workflow: 'hot',
           variableName: 'reload',
@@ -1159,108 +1255,10 @@ class HotRunner extends ResidentRunner {
   }
 
   @override
-  void printHelp({required bool details}) {
-    globals.printStatus('Flutter run key commands.');
-    commandHelp.r.print();
-    if (supportsRestart) {
-      commandHelp.R.print();
-    }
-    if (details) {
-      printHelpDetails();
-      commandHelp.hWithDetails.print();
-    } else {
-      commandHelp.hWithoutDetails.print();
-    }
-    if (stopAppDuringCleanup) {
-      commandHelp.d.print();
-    }
-    commandHelp.c.print();
-    commandHelp.q.print();
-    if (debuggingOptions.buildInfo.nullSafetyMode != NullSafetyMode.sound) {
-      globals.printStatus('');
-      globals.printStatus('Running without sound null safety ⚠️', emphasis: true);
-      globals.printStatus(
-        'Dart 3 will only support sound null safety, see https://dart.dev/null-safety',
-      );
-    }
-    globals.printStatus('');
-    printDebuggerList();
-  }
-
-  @visibleForTesting
-  Future<void> evictDirtyAssets() async {
-    final List<Future<void>> futures = <Future<void>>[];
-    for (final FlutterDevice? device in flutterDevices) {
-      if (device!.devFS!.assetPathsToEvict.isEmpty &&
-          device.devFS!.shaderPathsToEvict.isEmpty &&
-          device.devFS!.scenePathsToEvict.isEmpty) {
-        continue;
-      }
-      final List<FlutterView> views = await device.vmService!.getFlutterViews();
-
-      // If this is the first time we update the assets, make sure to call the setAssetDirectory
-      if (!device.devFS!.hasSetAssetDirectory) {
-        final Uri deviceAssetsDirectoryUri = device.devFS!.baseUri!.resolveUri(
-          globals.fs.path.toUri(getAssetBuildDirectory()),
-        );
-        await Future.wait<void>(
-          views.map<Future<void>>(
-            (FlutterView view) => device.vmService!.setAssetDirectory(
-              assetsDirectory: deviceAssetsDirectoryUri,
-              uiIsolateId: view.uiIsolate!.id,
-              viewId: view.id,
-              windows: device.targetPlatform == TargetPlatform.windows_x64,
-            ),
-          ),
-        );
-        for (final FlutterView view in views) {
-          globals.printTrace('Set asset directory in $view.');
-        }
-        device.devFS!.hasSetAssetDirectory = true;
-      }
-
-      if (views.first.uiIsolate == null) {
-        globals.printError('Application isolate not found for $device');
-        continue;
-      }
-
-      if (device.devFS!.didUpdateFontManifest) {
-        futures.add(
-          device.vmService!.reloadAssetFonts(
-            isolateId: views.first.uiIsolate!.id!,
-            viewId: views.first.id,
-          ),
-        );
-      }
-
-      for (final String assetPath in device.devFS!.assetPathsToEvict) {
-        futures.add(
-          device.vmService!.flutterEvictAsset(assetPath, isolateId: views.first.uiIsolate!.id!),
-        );
-      }
-      for (final String assetPath in device.devFS!.shaderPathsToEvict) {
-        futures.add(
-          device.vmService!.flutterEvictShader(assetPath, isolateId: views.first.uiIsolate!.id!),
-        );
-      }
-      for (final String assetPath in device.devFS!.scenePathsToEvict) {
-        futures.add(
-          device.vmService!.flutterEvictScene(assetPath, isolateId: views.first.uiIsolate!.id!),
-        );
-      }
-      device.devFS!.assetPathsToEvict.clear();
-      device.devFS!.shaderPathsToEvict.clear();
-      device.devFS!.scenePathsToEvict.clear();
-    }
-    await Future.wait<void>(futures);
-  }
-
-  @override
   Future<void> cleanupAfterSignal() async {
-    await residentDevtoolsHandler!.shutdown();
     await stopEchoingDeviceLog();
-    await hotRunnerConfig!.runPreShutdownOperations();
-    shutdownDartDevelopmentService();
+    await hotRunnerConfig.runPreShutdownOperations();
+    await shutdownDartDevelopmentService();
     if (stopAppDuringCleanup) {
       return exitApp();
     }
@@ -1270,33 +1268,33 @@ class HotRunner extends ResidentRunner {
   @override
   Future<void> preExit() async {
     await _cleanupDevFS();
-    await hotRunnerConfig!.runPreShutdownOperations();
+    await hotRunnerConfig.runPreShutdownOperations();
     await super.preExit();
   }
 
   @override
   Future<void> cleanupAtFinish() async {
-    for (final FlutterDevice? flutterDevice in flutterDevices) {
-      await flutterDevice!.device!.dispose();
+    if (stopAppDuringCleanup && _anyDeferredDevice) {
+      await exitApp();
     }
-    await _cleanupDevFS();
-    await residentDevtoolsHandler!.shutdown();
+    for (final FlutterDevice? flutterDevice in flutterDevices) {
+      await flutterDevice!.dispose();
+    }
     await stopEchoingDeviceLog();
   }
 }
 
-typedef ReloadSourcesHelper =
-    Future<OperationResult> Function(
-      HotRunner hotRunner,
-      List<FlutterDevice?> flutterDevices,
-      bool? pause,
-      Map<String, dynamic> firstReloadDetails,
-      String? targetPlatform,
-      String? sdkName,
-      bool? emulator,
-      String? reason,
-      Analytics analytics,
-    );
+typedef ReloadSourcesHelper = Future<OperationResult> Function(
+  HotRunner hotRunner,
+  List<FlutterDevice?> flutterDevices,
+  bool? pause,
+  Map<String, dynamic> firstReloadDetails,
+  String? targetPlatform,
+  String? sdkName,
+  bool? emulator,
+  String? reason,
+  Analytics analytics,
+);
 
 @visibleForTesting
 Future<OperationResult> defaultReloadSourcesHelper(
@@ -1310,39 +1308,48 @@ Future<OperationResult> defaultReloadSourcesHelper(
   String? reason,
   Analytics analytics,
 ) async {
-  final Stopwatch vmReloadTimer = Stopwatch()..start();
-  const String entryPath = 'main.dart.incremental.dill';
-  final List<Future<DeviceReloadReport?>> allReportsFutures = <Future<DeviceReloadReport?>>[];
+  final vmReloadTimer = Stopwatch()..start();
+  const entryPath = 'main.dart.incremental.dill';
+  final allReportsFutures = <Future<DeviceReloadReport?>>[];
 
-  for (final FlutterDevice? device in flutterDevices) {
-    final List<Future<vm_service.ReloadReport>> reportFutures = await _reloadDeviceSources(
-      device!,
+  var connectedDeviceCount = 0;
+  for (final device in flutterDevices) {
+    final List<Future<vm_service.ReloadReport>>? reportFutures = await device!.reloadDeviceSources(
       entryPath,
       pause: pause,
     );
+    if (reportFutures == null) {
+      await device.updateReloadStatus(true);
+      continue;
+    }
+    connectedDeviceCount += 1;
     allReportsFutures.add(
-      Future.wait(reportFutures).then<DeviceReloadReport?>((
-        List<vm_service.ReloadReport> reports,
-      ) async {
-        // TODO(aam): Investigate why we are validating only first reload report,
-        // which seems to be current behavior
-        if (reports.isEmpty) {
-          return null;
-        }
-        final vm_service.ReloadReport firstReport = reports.first;
-        // Don't print errors because they will be printed further down when
-        // `validateReloadReport` is called again.
-        await device.updateReloadStatus(
-          HotRunner.validateReloadReport(firstReport, printErrors: false),
-        );
-        return DeviceReloadReport(device, reports);
-      }),
+      Future.wait(reportFutures)
+          .then<DeviceReloadReport?>((List<vm_service.ReloadReport> reports) async {
+            // TODO(aam): Investigate why we are validating only first reload report,
+            // which seems to be current behavior
+            if (reports.isEmpty) {
+              return null;
+            }
+            final vm_service.ReloadReport firstReport = reports.first;
+            // Don't print errors because they will be printed further down when
+            // `validateReloadReport` is called again.
+            await device.updateReloadStatus(
+              HotRunner.validateReloadReport(firstReport, printErrors: false),
+            );
+            return DeviceReloadReport(device, reports);
+          }),
     );
   }
-  final Iterable<DeviceReloadReport> reports =
-      (await Future.wait(allReportsFutures)).whereType<DeviceReloadReport>();
+  if (connectedDeviceCount == 0) {
+    hotRunner.logger.printStatus(kNoClientConnectedMessage);
+    return OperationResult(0, '', noClientsConnected: true);
+  }
+  final Iterable<DeviceReloadReport> reports = (await Future.wait(allReportsFutures))
+      .whereType<DeviceReloadReport>();
   final vm_service.ReloadReport? reloadReport = reports.isEmpty ? null : reports.first.reports[0];
-  if (reloadReport == null || !HotRunner.validateReloadReport(reloadReport)) {
+  if (reloadReport == null ||
+      !HotRunner.validateReloadReport(reloadReport, logger: hotRunner.logger)) {
     analytics.send(
       Event.hotRunnerInfo(
         label: 'reload-reject',
@@ -1359,45 +1366,33 @@ Future<OperationResult> defaultReloadSourcesHelper(
     if (reloadReport == null) {
       return OperationResult(1, 'No Dart isolates found');
     }
-    final ReloadReportContents contents = ReloadReportContents.fromReloadReport(reloadReport);
+    final contents = ReloadReportContents.fromReloadReport(reloadReport);
     return OperationResult(1, 'Reload rejected: ${contents.notices.join("\n")}');
   }
   // Collect stats only from the first device. If/when run -d all is
   // refactored, we'll probably need to send one hot reload/restart event
   // per device to analytics.
-  firstReloadDetails.addAll(castStringKeyedMap(reloadReport.json!['details'])!);
-  final Map<String, dynamic> details = reloadReport.json!['details'] as Map<String, dynamic>;
-  final int? loadedLibraryCount = details['loadedLibraryCount'] as int?;
-  final int? finalLibraryCount = details['finalLibraryCount'] as int?;
-  globals.printTrace('reloaded $loadedLibraryCount of $finalLibraryCount libraries');
-  // reloadMessage = 'Reloaded $loadedLibraryCount of $finalLibraryCount libraries';
+  final Map<String, Object?>? details = castStringKeyedMap(reloadReport.json!['details']);
+  final String reloadSummary;
+  if (details != null) {
+    firstReloadDetails.addAll(details);
+    final loadedLibraryCount = details['loadedLibraryCount'] as int?;
+    final finalLibraryCount = details['finalLibraryCount'] as int?;
+    hotRunner.logger.printTrace('reloaded $loadedLibraryCount of $finalLibraryCount libraries');
+    reloadSummary = 'Reloaded $loadedLibraryCount of $finalLibraryCount libraries';
+  } else {
+    reloadSummary = 'Reloaded application';
+  }
   // Record time it took for the VM to reload the sources.
   hotRunner._addBenchmarkData(
     'hotReloadVMReloadMilliseconds',
     vmReloadTimer.elapsed.inMilliseconds,
   );
-  return OperationResult(0, 'Reloaded $loadedLibraryCount of $finalLibraryCount libraries');
-}
-
-Future<List<Future<vm_service.ReloadReport>>> _reloadDeviceSources(
-  FlutterDevice device,
-  String entryPath, {
-  bool? pause = false,
-}) async {
-  final String deviceEntryUri = device.devFS!.baseUri!.resolve(entryPath).toString();
-  final vm_service.VM vm = await device.vmService!.service.getVM();
-  return <Future<vm_service.ReloadReport>>[
-    for (final vm_service.IsolateRef isolateRef in vm.isolates!)
-      device.vmService!.service.reloadSources(
-        isolateRef.id!,
-        pause: pause,
-        rootLibUri: deviceEntryUri,
-      ),
-  ];
+  return OperationResult(0, reloadSummary);
 }
 
 void _resetDevFSCompileTime(List<FlutterDevice?> flutterDevices) {
-  for (final FlutterDevice? device in flutterDevices) {
+  for (final device in flutterDevices) {
     device!.devFS!.resetLastCompiled();
   }
 }
@@ -1410,35 +1405,38 @@ class ReassembleResult {
   final bool shouldReportReloadTime;
 }
 
-typedef ReassembleHelper =
-    Future<ReassembleResult> Function(
-      List<FlutterDevice?> flutterDevices,
-      Map<FlutterDevice?, List<FlutterView>> viewCache,
-      void Function(String message)? onSlow,
-      String reloadMessage,
-    );
+typedef ReassembleHelper = Future<ReassembleResult> Function(
+  List<FlutterDevice?> flutterDevices,
+  Map<FlutterDevice?, List<FlutterView>> viewCache,
+  void Function(String message)? onSlow,
+  String reloadMessage,
+);
 
 Future<ReassembleResult> _defaultReassembleHelper(
+  HotRunner hotRunner,
   List<FlutterDevice?> flutterDevices,
   Map<FlutterDevice?, List<FlutterView>> viewCache,
   void Function(String message)? onSlow,
   String reloadMessage,
 ) async {
+  final Logger logger = hotRunner.logger;
   // Check if any isolates are paused and reassemble those that aren't.
-  final Map<FlutterView, FlutterVmService?> reassembleViews = <FlutterView, FlutterVmService?>{};
-  final List<Future<void>> reassembleFutures = <Future<void>>[];
+  final reassembleViews = <FlutterView, FlutterVmService?>{};
+  final viewsSupportingPauseEventLookup = <FlutterView>{};
+  final reassembleFutures = <Future<void>>[];
   String? serviceEventKind;
-  int pausedIsolatesFound = 0;
-  bool failedReassemble = false;
-  bool shouldReportReloadTime = true;
-  for (final FlutterDevice? device in flutterDevices) {
+  var pausedIsolatesFound = 0;
+  var failedReassemble = false;
+  var shouldReportReloadTime = true;
+  for (final device in flutterDevices) {
+    final bool canQueryPauseEvent = device!.supportsIsolatePauseEventLookup;
     final List<FlutterView> views = viewCache[device]!;
-    for (final FlutterView view in views) {
+    for (final view in views) {
       // Check if the isolate is paused, and if so, don't reassemble. Ignore the
       // PostPauseEvent event - the client requesting the pause will resume the app.
-      final vm_service.Event? pauseEvent = await device!.vmService!.getIsolatePauseEventOrNull(
-        view.uiIsolate!.id!,
-      );
+      final vm_service.Event? pauseEvent = canQueryPauseEvent
+          ? await device.vmService!.getIsolatePauseEventOrNull(view.uiIsolate!.id!)
+          : null;
       if (pauseEvent != null &&
           isPauseEvent(pauseEvent.kind!) &&
           pauseEvent.kind != vm_service.EventKind.kPausePostRequest) {
@@ -1450,10 +1448,13 @@ Future<ReassembleResult> _defaultReassembleHelper(
         }
       } else {
         reassembleViews[view] = device.vmService;
+        if (canQueryPauseEvent) {
+          viewsSupportingPauseEventLookup.add(view);
+        }
         // If the tool identified a change in a single widget, do a fast instead
         // of a full reassemble.
         final Future<void> reassembleWork = device.vmService!.flutterReassemble(
-          isolateId: view.uiIsolate!.id!,
+          isolateId: view.uiIsolate!.id,
         );
         reassembleFutures.add(
           reassembleWork.then(
@@ -1463,9 +1464,7 @@ Future<ReassembleResult> _defaultReassembleHelper(
                 return Future<Object?>.error(error, stackTrace);
               }
               failedReassemble = true;
-              globals.printError(
-                'Reassembling ${view.uiIsolate!.name} failed: $error\n$stackTrace',
-              );
+              logger.printError('Reassembling ${view.uiIsolate!.name} failed: $error\n$stackTrace');
             },
           ),
         );
@@ -1479,13 +1478,13 @@ Future<ReassembleResult> _defaultReassembleHelper(
       );
     }
     if (reassembleViews.isEmpty) {
-      globals.printTrace('Skipping reassemble because all isolates are paused.');
+      logger.printTrace('Skipping reassemble because all isolates are paused.');
       return ReassembleResult(reassembleViews, failedReassemble, shouldReportReloadTime);
     }
   }
   assert(reassembleViews.isNotEmpty);
 
-  globals.printTrace('Reassembling application');
+  logger.printTrace('Reassembling application');
 
   final Future<void> reassembleFuture = Future.wait<void>(reassembleFutures).then((void _) => null);
   await reassembleFuture.timeout(
@@ -1496,10 +1495,13 @@ Future<ReassembleResult> _defaultReassembleHelper(
         return; // probably no point waiting, they're probably deadlocked and we've already warned.
       }
       // Check if any isolate is newly paused.
-      globals.printTrace('This is taking a long time; will now check for paused isolates.');
-      int postReloadPausedIsolatesFound = 0;
+      logger.printTrace('This is taking a long time; will now check for paused isolates.');
+      var postReloadPausedIsolatesFound = 0;
       String? serviceEventKind;
       for (final FlutterView view in reassembleViews.keys) {
+        if (!viewsSupportingPauseEventLookup.contains(view)) {
+          continue;
+        }
         final vm_service.Event? pauseEvent = await reassembleViews[view]!
             .getIsolatePauseEventOrNull(view.uiIsolate!.id!);
         if (pauseEvent != null && isPauseEvent(pauseEvent.kind!)) {
@@ -1511,7 +1513,7 @@ Future<ReassembleResult> _defaultReassembleHelper(
           }
         }
       }
-      globals.printTrace('Found $postReloadPausedIsolatesFound newly paused isolate(s).');
+      logger.printTrace('Found $postReloadPausedIsolatesFound newly paused isolate(s).');
       if (postReloadPausedIsolatesFound == 0) {
         await reassembleFuture; // must just be taking a long time... keep waiting!
         return;
@@ -1528,7 +1530,7 @@ Future<ReassembleResult> _defaultReassembleHelper(
 
 String _describePausedIsolates(int pausedIsolatesFound, String serviceEventKind) {
   assert(pausedIsolatesFound > 0);
-  final StringBuffer message = StringBuffer();
+  final message = StringBuffer();
   bool plural;
   if (pausedIsolatesFound == 1) {
     message.write('The application is ');
@@ -1563,19 +1565,17 @@ class InvalidationResult {
 /// application to determine when they are dirty.
 class ProjectFileInvalidator {
   ProjectFileInvalidator({
-    required FileSystem fileSystem,
-    required Platform platform,
-    required Logger logger,
-  }) : _fileSystem = fileSystem,
-       _platform = platform,
-       _logger = logger;
+    required this._fileSystem,
+    required this._platform,
+    required this._logger,
+  });
 
   final FileSystem _fileSystem;
   final Platform _platform;
   final Logger _logger;
 
-  static const String _pubCachePathLinuxAndMac = '.pub-cache';
-  static const String _pubCachePathWindows = 'Pub/Cache';
+  static const _pubCachePathLinuxAndMac = '.pub-cache';
+  static const _pubCachePathWindows = 'Pub/Cache';
 
   // As of writing, Dart supports up to 32 asynchronous I/O threads per
   // isolate. We also want to avoid hitting platform limits on open file
@@ -1583,7 +1583,7 @@ class ProjectFileInvalidator {
   //
   // This value was chosen based on empirical tests scanning a set of
   // ~2000 files.
-  static const int _kMaxPendingStats = 8;
+  static const _kMaxPendingStats = 8;
 
   Future<InvalidationResult> findInvalidated({
     required DateTime? lastCompiled,
@@ -1598,43 +1598,59 @@ class ProjectFileInvalidator {
       return InvalidationResult(packageConfig: packageConfig, uris: <Uri>[]);
     }
 
-    final Stopwatch stopwatch = Stopwatch()..start();
-    final List<Uri> urisToScan = <Uri>[
+    final stopwatch = Stopwatch()..start();
+    final urisToScan = <Uri>[
       // Don't watch pub cache directories to speed things up a little.
       for (final Uri uri in urisToMonitor)
         if (_isNotInPubCache(uri)) uri,
     ];
-    final List<Uri> invalidatedFiles = <Uri>[];
+    final invalidatedFiles = <Uri>[];
+
+    final bool Function(DateTime) isInvalidated;
+    if (_platform.isWindows) {
+      // On Windows, FileStat.modified truncates to second precision (via GetFileAttributesExW).
+      // However, lastCompiled is recorded with millisecond precision.
+      final lastCompiledTruncated = DateTime.fromMillisecondsSinceEpoch(
+        (lastCompiled.millisecondsSinceEpoch ~/ 1000) * 1000,
+        isUtc: lastCompiled.isUtc,
+      );
+      isInvalidated = (DateTime updatedAt) => !updatedAt.isBefore(lastCompiledTruncated);
+    } else {
+      isInvalidated = (DateTime updatedAt) => updatedAt.isAfter(lastCompiled);
+    }
+
     if (asyncScanning) {
-      final Pool pool = Pool(_kMaxPendingStats);
-      final List<Future<void>> waitList = <Future<void>>[];
-      for (final Uri uri in urisToScan) {
+      final pool = Pool(_kMaxPendingStats);
+      final waitList = <Future<void>>[];
+      for (final uri in urisToScan) {
         waitList.add(
           pool.withResource<void>(
             // Calling fs.stat() is more performant than fs.file().stat(), but
             // uri.toFilePath() does not work with MultiRootFileSystem.
-            () => (uri.hasScheme && uri.scheme != 'file'
-                    ? _fileSystem.file(uri).stat()
-                    : _fileSystem.stat(uri.toFilePath(windows: _platform.isWindows)))
-                .then((FileStat stat) {
-                  final DateTime updatedAt = stat.modified;
-                  if (updatedAt.isAfter(lastCompiled)) {
-                    invalidatedFiles.add(uri);
-                  }
-                }),
+            () =>
+                (uri.hasScheme && uri.scheme != 'file'
+                        // TODO(srawlins): Switch from using `stat` to using `statSync`.
+                        // ignore: avoid_slow_async_io
+                        ? _fileSystem.file(uri).stat()
+                        : _fileSystem.stat(uri.toFilePath(windows: _platform.isWindows)))
+                    .then((FileStat stat) {
+                      final DateTime updatedAt = stat.modified;
+                      if (isInvalidated(updatedAt)) {
+                        invalidatedFiles.add(uri);
+                      }
+                    }),
           ),
         );
       }
       await Future.wait<void>(waitList);
     } else {
-      for (final Uri uri in urisToScan) {
+      for (final uri in urisToScan) {
         // Calling fs.statSync() is more performant than fs.file().statSync(), but
         // uri.toFilePath() does not work with MultiRootFileSystem.
-        final DateTime updatedAt =
-            uri.hasScheme && uri.scheme != 'file'
-                ? _fileSystem.file(uri).statSync().modified
-                : _fileSystem.statSync(uri.toFilePath(windows: _platform.isWindows)).modified;
-        if (updatedAt.isAfter(lastCompiled)) {
+        final DateTime updatedAt = uri.hasScheme && uri.scheme != 'file'
+            ? _fileSystem.file(uri).statSync().modified
+            : _fileSystem.statSync(uri.toFilePath(windows: _platform.isWindows)).modified;
+        if (isInvalidated(updatedAt)) {
           invalidatedFiles.add(uri);
         }
       }
@@ -1644,7 +1660,7 @@ class ProjectFileInvalidator {
     final File packageFile = _fileSystem.file(packagesPath);
     final Uri packageUri = packageFile.uri;
     final DateTime updatedAt = packageFile.statSync().modified;
-    if (updatedAt.isAfter(lastCompiled)) {
+    if (isInvalidated(updatedAt)) {
       invalidatedFiles.add(packageUri);
     }
 
@@ -1665,7 +1681,7 @@ class ProjectFileInvalidator {
 /// Additional serialization logic for a hot reload response.
 class ReloadReportContents {
   factory ReloadReportContents.fromReloadReport(vm_service.ReloadReport report) {
-    final List<ReasonForCancelling> reasons = <ReasonForCancelling>[];
+    final reasons = <ReasonForCancelling>[];
     final Object? notices = report.json!['notices'];
     if (notices is! List<dynamic>) {
       return ReloadReportContents._(report.success, reasons, report);

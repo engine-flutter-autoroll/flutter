@@ -3,6 +3,7 @@
 // found in the LICENSE file.
 
 #import "GoldenPlatformViewTests.h"
+#import "XCUIApplication+Scenarios.h"
 
 static const NSInteger kSecondsToWaitForPlatformView = 30;
 
@@ -204,6 +205,42 @@ static const NSInteger kSecondsToWaitForPlatformView = 30;
 - (instancetype)initWithInvocation:(NSInvocation*)invocation {
   GoldenTestManager* manager =
       [[GoldenTestManager alloc] initWithLaunchArg:@"--platform-view-cliprrect-multiple-clips"];
+  return [super initWithManager:manager invocation:invocation];
+}
+
+- (void)testPlatformView {
+  [self checkPlatformViewGolden];
+}
+
+@end
+
+@interface PlatformViewMutationClipRSuperellipseTests : GoldenPlatformViewTests
+
+@end
+
+@implementation PlatformViewMutationClipRSuperellipseTests
+
+- (instancetype)initWithInvocation:(NSInvocation*)invocation {
+  GoldenTestManager* manager =
+      [[GoldenTestManager alloc] initWithLaunchArg:@"--platform-view-clip-rsuperellipse"];
+  return [super initWithManager:manager invocation:invocation];
+}
+
+- (void)testPlatformView {
+  [self checkPlatformViewGolden];
+}
+
+@end
+
+@interface PlatformViewMutationClipRSuperellipseMultipleClipsTests : GoldenPlatformViewTests
+
+@end
+
+@implementation PlatformViewMutationClipRSuperellipseMultipleClipsTests
+
+- (instancetype)initWithInvocation:(NSInvocation*)invocation {
+  GoldenTestManager* manager = [[GoldenTestManager alloc]
+      initWithLaunchArg:@"--platform-view-clip-rsuperellipse-multiple-clips"];
   return [super initWithManager:manager invocation:invocation];
 }
 
@@ -587,6 +624,10 @@ static const NSInteger kSecondsToWaitForPlatformView = 30;
 }
 
 - (void)testPlatformView {
+  // This is increased to account for the usage of gaussian blur which doesn't
+  // converge into golden images.
+  // https://github.com/flutter/flutter/issues/168497
+  self.rmseThreadhold = 0.7;
   [self checkPlatformViewGolden];
 }
 
@@ -605,11 +646,10 @@ static const NSInteger kSecondsToWaitForPlatformView = 30;
 }
 
 - (void)testPlatformView {
-  // (TODO)cyanglaz: remove the threshold adjustment after all the ci migrates to macOS13.
-  // https://github.com/flutter/flutter/issues/133207
-  if ([NSProcessInfo processInfo].operatingSystemVersion.majorVersion >= 13) {
-    self.rmseThreadhold = 0.7;
-  }
+  // This is increased to account for the usage of gaussian blur which doesn't
+  // converge into golden images.
+  // https://github.com/flutter/flutter/issues/168497
+  self.rmseThreadhold = 1.5;
   [self checkPlatformViewGolden];
 }
 
@@ -628,6 +668,10 @@ static const NSInteger kSecondsToWaitForPlatformView = 30;
 }
 
 - (void)testPlatformView {
+  // This is increased to account for the usage of gaussian blur which doesn't
+  // converge into golden images.
+  // https://github.com/flutter/flutter/issues/168497
+  self.rmseThreadhold = 1.0;
   [self checkPlatformViewGolden];
 }
 
@@ -666,9 +710,9 @@ static const NSInteger kSecondsToWaitForPlatformView = 30;
 }
 
 - (void)testPlatformViewWithContinuousTexture {
-  XCUIApplication* app = [[XCUIApplication alloc] init];
-  app.launchArguments =
-      @[ @"--platform-view-with-continuous-texture", @"--with-continuous-texture" ];
+  XCUIApplication* app = [XCUIApplication scenariosApplicationWithLaunchArguments:@[
+    @"--platform-view-with-continuous-texture", @"--with-continuous-texture"
+  ]];
   [app launch];
 
   XCUIElement* platformView = app.textViews.firstMatch;
@@ -697,9 +741,9 @@ static const NSInteger kSecondsToWaitForPlatformView = 30;
 }
 
 - (void)testPlatformViewScrollingUnderWidget {
-  XCUIApplication* app = [[XCUIApplication alloc] init];
-  app.launchArguments =
-      @[ @"--platform-view-scrolling-under-widget", @"--with-continuous-texture" ];
+  XCUIApplication* app = [XCUIApplication scenariosApplicationWithLaunchArguments:@[
+    @"--platform-view-scrolling-under-widget", @"--with-continuous-texture"
+  ]];
   [app launch];
 
   XCUIElement* platformView = app.textViews.firstMatch;
@@ -734,9 +778,9 @@ static const NSInteger kSecondsToWaitForPlatformView = 30;
 }
 
 - (void)testPlatformViewsWithClipsScrolling {
-  XCUIApplication* app = [[XCUIApplication alloc] init];
-  app.launchArguments =
-      @[ @"--platform-views-with-clips-scrolling", @"platform_views_with_clips_scrolling" ];
+  XCUIApplication* app = [XCUIApplication scenariosApplicationWithLaunchArguments:@[
+    @"--platform-views-with-clips-scrolling", @"platform_views_with_clips_scrolling"
+  ]];
   [app launch];
 
   XCUIElement* platformView = app.textViews.firstMatch;
@@ -771,10 +815,9 @@ static const NSInteger kSecondsToWaitForPlatformView = 30;
 }
 
 - (void)testPlatformViewsWithClipsScrolling {
-  XCUIApplication* app = [[XCUIApplication alloc] init];
-  app.launchArguments = @[
+  XCUIApplication* app = [XCUIApplication scenariosApplicationWithLaunchArguments:@[
     @"--platform-views-with-clips-scrolling", @"platform_views_with_clips_scrolling-multiple-clips"
-  ];
+  ]];
   [app launch];
 
   XCUIElement* platformView = app.textViews.firstMatch;

@@ -41,16 +41,21 @@ class DisplayListBuilder final : public virtual DlCanvas,
   DisplayListBuilder(DlScalar width, DlScalar height)
       : DisplayListBuilder(DlRect::MakeWH(width, height)) {}
 
-  explicit DisplayListBuilder(const SkRect& cull_rect,
-                              bool prepare_rtree = false)
-      : DisplayListBuilder(ToDlRect(cull_rect), prepare_rtree) {}
-
   ~DisplayListBuilder();
 
   // |DlCanvas|
   DlISize GetBaseLayerDimensions() const override;
   // |DlCanvas|
   SkImageInfo GetImageInfo() const override;
+
+  /// @brief    Return the number of records currently recorded in the
+  ///           builder.
+  /// @return   The number of records already recorded.
+  size_t GetRecordCount() const;
+
+  /// @brief    Return true if the builder has not yet recorded any commands.
+  /// @return   Whether the builder is empty.
+  bool IsEmpty() const;
 
   // |DlCanvas|
   void Save() override;
@@ -118,6 +123,10 @@ class DisplayListBuilder final : public virtual DlCanvas,
                      DlClipOp clip_op = DlClipOp::kIntersect,
                      bool is_aa = false) override;
   // |DlCanvas|
+  void ClipRoundSuperellipse(const DlRoundSuperellipse& rse,
+                             DlClipOp clip_op = DlClipOp::kIntersect,
+                             bool is_aa = false) override;
+  // |DlCanvas|
   void ClipPath(const DlPath& path,
                 DlClipOp clip_op = DlClipOp::kIntersect,
                 bool is_aa = false) override;
@@ -172,6 +181,9 @@ class DisplayListBuilder final : public virtual DlCanvas,
                          const DlRoundRect& inner,
                          const DlPaint& paint) override;
   // |DlCanvas|
+  void DrawRoundSuperellipse(const DlRoundSuperellipse& rse,
+                             const DlPaint& paint) override;
+  // |DlCanvas|
   void DrawPath(const DlPath& path, const DlPaint& paint) override;
   // |DlCanvas|
   void DrawArc(const DlRect& bounds,
@@ -201,6 +213,9 @@ class DisplayListBuilder final : public virtual DlCanvas,
       DlImageSampling sampling,
       const DlPaint* paint = nullptr,
       DlSrcRectConstraint constraint = DlSrcRectConstraint::kFast) override;
+  // include overloads from the virtual base class
+  using DlCanvas::DrawImageRect;
+
   // |DlCanvas|
   void DrawImageNine(const sk_sp<DlImage>& image,
                      const DlIRect& center,
@@ -221,19 +236,10 @@ class DisplayListBuilder final : public virtual DlCanvas,
   void DrawDisplayList(const sk_sp<DisplayList> display_list,
                        DlScalar opacity = SK_Scalar1) override;
   // |DlCanvas|
-  void DrawTextBlob(const sk_sp<SkTextBlob>& blob,
-                    DlScalar x,
-                    DlScalar y,
-                    const DlPaint& paint) override;
-
-  void drawTextFrame(const std::shared_ptr<impeller::TextFrame>& text_frame,
-                     DlScalar x,
-                     DlScalar y) override;
-
-  void DrawTextFrame(const std::shared_ptr<impeller::TextFrame>& text_frame,
-                     DlScalar x,
-                     DlScalar y,
-                     const DlPaint& paint) override;
+  void DrawText(const std::shared_ptr<DlText>& text,
+                DlScalar x,
+                DlScalar y,
+                const DlPaint& paint) override;
 
   // |DlCanvas|
   void DrawShadow(const DlPath& path,
@@ -246,8 +252,6 @@ class DisplayListBuilder final : public virtual DlCanvas,
   void Flush() override {}
 
   sk_sp<DisplayList> Build();
-
-  ENABLE_DL_CANVAS_BACKWARDS_COMPATIBILITY
 
  private:
   void Init(bool prepare_rtree);
@@ -325,25 +329,25 @@ class DisplayListBuilder final : public virtual DlCanvas,
   }
   // |DlOpReceiver|
   void setColorSource(const DlColorSource* source) override {
-    if (NotEquals(current_.getColorSource(), source)) {
+    if (NotEquals(current_.getColorSourcePtr(), source)) {
       onSetColorSource(source);
     }
   }
   // |DlOpReceiver|
   void setImageFilter(const DlImageFilter* filter) override {
-    if (NotEquals(current_.getImageFilter(), filter)) {
+    if (NotEquals(current_.getImageFilterPtr(), filter)) {
       onSetImageFilter(filter);
     }
   }
   // |DlOpReceiver|
   void setColorFilter(const DlColorFilter* filter) override {
-    if (NotEquals(current_.getColorFilter(), filter)) {
+    if (NotEquals(current_.getColorFilterPtr(), filter)) {
       onSetColorFilter(filter);
     }
   }
   // |DlOpReceiver|
   void setMaskFilter(const DlMaskFilter* filter) override {
-    if (NotEquals(current_.getMaskFilter(), filter)) {
+    if (NotEquals(current_.getMaskFilterPtr(), filter)) {
       onSetMaskFilter(filter);
     }
   }
@@ -409,6 +413,12 @@ class DisplayListBuilder final : public virtual DlCanvas,
     ClipRoundRect(rrect, clip_op, is_aa);
   }
   // |DlOpReceiver|
+  void clipRoundSuperellipse(const DlRoundSuperellipse& rse,
+                     DlClipOp clip_op,
+                     bool is_aa) override {
+    ClipRoundSuperellipse(rse, clip_op, is_aa);
+  }
+  // |DlOpReceiver|
   void clipPath(const DlPath& path, DlClipOp clip_op, bool is_aa) override {
     ClipPath(path, clip_op, is_aa);
   }
@@ -437,6 +447,8 @@ class DisplayListBuilder final : public virtual DlCanvas,
   // |DlOpReceiver|
   void drawDiffRoundRect(const DlRoundRect& outer,
                          const DlRoundRect& inner) override;
+  // |DlOpReceiver|
+  void drawRoundSuperellipse(const DlRoundSuperellipse& rse) override;
   // |DlOpReceiver|
   void drawPath(const DlPath& path) override;
   // |DlOpReceiver|
@@ -485,10 +497,12 @@ class DisplayListBuilder final : public virtual DlCanvas,
                        DlScalar opacity) override {
     DrawDisplayList(display_list, opacity);
   }
+
   // |DlOpReceiver|
-  void drawTextBlob(const sk_sp<SkTextBlob> blob,
-                    DlScalar x,
-                    DlScalar y) override;
+  void drawText(const std::shared_ptr<DlText>& text,
+    DlScalar x,
+    DlScalar y) override;
+
   // |DlOpReceiver|
   void drawShadow(const DlPath& path,
                   const DlColor color,

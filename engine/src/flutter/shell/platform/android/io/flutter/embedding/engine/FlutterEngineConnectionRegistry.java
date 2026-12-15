@@ -16,6 +16,7 @@ import androidx.annotation.Nullable;
 import androidx.lifecycle.Lifecycle;
 import io.flutter.Log;
 import io.flutter.embedding.android.ExclusiveAppComponent;
+import io.flutter.embedding.engine.flags.FlutterEngineFlagsProviderImpl;
 import io.flutter.embedding.engine.loader.FlutterLoader;
 import io.flutter.embedding.engine.plugins.FlutterPlugin;
 import io.flutter.embedding.engine.plugins.PluginRegistry;
@@ -59,6 +60,7 @@ import java.util.Set;
 
   // Standard FlutterPlugin
   @NonNull private final FlutterEngine flutterEngine;
+  @NonNull private final FlutterLoader flutterLoader;
   @NonNull private final FlutterPlugin.FlutterPluginBinding pluginBinding;
 
   // ActivityAware
@@ -100,6 +102,7 @@ import java.util.Set;
       @NonNull FlutterLoader flutterLoader,
       @Nullable FlutterEngineGroup group) {
     this.flutterEngine = flutterEngine;
+    this.flutterLoader = flutterLoader;
     pluginBinding =
         new FlutterPlugin.FlutterPluginBinding(
             appContext,
@@ -327,19 +330,18 @@ import java.util.Set;
   private void attachToActivityInternal(@NonNull Activity activity, @NonNull Lifecycle lifecycle) {
     this.activityPluginBinding = new FlutterEngineActivityPluginBinding(activity, lifecycle);
 
-    final boolean useSoftwareRendering =
-        activity.getIntent() != null
-            ? activity
-                .getIntent()
-                .getBooleanExtra(FlutterShellArgs.ARG_KEY_ENABLE_SOFTWARE_RENDERING, false)
-            : false;
+    boolean useSoftwareRendering =
+        flutterLoader.getSofwareRenderingEnabledViaManifest()
+            || FlutterEngineFlagsProviderImpl.INSTANCE.isSoftwareRenderingEnabled(
+                activity.getIntent());
+
     flutterEngine.getPlatformViewsController().setSoftwareRendering(useSoftwareRendering);
 
     // Activate the PlatformViewsController. This must happen before any plugins attempt
     // to use it, otherwise an error stack trace will appear that says there is no
     // flutter/platform_views channel.
     flutterEngine
-        .getPlatformViewsController()
+        .getPlatformViewsControllerDelegator()
         .attach(activity, flutterEngine.getRenderer(), flutterEngine.getDartExecutor());
 
     // Notify all ActivityAware plugins that they are now attached to a new Activity.
@@ -391,6 +393,7 @@ import java.util.Set;
   private void detachFromActivityInternal() {
     // Deactivate PlatformViewsController.
     flutterEngine.getPlatformViewsController().detach();
+    flutterEngine.getPlatformViewsController2().detach();
 
     exclusiveActivity = null;
     activityPluginBinding = null;

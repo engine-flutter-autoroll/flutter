@@ -17,8 +17,7 @@ import 'dart:ui' as ui show ViewConstraints, lerpDouble;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
-
-import 'package:vector_math/vector_math_64.dart';
+import 'package:vector_math/vector_math_64.dart' show Matrix4, Vector3;
 
 import 'debug.dart';
 import 'object.dart';
@@ -291,7 +290,7 @@ class BoxConstraints extends Constraints {
   ///  * [constrainDimensions], which applies the same algorithm to
   ///    separately provided widths and heights.
   Size constrain(Size size) {
-    Size result = Size(constrainWidth(size.width), constrainHeight(size.height));
+    var result = Size(constrainWidth(size.width), constrainHeight(size.height));
     assert(() {
       result = _debugPropagateDebugSize(size, result);
       return true;
@@ -353,7 +352,7 @@ class BoxConstraints extends Constraints {
       width = height * aspectRatio;
     }
 
-    Size result = Size(constrainWidth(width), constrainHeight(height));
+    var result = Size(constrainWidth(width), constrainHeight(height));
     assert(() {
       result = _debugPropagateDebugSize(size, result);
       return true;
@@ -479,16 +478,21 @@ class BoxConstraints extends Constraints {
   /// If either is null, this function interpolates from a [BoxConstraints]
   /// object whose fields are all set to 0.0.
   ///
+  /// The result is [normalize]d, so that a `t` value outside of the range 0.0
+  /// to 1.0 (for example from an overshooting [Curve] such as
+  /// [Curves.easeOutBack]) never produces constraints with negative or
+  /// contradictory values.
+  ///
   /// {@macro dart.ui.shadow.lerp}
   static BoxConstraints? lerp(BoxConstraints? a, BoxConstraints? b, double t) {
     if (identical(a, b)) {
       return a;
     }
     if (a == null) {
-      return b! * t;
+      return (b! * t).normalize();
     }
     if (b == null) {
-      return a * (1.0 - t);
+      return (a * (1.0 - t)).normalize();
     }
     assert(a.debugAssertIsValid());
     assert(b.debugAssertIsValid());
@@ -515,11 +519,13 @@ class BoxConstraints extends Constraints {
     return BoxConstraints(
       minWidth: a.minWidth.isFinite ? ui.lerpDouble(a.minWidth, b.minWidth, t)! : double.infinity,
       maxWidth: a.maxWidth.isFinite ? ui.lerpDouble(a.maxWidth, b.maxWidth, t)! : double.infinity,
-      minHeight:
-          a.minHeight.isFinite ? ui.lerpDouble(a.minHeight, b.minHeight, t)! : double.infinity,
-      maxHeight:
-          a.maxHeight.isFinite ? ui.lerpDouble(a.maxHeight, b.maxHeight, t)! : double.infinity,
-    );
+      minHeight: a.minHeight.isFinite
+          ? ui.lerpDouble(a.minHeight, b.minHeight, t)!
+          : double.infinity,
+      maxHeight: a.maxHeight.isFinite
+          ? ui.lerpDouble(a.maxHeight, b.maxHeight, t)!
+          : double.infinity,
+    ).normalize();
   }
 
   /// Returns whether the object's constraints are normalized.
@@ -557,7 +563,7 @@ class BoxConstraints extends Constraints {
       }
 
       if (minWidth.isNaN || maxWidth.isNaN || minHeight.isNaN || maxHeight.isNaN) {
-        final List<String> affectedFieldsList = <String>[
+        final affectedFieldsList = <String>[
           if (minWidth.isNaN) 'minWidth',
           if (maxWidth.isNaN) 'maxWidth',
           if (minHeight.isNaN) 'minHeight',
@@ -662,7 +668,7 @@ class BoxConstraints extends Constraints {
 
   @override
   String toString() {
-    final String annotation = isNormalized ? '' : '; NOT NORMALIZED';
+    final annotation = isNormalized ? '' : '; NOT NORMALIZED';
     if (minWidth == double.infinity && minHeight == double.infinity) {
       return 'BoxConstraints(biggest$annotation)';
     }
@@ -868,8 +874,9 @@ class BoxHitTestResult extends HitTestResult {
     required Offset position,
     required BoxHitTest hitTest,
   }) {
-    final Offset transformedPosition =
-        transform == null ? position : MatrixUtils.transformPoint(transform, position);
+    final Offset transformedPosition = transform == null
+        ? position
+        : MatrixUtils.transformPoint(transform, position);
     if (transform != null) {
       pushTransform(transform);
     }
@@ -1586,7 +1593,7 @@ abstract class RenderBox extends RenderObject {
     assert(
       RenderObject.debugCheckingIntrinsics || !debugDoingThisResize,
     ); // performResize should not depend on anything except the incoming constraints
-    bool shouldCache = true;
+    var shouldCache = true;
     assert(() {
       // we don't want the debug-mode intrinsic tests to affect
       // who gets marked dirty, etc.
@@ -1603,10 +1610,9 @@ abstract class RenderBox extends RenderObject {
   ) {
     Map<String, String>? debugTimelineArguments;
     assert(() {
-      final Map<String, String> arguments =
-          debugEnhanceLayoutTimelineArguments
-              ? toDiagnosticsNode().toTimelineArguments()!
-              : <String, String>{};
+      final Map<String, String> arguments = debugEnhanceLayoutTimelineArguments
+          ? toDiagnosticsNode().toTimelineArguments()!
+          : <String, String>{};
       debugTimelineArguments = type.debugFillTimelineArguments(arguments, input);
       return true;
     }());
@@ -2076,7 +2082,7 @@ abstract class RenderBox extends RenderObject {
           ),
           ErrorHint(
             'If you are not writing your own RenderBox subclass, then this is not\n'
-            'your fault. Contact support: https://github.com/flutter/flutter/issues/new?template=2_bug.yml',
+            'your fault. Contact support: https://github.com/flutter/flutter/issues/new?template=02_bug.yml',
           ),
         ]),
       ),
@@ -2114,11 +2120,10 @@ abstract class RenderBox extends RenderObject {
   /// Typically this method should be only called by the parent [RenderBox]'s
   /// [computeDryBaseline] or [computeDryLayout] implementation.
   double? getDryBaseline(covariant BoxConstraints constraints, TextBaseline baseline) {
-    final double? baselineOffset =
-        _computeIntrinsics(_CachedLayoutCalculation.baseline, (
-          constraints,
-          baseline,
-        ), _computeDryBaseline).offset;
+    final double? baselineOffset = _computeIntrinsics(_CachedLayoutCalculation.baseline, (
+      constraints,
+      baseline,
+    ), _computeDryBaseline).offset;
     // This assert makes sure computeDryBaseline always gets called in debug mode,
     // in case the computeDryBaseline implementation invokes debugCannotComputeDryLayout.
     // This check should be skipped when debugCheckingIntrinsics is true to avoid
@@ -2137,7 +2142,7 @@ abstract class RenderBox extends RenderObject {
       _computingThisDryBaseline = true;
       return true;
     }());
-    final BaselineOffset result = BaselineOffset(computeDryBaseline(pair.$1, pair.$2));
+    final result = BaselineOffset(computeDryBaseline(pair.$1, pair.$2));
     assert(() {
       assert(_computingThisDryBaseline);
       _computingThisDryBaseline = false;
@@ -2188,7 +2193,7 @@ abstract class RenderBox extends RenderObject {
           ),
           ErrorHint(
             'If you are not writing your own RenderBox subclass, then this is not\n'
-            'your fault. Contact support: https://github.com/flutter/flutter/issues/new?template=2_bug.yml',
+            'your fault. Contact support: https://github.com/flutter/flutter/issues/new?template=02_bug.yml',
           ),
         ]),
       ),
@@ -2201,10 +2206,10 @@ abstract class RenderBox extends RenderObject {
   /// Called from [computeDryLayout] or [computeDryBaseline] within an assert if
   /// the given [RenderBox] subclass does not support calculating a dry layout.
   ///
-  /// When asserts are enabled and [debugCheckingIntrinsics] is not true, this
-  /// method will either throw the provided [FlutterError] or it will create and
-  /// throw a [FlutterError] with the provided `reason`. Otherwise, it will
-  /// return true.
+  /// When asserts are enabled and [RenderObject.debugCheckingIntrinsics] is not
+  /// true, this method will either throw the provided [FlutterError] or it will
+  /// create and throw a [FlutterError] with the provided `reason`. Otherwise,
+  /// it will return true.
   ///
   /// One of the arguments has to be provided.
   ///
@@ -2254,35 +2259,46 @@ abstract class RenderBox extends RenderObject {
       if (size is _DebugSize) {
         assert(size._owner == this);
         final RenderObject? parent = this.parent;
-        // Whether the size getter is accessed during layout (but not in a
-        // layout callback).
+        // Size reads during an invokeLayoutCallback are outside regular layout
+        // because layout callbacks run in a special mutation-permitted phase.
         final bool doingRegularLayout =
             !(RenderObject.debugActiveLayout?.debugDoingThisLayoutWithCallback ?? true);
         final bool sizeAccessAllowed =
             !doingRegularLayout ||
             debugDoingThisResize ||
             debugDoingThisLayout ||
-            _computingThisDryLayout ||
+            _debugDoingBaseline ||
             RenderObject.debugActiveLayout == parent && size._canBeUsedByParent;
         assert(
           sizeAccessAllowed,
           'RenderBox.size accessed beyond the scope of resize, layout, or '
           'permitted parent access. RenderBox can always access its own size, '
           'otherwise, the only object that is allowed to read RenderBox.size '
-          'is its parent, if they have said they will. It you hit this assert '
+          'is its parent, if they have said they will. If you hit this assert '
           'trying to access a child\'s size, pass "parentUsesSize: true" to '
           "that child's layout() in ${objectRuntimeType(this, 'RenderBox')}.performLayout.",
         );
-        final RenderBox? renderBoxDoingDryBaseline =
-            _computingThisDryBaseline
-                ? this
-                : (parent is RenderBox && parent._computingThisDryBaseline ? parent : null);
+        final RenderBox? renderBoxDoingDryLayout = _computingThisDryLayout
+            ? this
+            : (parent is RenderBox && parent._computingThisDryLayout ? parent : null);
+
+        assert(
+          renderBoxDoingDryLayout == null,
+          'RenderBox.size accessed in '
+          '${objectRuntimeType(renderBoxDoingDryLayout, 'RenderBox')}.computeDryLayout. '
+          "The computeDryLayout method must not access the RenderBox's own size, or the size of its child, "
+          "because it's established in performLayout or performResize using different BoxConstraints.",
+        );
+
+        final RenderBox? renderBoxDoingDryBaseline = _computingThisDryBaseline
+            ? this
+            : (parent is RenderBox && parent._computingThisDryBaseline ? parent : null);
         assert(
           renderBoxDoingDryBaseline == null,
+
           'RenderBox.size accessed in '
-          '${objectRuntimeType(renderBoxDoingDryBaseline, 'RenderBox')}.computeDryBaseline.'
-          'The computeDryBaseline method must not access '
-          '${renderBoxDoingDryBaseline == this ? "the RenderBox's own size" : "the size of its child"},'
+          '${objectRuntimeType(renderBoxDoingDryBaseline, 'RenderBox')}.computeDryBaseline. '
+          "The computeDryBaseline method must not access the RenderBox's own size, or the size of its child, "
           "because it's established in performLayout or performResize using different BoxConstraints.",
         );
         assert(size == _size);
@@ -2307,7 +2323,7 @@ abstract class RenderBox extends RenderObject {
         return true;
       }
       assert(!debugDoingThisResize);
-      final List<DiagnosticsNode> information = <DiagnosticsNode>[
+      final information = <DiagnosticsNode>[
         ErrorSummary('RenderBox size setter called incorrectly.'),
       ];
       if (debugDoingThisLayout) {
@@ -2369,7 +2385,7 @@ abstract class RenderBox extends RenderObject {
   /// a new [Size] that can be used going forward, regardless of what happens to
   /// the original owner.
   Size debugAdoptSize(Size value) {
-    Size result = value;
+    var result = value;
     assert(() {
       if (value is _DebugSize) {
         if (value._owner != this) {
@@ -2575,7 +2591,7 @@ abstract class RenderBox extends RenderObject {
       }
       // verify that the size is not infinite
       if (!_size!.isFinite) {
-        final List<DiagnosticsNode> information = <DiagnosticsNode>[
+        final information = <DiagnosticsNode>[
           ErrorSummary('$runtimeType object was given an infinite size during layout.'),
           ErrorDescription(
             'This probably means that it is a render object that tries to be '
@@ -2584,7 +2600,7 @@ abstract class RenderBox extends RenderObject {
           ),
         ];
         if (!constraints.hasBoundedWidth) {
-          RenderBox node = this;
+          var node = this;
           while (!node.constraints.hasBoundedWidth && node.parent is RenderBox) {
             node = node.parent! as RenderBox;
           }
@@ -2596,7 +2612,7 @@ abstract class RenderBox extends RenderObject {
           );
         }
         if (!constraints.hasBoundedHeight) {
-          RenderBox node = this;
+          var node = this;
           while (!node.constraints.hasBoundedHeight && node.parent is RenderBox) {
             node = node.parent! as RenderBox;
           }
@@ -2634,7 +2650,7 @@ abstract class RenderBox extends RenderObject {
           DiagnosticsProperty<Size>('Size', _size, style: DiagnosticsTreeStyle.errorProperty),
           ErrorHint(
             'If you are not writing your own RenderBox subclass, then this is not '
-            'your fault. Contact support: https://github.com/flutter/flutter/issues/new?template=2_bug.yml',
+            'your fault. Contact support: https://github.com/flutter/flutter/issues/new?template=02_bug.yml',
           ),
         ]);
       }
@@ -2642,7 +2658,7 @@ abstract class RenderBox extends RenderObject {
         // verify that the intrinsics are sane
         assert(!RenderObject.debugCheckingIntrinsics);
         RenderObject.debugCheckingIntrinsics = true;
-        final List<DiagnosticsNode> failures = <DiagnosticsNode>[];
+        final failures = <DiagnosticsNode>[];
 
         double testIntrinsic(
           double Function(double extent) function,
@@ -2726,7 +2742,7 @@ abstract class RenderBox extends RenderObject {
             ...failures,
             ErrorHint(
               'If you are not writing your own RenderBox subclass, then this is not\n'
-              'your fault. Contact support: https://github.com/flutter/flutter/issues/new?template=2_bug.yml',
+              'your fault. Contact support: https://github.com/flutter/flutter/issues/new?template=02_bug.yml',
             ),
           ]);
         }
@@ -2740,7 +2756,7 @@ abstract class RenderBox extends RenderObject {
         } finally {
           RenderObject.debugCheckingIntrinsics = false;
         }
-        if (_debugDryLayoutCalculationValid && dryLayoutSize != size) {
+        if (_debugDryLayoutCalculationValid && dryLayoutSize != _size) {
           throw FlutterError.fromParts(<DiagnosticsNode>[
             ErrorSummary(
               'The size given to the ${objectRuntimeType(this, 'RenderBox')} class differs from the size computed by computeDryLayout.',
@@ -2752,7 +2768,7 @@ abstract class RenderBox extends RenderObject {
             ErrorDescription('The constraints used were $constraints.'),
             ErrorHint(
               'If you are not writing your own RenderBox subclass, then this is not\n'
-              'your fault. Contact support: https://github.com/flutter/flutter/issues/new?template=2_bug.yml',
+              'your fault. Contact support: https://github.com/flutter/flutter/issues/new?template=02_bug.yml',
             ),
           ]);
         }
@@ -2763,11 +2779,11 @@ abstract class RenderBox extends RenderObject {
 
   void _debugVerifyDryBaselines() {
     assert(() {
-      final List<DiagnosticsNode> messages = <DiagnosticsNode>[
+      final messages = <DiagnosticsNode>[
         ErrorDescription('The constraints used were $constraints.'),
         ErrorHint(
           'If you are not writing your own RenderBox subclass, then this is not\n'
-          'your fault. Contact support: https://github.com/flutter/flutter/issues/new?template=2_bug.yml',
+          'your fault. Contact support: https://github.com/flutter/flutter/issues/new?template=02_bug.yml',
         ),
       ];
 
@@ -2788,10 +2804,9 @@ abstract class RenderBox extends RenderObject {
           continue;
         }
         if ((dryBaseline == null) != (realBaseline == null)) {
-          final (String methodReturnedNull, String methodReturnedNonNull) =
-              dryBaseline == null
-                  ? ('computeDryBaseline', 'computeDistanceToActualBaseline')
-                  : ('computeDistanceToActualBaseline', 'computeDryBaseline');
+          final (String methodReturnedNull, String methodReturnedNonNull) = dryBaseline == null
+              ? ('computeDryBaseline', 'computeDistanceToActualBaseline')
+              : ('computeDistanceToActualBaseline', 'computeDryBaseline');
           throw FlutterError.fromParts(<DiagnosticsNode>[
             ErrorSummary(
               'The $baseline location returned by ${objectRuntimeType(this, 'RenderBox')}.computeDistanceToActualBaseline '
@@ -3023,19 +3038,26 @@ abstract class RenderBox extends RenderObject {
       }
       return true;
     }());
-    final BoxParentData childParentData = child.parentData! as BoxParentData;
+    final childParentData = child.parentData! as BoxParentData;
     final Offset offset = childParentData.offset;
-    transform.translate(offset.dx, offset.dy);
+    transform.translateByDouble(offset.dx, offset.dy, 0, 1);
   }
 
   /// Convert the given point from the global coordinate system in logical pixels
   /// to the local coordinate system for this box.
   ///
-  /// This method will un-project the point from the screen onto the widget,
-  /// which makes it different from [MatrixUtils.transformPoint].
+  /// This method will un-project the point from the screen onto the local
+  /// render plane, which makes it different from [MatrixUtils.transformPoint].
+  /// That extra step matters when transforms include perspective: a single 2D
+  /// screen point can correspond to many 3D points, and the framework needs the
+  /// point that lies on this render box's local coordinate plane for hit testing
+  /// and gestures.
   ///
   /// If the transform from global coordinates to local coordinates is
-  /// degenerate, this function returns [Offset.zero].
+  /// degenerate, or if the local plane is parallel to the view direction, this
+  /// function returns [Offset.zero]. A degenerate transform is one that
+  /// collapses the coordinate space so it cannot be inverted, such as a zero
+  /// scale.
   ///
   /// If `ancestor` is non-null, this function converts the given point from the
   /// coordinate system of `ancestor` (which must be an ancestor of this render
@@ -3043,29 +3065,44 @@ abstract class RenderBox extends RenderObject {
   ///
   /// This method is implemented in terms of [getTransformTo].
   Offset globalToLocal(Offset point, {RenderObject? ancestor}) {
-    // We want to find point (p) that corresponds to a given point on the
-    // screen (s), but that also physically resides on the local render plane,
-    // so that it is useful for visually accurate gesture processing in the
-    // local space. For that, we can't simply transform 2D screen point to
-    // the 3D local space since the screen space lacks the depth component |z|,
-    // and so there are many 3D points that correspond to the screen point.
-    // We must first unproject the screen point onto the render plane to find
-    // the true 3D point that corresponds to the screen point.
+    // We want to find the local point that corresponds to the given point on
+    // the screen, but that also physically resides on this RenderBox's local
+    // render plane, so that it is useful for visually accurate gesture
+    // processing in the local space. For that, we cannot simply transform the
+    // 2D screen point to the 3D local space since the screen space lacks the
+    // depth component |z|, and so there are many 3D points that correspond to
+    // the screen point. We must first unproject the screen point onto the local
+    // render plane to find the true 3D point that corresponds to the screen
+    // point.
+    //
     // We do orthogonal unprojection after undoing perspective, in local space.
-    // The render plane is specified by renderBox offset (o) and Z axis (n).
-    // Unprojection is done by finding the intersection of the view vector (d)
-    // with the local X-Y plane: (o-s).dot(n) == (p-s).dot(n), (p-s) == |z|*d.
+    // The local render plane is the XY plane with normal vector <0, 0, 1>.
+    // Unprojection is done by finding the intersection of the view vector with
+    // the local XY plane at z = 0.
     final Matrix4 transform = getTransformTo(ancestor);
     final double det = transform.invert();
     if (det == 0.0) {
       return Offset.zero;
     }
-    final Vector3 n = Vector3(0.0, 0.0, 1.0);
-    final Vector3 i = transform.perspectiveTransform(Vector3(0.0, 0.0, 0.0));
-    final Vector3 d = transform.perspectiveTransform(Vector3(0.0, 0.0, 1.0)) - i;
-    final Vector3 s = transform.perspectiveTransform(Vector3(point.dx, point.dy, 0.0));
-    final Vector3 p = s - d * (n.dot(s) / n.dot(d));
-    return Offset(p.x, p.y);
+
+    // Two points with the same screen x and y but different depths define the
+    // view direction in local coordinates.
+    final Vector3 localScreenOrigin = transform.perspectiveTransform(Vector3(0.0, 0.0, 0.0));
+    final Vector3 localViewDirection =
+        transform.perspectiveTransform(Vector3(0.0, 0.0, 1.0)) - localScreenOrigin;
+    if (localViewDirection.z == 0.0) {
+      return Offset.zero;
+    }
+
+    // Convert the requested screen point into local coordinates.
+    final Vector3 localScreenPoint = transform.perspectiveTransform(
+      Vector3(point.dx, point.dy, 0.0),
+    );
+
+    // Move along the view direction until reaching the local render plane.
+    final Vector3 localPoint =
+        localScreenPoint - localViewDirection * (localScreenPoint.z / localViewDirection.z);
+    return Offset(localPoint.x, localPoint.y);
   }
 
   /// Convert the given point from the local coordinate system for this box to
@@ -3202,11 +3239,10 @@ abstract class RenderBox extends RenderObject {
   @visibleForTesting
   void debugPaintSize(PaintingContext context, Offset offset) {
     assert(() {
-      final Paint paint =
-          Paint()
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = 1.0
-            ..color = const Color(0xFF00FFFF);
+      final paint = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.0
+        ..color = const Color(0xFF00FFFF);
       context.canvas.drawRect((offset & size).deflate(0.5), paint);
       return true;
     }());
@@ -3218,10 +3254,9 @@ abstract class RenderBox extends RenderObject {
   @protected
   void debugPaintBaselines(PaintingContext context, Offset offset) {
     assert(() {
-      final Paint paint =
-          Paint()
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = 0.25;
+      final paint = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 0.25;
       Path path;
       // ideographic baseline
       final double? baselineI = getDistanceToBaseline(TextBaseline.ideographic, onlyReal: true);
@@ -3256,7 +3291,7 @@ abstract class RenderBox extends RenderObject {
   void debugPaintPointers(PaintingContext context, Offset offset) {
     assert(() {
       if (_debugActivePointers > 0) {
-        final Paint paint = Paint()..color = Color(0x00BBBB | ((0x04000000 * depth) & 0xFF000000));
+        final paint = Paint()..color = Color(0x00BBBB | ((0x04000000 * depth) & 0xFF000000));
         context.canvas.drawRect(offset & size, paint);
       }
       return true;
@@ -3289,7 +3324,7 @@ mixin RenderBoxContainerDefaultsMixin<
     assert(!debugNeedsLayout);
     ChildType? child = firstChild;
     while (child != null) {
-      final ParentDataType childParentData = child.parentData! as ParentDataType;
+      final childParentData = child.parentData! as ParentDataType;
       final double? result = child.getDistanceToActualBaseline(baseline);
       if (result != null) {
         return result + childParentData.offset.dy;
@@ -3308,7 +3343,7 @@ mixin RenderBoxContainerDefaultsMixin<
     BaselineOffset minBaseline = BaselineOffset.noBaseline;
     ChildType? child = firstChild;
     while (child != null) {
-      final ParentDataType childParentData = child.parentData! as ParentDataType;
+      final childParentData = child.parentData! as ParentDataType;
       final BaselineOffset candidate =
           BaselineOffset(child.getDistanceToActualBaseline(baseline)) + childParentData.offset.dy;
       minBaseline = minBaseline.minOf(candidate);
@@ -3330,7 +3365,7 @@ mixin RenderBoxContainerDefaultsMixin<
     ChildType? child = lastChild;
     while (child != null) {
       // The x, y parameters have the top left of the node's box as the origin.
-      final ParentDataType childParentData = child.parentData! as ParentDataType;
+      final childParentData = child.parentData! as ParentDataType;
       final bool isHit = result.addWithPaintOffset(
         offset: childParentData.offset,
         position: position,
@@ -3356,7 +3391,7 @@ mixin RenderBoxContainerDefaultsMixin<
   void defaultPaint(PaintingContext context, Offset offset) {
     ChildType? child = firstChild;
     while (child != null) {
-      final ParentDataType childParentData = child.parentData! as ParentDataType;
+      final childParentData = child.parentData! as ParentDataType;
       context.paintChild(child, childParentData.offset + offset);
       child = childParentData.nextSibling;
     }
@@ -3368,10 +3403,10 @@ mixin RenderBoxContainerDefaultsMixin<
   /// this render object. If you're accessing the children in order, consider
   /// walking the child list directly.
   List<ChildType> getChildrenAsList() {
-    final List<ChildType> result = <ChildType>[];
+    final result = <ChildType>[];
     RenderBox? child = firstChild;
     while (child != null) {
-      final ParentDataType childParentData = child.parentData! as ParentDataType;
+      final childParentData = child.parentData! as ParentDataType;
       result.add(child as ChildType);
       child = childParentData.nextSibling;
     }

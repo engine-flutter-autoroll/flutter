@@ -12,7 +12,6 @@ import 'dart:io' as io;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:meta/meta.dart';
 
 /// Compares image pixels against a golden image file on the host system.
 ///
@@ -65,7 +64,6 @@ import 'package:meta/meta.dart';
 /// See also:
 ///
 ///   * [matchesGoldenFile], the function that invokes the comparator.
-@experimental
 final class VmServiceProxyGoldenFileComparator extends GoldenFileComparator {
   VmServiceProxyGoldenFileComparator._() : _postEvent = dev.postEvent {
     dev.registerExtension(_kServiceName, (_, Map<String, String> parameters) {
@@ -174,7 +172,7 @@ final class VmServiceProxyGoldenFileComparator extends GoldenFileComparator {
     final int nextId = ++_nextId;
     assert(!_pendingRequests.containsKey(nextId));
 
-    final Completer<_Result> completer = Completer<_Result>();
+    final completer = Completer<_Result>();
     _postEvent(operation, <String, Object?>{
       'id': nextId,
       'path': '$golden',
@@ -182,10 +180,9 @@ final class VmServiceProxyGoldenFileComparator extends GoldenFileComparator {
     }, stream: _kEventName);
 
     _pendingRequests[nextId] = completer;
-    completer.future.whenComplete(() {
+    return completer.future.whenComplete(() {
       _pendingRequests.remove(nextId);
     });
-    return completer.future;
   }
 
   @override

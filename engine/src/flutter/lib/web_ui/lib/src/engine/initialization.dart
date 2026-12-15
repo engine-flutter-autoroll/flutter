@@ -3,8 +3,10 @@
 // found in the LICENSE file.
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:developer' as developer;
 import 'dart:js_interop';
+import 'dart:typed_data';
 
 import 'package:ui/src/engine.dart';
 import 'package:ui/ui.dart' as ui;
@@ -22,22 +24,25 @@ const bool kProfileMode = bool.fromEnvironment('dart.vm.profile');
 const bool kDebugMode = !kReleaseMode && !kProfileMode;
 
 /// Returns mode of the app is running in as a string.
-String get buildMode =>
-    kReleaseMode
-        ? 'release'
-        : kProfileMode
-        ? 'profile'
-        : 'debug';
+String get buildMode => kReleaseMode
+    ? 'release'
+    : kProfileMode
+    ? 'profile'
+    : 'debug';
 
 /// A benchmark metric that includes frame-related computations prior to
 /// submitting layer and picture operations to the underlying renderer, such as
-/// HTML and CanvasKit. During this phase we compute transforms, clips, and
+/// CanvasKit and Skwasm. During this phase we compute transforms, clips, and
 /// other information needed for rendering.
 const String kProfilePrerollFrame = 'preroll_frame';
 
 /// A benchmark metric that includes submitting layer and picture information
 /// to the renderer.
 const String kProfileApplyFrame = 'apply_frame';
+
+/// A benchmark metric that includes preparation and frame submission, including
+/// asynchronous rasterization.
+const String kProfilePresentationDuration = 'presentation_duration';
 
 final List<ui.VoidCallback> _hotRestartListeners = <ui.VoidCallback>[];
 
@@ -58,7 +63,7 @@ void debugEmulateHotRestart() {
   while (_hotRestartListeners.isNotEmpty) {
     final List<ui.VoidCallback> copyOfListeners = _hotRestartListeners.toList();
     _hotRestartListeners.clear();
-    for (final ui.VoidCallback listener in copyOfListeners) {
+    for (final listener in copyOfListeners) {
       listener();
     }
   }
@@ -154,56 +159,15 @@ Future<void> initializeEngineServices({
     Profiler.ensureInitialized();
   }
 
-  bool waitingForAnimation = false;
-  scheduleFrameCallback = () {
-    // We're asked to schedule a frame and call `frameHandler` when the frame
-    // fires.
-    if (!waitingForAnimation) {
-      waitingForAnimation = true;
-      domWindow.requestAnimationFrame((JSNumber highResTime) {
-        FrameTimingRecorder.recordCurrentFrameVsync();
-
-        // In Flutter terminology "building a frame" consists of "beginning
-        // frame" and "drawing frame".
-        //
-        // We do not call `recordBuildFinish` from here because
-        // part of the rasterization process, particularly in the HTML
-        // renderer, takes place in the `SceneBuilder.build()`.
-        FrameTimingRecorder.recordCurrentFrameBuildStart();
-
-        // Reset immediately, because `frameHandler` can schedule more frames.
-        waitingForAnimation = false;
-
-        // We have to convert high-resolution time to `int` so we can construct
-        // a `Duration` out of it. However, high-res time is supplied in
-        // milliseconds as a double value, with sub-millisecond information
-        // hidden in the fraction. So we first multiply it by 1000 to uncover
-        // microsecond precision, and only then convert to `int`.
-        final int highResTimeMicroseconds = (1000 * highResTime.toDartDouble).toInt();
-
-        if (EnginePlatformDispatcher.instance.onBeginFrame != null) {
-          EnginePlatformDispatcher.instance.invokeOnBeginFrame(
-            Duration(microseconds: highResTimeMicroseconds),
-          );
-        }
-
-        if (EnginePlatformDispatcher.instance.onDrawFrame != null) {
-          // TODO(yjbanov): technically Flutter flushes microtasks between
-          //                onBeginFrame and onDrawFrame. We don't, which hasn't
-          //                been an issue yet, but eventually we'll have to
-          //                implement it properly. (Also see the to-do in
-          //                `EnginePlatformDispatcher.scheduleWarmUpFrame`).
-          EnginePlatformDispatcher.instance.invokeOnDrawFrame();
-        }
-      });
-    }
-  };
-
   assetManager ??= ui_web.AssetManager(assetBase: configuration.assetBase);
   _setAssetManager(assetManager);
 
   Future<void> initializeRendererCallback() async => renderer.initialize();
-  await Future.wait<void>(<Future<void>>[initializeRendererCallback(), _downloadAssetFonts()]);
+  await Future.wait<void>(<Future<void>>[
+    initializeRendererCallback(),
+    _downloadAssetFonts(),
+    _loadContentHashedAssetManifest(ui_web.assetManager),
+  ]);
   _initializationState = DebugEngineInitializationState.initializedServices;
 }
 
@@ -236,12 +200,7 @@ Future<void> initializeEngineUi() async {
   ensureMetaTag('generator', 'Flutter');
 
   if (!configuration.multiViewEnabled) {
-    final EngineFlutterWindow implicitView = ensureImplicitViewInitialized(
-      hostElement: configuration.hostElement,
-    );
-    if (renderer is HtmlRenderer) {
-      ensureResourceManagerInitialized(implicitView);
-    }
+    ensureImplicitViewInitialized(hostElement: configuration.hostElement);
   }
   _initializationState = DebugEngineInitializationState.initialized;
 }
@@ -260,13 +219,155 @@ void _setAssetManager(ui_web.AssetManager assetManager) {
   _assetManager = assetManager;
 }
 
+final RegExp _hashedExtensionSuffixPattern = RegExp(
+  r'\.[0-9a-f]{8}((?:\.(?:js|wasm|mjs)\.map)|(?:\.[^./]+))?$',
+);
+
+String _stripContentHash(String path) {
+  return path.replaceFirstMapped(_hashedExtensionSuffixPattern, (Match m) => m.group(1) ?? '');
+}
+
+String debugStripContentHash(String path) => _stripContentHash(path);
+
+Map<String, String> _contentHashedAssetMap = const <String, String>{};
+
+/// Resolves [asset] against the content-hashed asset lookup table loaded from
+/// `AssetManifest.bin.json` and `_flutter.buildConfig.extraAssets`.
+String resolveContentHashedAsset(String asset) {
+  return _contentHashedAssetMap[asset] ?? asset;
+}
+
+String _toOnDiskEncodedAssetPath(String assetPath) {
+  try {
+    final String decoded = Uri.decodeFull(assetPath);
+    return Uri(path: Uri.encodeFull(decoded)).path;
+  } on ArgumentError {
+    return assetPath;
+  }
+}
+
+void _indexAssetKeyVariants(Map<String, String> map, String key, String onDiskValue) {
+  map[key] = onDiskValue;
+  map[Uri.encodeFull(key)] = onDiskValue;
+  map[Uri(path: Uri.encodeFull(key)).path] = onDiskValue;
+  try {
+    final String decoded = Uri.decodeFull(key);
+    map[decoded] = onDiskValue;
+    map[Uri.encodeFull(decoded)] = onDiskValue;
+    map[Uri(path: Uri.encodeFull(decoded)).path] = onDiskValue;
+  } on ArgumentError {
+    // Ignore malformed percent-encoding in keys.
+  }
+}
+
+/// Updates the internal content-hash lookup table used by [ui_web.AssetManager.getAssetUrl].
+void setContentHashedAssetMap(Map<String, String> assetMap) {
+  if (assetMap.isEmpty) {
+    _contentHashedAssetMap = const <String, String>{};
+    return;
+  }
+  final normalized = <String, String>{};
+  for (final MapEntry<String, String> entry in assetMap.entries) {
+    final String key = entry.key;
+    final String rawValue = entry.value;
+    final String onDiskValue = _toOnDiskEncodedAssetPath(rawValue);
+    _indexAssetKeyVariants(normalized, key, onDiskValue);
+    _indexAssetKeyVariants(normalized, rawValue, onDiskValue);
+  }
+  _contentHashedAssetMap = normalized;
+}
+
+Future<void> debugLoadContentHashedAssetManifest(ui_web.AssetManager assetManager) =>
+    _loadContentHashedAssetManifest(assetManager);
+
+Future<void> _loadContentHashedAssetManifest(ui_web.AssetManager assetManager) async {
+  final assetMap = <String, String>{};
+  final String? manifestFile = flutter?.buildConfig?.assetManifest?.toDart;
+  if (manifestFile != null && manifestFile.isNotEmpty) {
+    assetMap['AssetManifest.bin.json'] = manifestFile;
+  }
+  final String? fontManifestFile = flutter?.buildConfig?.fontManifest?.toDart;
+  if (fontManifestFile != null && fontManifestFile.isNotEmpty) {
+    assetMap['FontManifest.json'] = fontManifestFile;
+  }
+  final JSObject? extraAssetsJs = flutter?.buildConfig?.extraAssets;
+  if (extraAssetsJs != null) {
+    final Object? dartifiedExtra = extraAssetsJs.dartify();
+    if (dartifiedExtra is Map<Object?, Object?>) {
+      for (final MapEntry<Object?, Object?> entry in dartifiedExtra.entries) {
+        final Object? k = entry.key;
+        final Object? v = entry.value;
+        if (k is String && v is String && v.isNotEmpty) {
+          assetMap[k] = v;
+        }
+      }
+    }
+  }
+  setContentHashedAssetMap(assetMap);
+  if (manifestFile == null || manifestFile.isEmpty) {
+    return;
+  }
+  try {
+    final response = await assetManager.loadAsset(manifestFile) as HttpFetchResponse;
+    if (!response.hasPayload) {
+      printWarning('Asset manifest does not exist at `${response.url}` - ignoring.');
+      return;
+    }
+    final Uint8List rawJsonBytes = await response.asUint8List();
+    final Object? base64String = utf8.decoder.fuse(json.decoder).convert(rawJsonBytes);
+    if (base64String is! String) {
+      return;
+    }
+    final Uint8List messageBytes = base64.decode(base64String);
+    final Object? decoded = const StandardMessageCodec().decodeMessage(
+      ByteData.sublistView(messageBytes),
+    );
+    if (decoded is Map<Object?, Object?>) {
+      for (final MapEntry<Object?, Object?> entry in decoded.entries) {
+        final Object? key = entry.key;
+        final Object? variants = entry.value;
+        if (key is String && variants is List<Object?> && variants.isNotEmpty) {
+          String? primaryAsset;
+          for (final Object? v in variants) {
+            if (v is Map<Object?, Object?>) {
+              final variantAsset = v['asset'] as String?;
+              if (variantAsset != null) {
+                final String onDiskVariant = _toOnDiskEncodedAssetPath(variantAsset);
+                if (v['dpr'] == null && primaryAsset == null) {
+                  primaryAsset = onDiskVariant;
+                }
+                final String unhashedVariant = _stripContentHash(variantAsset);
+                assetMap.putIfAbsent(unhashedVariant, () => onDiskVariant);
+                assetMap.putIfAbsent(variantAsset, () => onDiskVariant);
+              }
+            }
+          }
+          final Object? firstVariant = variants.first;
+          if (primaryAsset == null && firstVariant is Map<Object?, Object?>) {
+            final firstAsset = firstVariant['asset'] as String?;
+            if (firstAsset != null) {
+              primaryAsset = _toOnDiskEncodedAssetPath(firstAsset);
+            }
+          }
+          if (primaryAsset != null) {
+            assetMap[key] = primaryAsset;
+          }
+        }
+      }
+      setContentHashedAssetMap(assetMap);
+    }
+  } catch (e) {
+    printWarning('Failed to load content-hashed asset manifest ($manifestFile): $e');
+  }
+}
+
 Future<void> _downloadAssetFonts() async {
   renderer.fontCollection.clear();
 
-  if (ui_web.debugEmulateFlutterTesterEnvironment) {
+  if (ui_web.TestEnvironment.instance.forceTestFonts) {
     // Load the embedded test font before loading fonts from the assets so that
     // the embedded test font is the default (first) font.
-    await renderer.fontCollection.loadFontFromList(
+    await renderer.fontCollection.loadFontFromBytes(
       EmbeddedTestFont.flutterTest.data,
       fontFamily: EmbeddedTestFont.flutterTest.fontFamily,
     );
@@ -276,17 +377,3 @@ Future<void> _downloadAssetFonts() async {
     await renderer.fontCollection.loadAssetFonts(await fetchFontManifest(ui_web.assetManager));
   }
 }
-
-/// Whether to disable the font fallback system.
-///
-/// We need to disable font fallbacks for some framework tests because
-/// Flutter error messages may contain an arrow symbol which is not
-/// covered by ASCII fonts. This causes us to try to download the
-/// Noto Sans Symbols font, which kicks off a `Timer` which doesn't
-/// complete before the Widget tree is disposed (this is by design).
-bool get debugDisableFontFallbacks => _debugDisableFontFallbacks;
-set debugDisableFontFallbacks(bool value) {
-  _debugDisableFontFallbacks = value;
-}
-
-bool _debugDisableFontFallbacks = false;

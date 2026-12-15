@@ -89,10 +89,11 @@ abstract class ProcessStep implements PipelineStep {
 }
 
 class _PipelineStepFailure {
-  _PipelineStepFailure(this.step, this.error);
+  _PipelineStepFailure(this.step, this.error, this.stackTrace);
 
   final PipelineStep step;
   final Object error;
+  final StackTrace stackTrace;
 }
 
 /// Executes a sequence of asynchronous tasks, typically as part of a build/test
@@ -127,14 +128,14 @@ class Pipeline {
   /// resolves.
   Future<void> run() async {
     _status = PipelineStatus.started;
-    final List<_PipelineStepFailure> failures = <_PipelineStepFailure>[];
+    final failures = <_PipelineStepFailure>[];
     for (final PipelineStep step in steps) {
       _currentStep = step;
       _currentStepFuture = step.run();
       try {
         await _currentStepFuture;
-      } catch (e) {
-        failures.add(_PipelineStepFailure(step, e));
+      } catch (error, stackTrace) {
+        failures.add(_PipelineStepFailure(step, error, stackTrace));
       } finally {
         _currentStep = null;
       }
@@ -144,8 +145,8 @@ class Pipeline {
     } else {
       _status = PipelineStatus.error;
       print('Pipeline experienced the following failures:');
-      for (final _PipelineStepFailure failure in failures) {
-        print('  "${failure.step.description}": ${failure.error}');
+      for (final failure in failures) {
+        print('  "${failure.step.description}": ${failure.error}\n${failure.stackTrace}');
       }
       throw ToolExit('Test pipeline failed.');
     }
@@ -220,7 +221,7 @@ class PipelineWatcher {
     });
 
     await io.stdin.firstWhere((List<int> event) {
-      const int qKeyCode = 113;
+      const qKeyCode = 113;
       final bool qEntered = event.isNotEmpty && event.first == qKeyCode;
       return qEntered;
     });

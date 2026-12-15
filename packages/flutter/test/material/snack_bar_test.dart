@@ -10,6 +10,7 @@ library;
 import 'dart:async';
 import 'dart:ui';
 
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -17,8 +18,8 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   testWidgets('SnackBar control test', (WidgetTester tester) async {
-    const String helloSnackBar = 'Hello SnackBar';
-    const Key tapTarget = Key('tap-target');
+    const helloSnackBar = 'Hello SnackBar';
+    const tapTarget = Key('tap-target');
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
@@ -66,8 +67,8 @@ void main() {
   });
 
   testWidgets('SnackBar twice test', (WidgetTester tester) async {
-    int snackBarCount = 0;
-    const Key tapTarget = Key('tap-target');
+    var snackBarCount = 0;
+    const tapTarget = Key('tap-target');
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
@@ -121,9 +122,7 @@ void main() {
     await tester.pump(); // begin animation
     expect(find.text('bar1'), findsOneWidget);
     expect(find.text('bar2'), findsNothing);
-    await tester.pump(
-      const Duration(milliseconds: 750),
-    ); // 3.75s // last frame of animation, snackbar removed from build, new snack bar put in its place
+    await tester.pump(const Duration(milliseconds: 750)); // 3.75s // last frame of animation, snackbar removed from build, new snack bar put in its place
     expect(find.text('bar1'), findsNothing);
     expect(find.text('bar2'), findsOneWidget);
     await tester.pump(); // begin animation
@@ -146,16 +145,14 @@ void main() {
     await tester.pump(); // begin animation
     expect(find.text('bar1'), findsNothing);
     expect(find.text('bar2'), findsOneWidget);
-    await tester.pump(
-      const Duration(milliseconds: 750),
-    ); // 7.50s // last frame of animation, snackbar removed from build, new snack bar put in its place
+    await tester.pump(const Duration(milliseconds: 750)); // 7.50s // last frame of animation, snackbar removed from build, new snack bar put in its place
     expect(find.text('bar1'), findsNothing);
     expect(find.text('bar2'), findsNothing);
   });
 
   testWidgets('SnackBar cancel test', (WidgetTester tester) async {
-    int snackBarCount = 0;
-    const Key tapTarget = Key('tap-target');
+    var snackBarCount = 0;
+    const tapTarget = Key('tap-target');
     late int time;
     late ScaffoldFeatureController<SnackBar, SnackBarClosedReason> lastController;
     await tester.pumpWidget(
@@ -168,7 +165,10 @@ void main() {
                 onTap: () {
                   snackBarCount += 1;
                   lastController = ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text('bar$snackBarCount'), duration: Duration(seconds: time)),
+                    SnackBar(
+                      content: Text('bar$snackBarCount'),
+                      duration: Duration(seconds: time),
+                    ),
                   );
                 },
                 behavior: HitTestBehavior.opaque,
@@ -183,8 +183,7 @@ void main() {
     expect(find.text('bar2'), findsNothing);
     time = 1000;
     await tester.tap(find.byKey(tapTarget)); // queue bar1
-    final ScaffoldFeatureController<SnackBar, SnackBarClosedReason> firstController =
-        lastController;
+    final firstController = lastController;
     time = 2;
     await tester.tap(find.byKey(tapTarget)); // queue bar2
     expect(find.text('bar1'), findsNothing);
@@ -218,9 +217,7 @@ void main() {
     await tester.pump(); // begin animation
     expect(find.text('bar1'), findsOneWidget);
     expect(find.text('bar2'), findsNothing);
-    await tester.pump(
-      const Duration(milliseconds: 750),
-    ); // 13.75s // last frame of animation, snackbar removed from build, new snack bar put in its place
+    await tester.pump(const Duration(milliseconds: 750)); // 13.75s // last frame of animation, snackbar removed from build, new snack bar put in its place
     expect(find.text('bar1'), findsNothing);
     expect(find.text('bar2'), findsOneWidget);
     await tester.pump(); // begin animation
@@ -243,18 +240,16 @@ void main() {
     await tester.pump(); // begin animation
     expect(find.text('bar1'), findsNothing);
     expect(find.text('bar2'), findsOneWidget);
-    await tester.pump(
-      const Duration(milliseconds: 750),
-    ); // 17.50s // last frame of animation, snackbar removed from build, new snack bar put in its place
+    await tester.pump(const Duration(milliseconds: 750)); // 17.50s // last frame of animation, snackbar removed from build, new snack bar put in its place
     expect(find.text('bar1'), findsNothing);
     expect(find.text('bar2'), findsNothing);
   });
 
   testWidgets('SnackBar dismiss test', (WidgetTester tester) async {
-    const Key tapTarget = Key('tap-target');
+    const tapTarget = Key('tap-target');
     late DismissDirection dismissDirection;
     late double width;
-    int snackBarCount = 0;
+    var snackBarCount = 0;
 
     await tester.pumpWidget(
       MaterialApp(
@@ -296,7 +291,7 @@ void main() {
   testWidgets('SnackBar dismissDirection can be customised from SnackBarThemeData', (
     WidgetTester tester,
   ) async {
-    const Key tapTarget = Key('tap-target');
+    const tapTarget = Key('tap-target');
     late double width;
 
     await tester.pumpWidget(
@@ -341,7 +336,7 @@ void main() {
   testWidgets('dismissDirection from SnackBar should be preferred over SnackBarThemeData', (
     WidgetTester tester,
   ) async {
-    const Key tapTarget = Key('tap-target');
+    const tapTarget = Key('tap-target');
     late double width;
 
     await tester.pumpWidget(
@@ -388,7 +383,7 @@ void main() {
   });
 
   testWidgets('SnackBar cannot be tapped twice', (WidgetTester tester) async {
-    int tapCount = 0;
+    var tapCount = 0;
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
@@ -431,7 +426,7 @@ void main() {
   });
 
   testWidgets('Material2 - Light theme SnackBar has dark background', (WidgetTester tester) async {
-    final ThemeData lightTheme = ThemeData.light(useMaterial3: false);
+    final lightTheme = ThemeData.light(useMaterial3: false);
     await tester.pumpWidget(
       MaterialApp(
         theme: lightTheme,
@@ -470,7 +465,7 @@ void main() {
   });
 
   testWidgets('Material3 - Light theme SnackBar has dark background', (WidgetTester tester) async {
-    final ThemeData lightTheme = ThemeData.light(useMaterial3: true);
+    final lightTheme = ThemeData();
     await tester.pumpWidget(
       MaterialApp(
         theme: lightTheme,
@@ -506,7 +501,7 @@ void main() {
   });
 
   testWidgets('Dark theme SnackBar has light background', (WidgetTester tester) async {
-    final ThemeData darkTheme = ThemeData.dark();
+    final darkTheme = ThemeData.dark();
     await tester.pumpWidget(
       MaterialApp(
         theme: darkTheme,
@@ -544,7 +539,7 @@ void main() {
   testWidgets('Material2 - Dark theme SnackBar has primary text buttons', (
     WidgetTester tester,
   ) async {
-    final ThemeData darkTheme = ThemeData.dark(useMaterial3: false);
+    final darkTheme = ThemeData.dark(useMaterial3: false);
     await tester.pumpWidget(
       MaterialApp(
         theme: darkTheme,
@@ -573,20 +568,17 @@ void main() {
     await tester.pump(); // start animation
     await tester.pump(const Duration(milliseconds: 750));
 
-    final TextStyle buttonTextStyle =
-        tester
-            .widget<RichText>(
-              find.descendant(of: find.text('ACTION'), matching: find.byType(RichText)),
-            )
-            .text
-            .style!;
+    final TextStyle buttonTextStyle = tester
+        .widget<RichText>(find.descendant(of: find.text('ACTION'), matching: find.byType(RichText)))
+        .text
+        .style!;
     expect(buttonTextStyle.color, equals(darkTheme.colorScheme.primary));
   });
 
   testWidgets('Material3 - Dark theme SnackBar has primary text buttons', (
     WidgetTester tester,
   ) async {
-    final ThemeData darkTheme = ThemeData.dark(useMaterial3: true);
+    final darkTheme = ThemeData.dark();
     await tester.pumpWidget(
       MaterialApp(
         theme: darkTheme,
@@ -615,18 +607,15 @@ void main() {
     await tester.pump(); // start animation
     await tester.pump(const Duration(milliseconds: 750));
 
-    final TextStyle buttonTextStyle =
-        tester
-            .widget<RichText>(
-              find.descendant(of: find.text('ACTION'), matching: find.byType(RichText)),
-            )
-            .text
-            .style!;
+    final TextStyle buttonTextStyle = tester
+        .widget<RichText>(find.descendant(of: find.text('ACTION'), matching: find.byType(RichText)))
+        .text
+        .style!;
     expect(buttonTextStyle.color, equals(darkTheme.colorScheme.inversePrimary));
   });
 
   testWidgets('SnackBar should inherit theme data from its ancestor', (WidgetTester tester) async {
-    final ThemeData theme = ThemeData(
+    final theme = ThemeData(
       colorScheme: ColorScheme.fromSeed(seedColor: Colors.green, brightness: Brightness.dark),
     );
     ThemeData? themeBeforeSnackBar;
@@ -672,7 +661,7 @@ void main() {
   });
 
   testWidgets('Snackbar margin can be customized', (WidgetTester tester) async {
-    const double padding = 20.0;
+    const padding = 20.0;
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
@@ -714,8 +703,8 @@ void main() {
   testWidgets('SnackbarBehavior.floating is positioned within safe area', (
     WidgetTester tester,
   ) async {
-    const double viewPadding = 50.0;
-    const double floatingSnackBarDefaultBottomMargin = 10.0;
+    const viewPadding = 50.0;
+    const floatingSnackBarDefaultBottomMargin = 10.0;
     await tester.pumpWidget(
       MaterialApp(
         home: MediaQuery(
@@ -761,7 +750,7 @@ void main() {
   });
 
   testWidgets('Snackbar padding can be customized', (WidgetTester tester) async {
-    const double padding = 20.0;
+    const padding = 20.0;
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
@@ -804,7 +793,7 @@ void main() {
   });
 
   testWidgets('Snackbar width can be customized', (WidgetTester tester) async {
-    const double width = 200.0;
+    const width = 200.0;
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
@@ -843,7 +832,7 @@ void main() {
   });
 
   testWidgets('Snackbar width can be customized from ThemeData', (WidgetTester tester) async {
-    const double width = 200.0;
+    const width = 200.0;
     await tester.pumpWidget(
       MaterialApp(
         theme: ThemeData(
@@ -854,9 +843,8 @@ void main() {
             builder: (BuildContext context) {
               return GestureDetector(
                 onTap: () {
-                  ScaffoldMessenger.of(
-                    context,
-                  ).showSnackBar(const SnackBar(content: Text('Feeling snackish')));
+                  ScaffoldMessenger.of(context)
+                      .showSnackBar(const SnackBar(content: Text('Feeling snackish')));
                 },
                 child: const Text('X'),
               );
@@ -883,8 +871,8 @@ void main() {
   testWidgets('Snackbar width customization takes preference of widget over theme', (
     WidgetTester tester,
   ) async {
-    const double themeWidth = 200.0;
-    const double widgetWidth = 400.0;
+    const themeWidth = 200.0;
+    const widgetWidth = 400.0;
     await tester.pumpWidget(
       MaterialApp(
         theme: ThemeData(
@@ -975,7 +963,6 @@ void main() {
 
     await tester.pumpWidget(
       MaterialApp(
-        theme: ThemeData(useMaterial3: true),
         home: Scaffold(
           body: Builder(
             builder: (BuildContext context) {
@@ -1009,9 +996,9 @@ void main() {
     final Widget textButton = actionTextButton.widget;
     if (textButton is TextButton) {
       final ButtonStyle buttonStyle = textButton.style!;
-      if (buttonStyle.foregroundColor is MaterialStateColor) {
+      if (buttonStyle.foregroundColor is WidgetStateColor) {
         // Same color when resolved
-        expect(buttonStyle.foregroundColor!.resolve(<MaterialState>{}), usedColor);
+        expect(buttonStyle.foregroundColor!.resolve(<WidgetState>{}), usedColor);
       } else {
         expect(false, true);
       }
@@ -1020,14 +1007,13 @@ void main() {
     }
   });
 
-  testWidgets('Snackbar labels can be colored as MaterialStateColor (Material 3)', (
+  testWidgets('Snackbar labels can be colored as WidgetStateColor (Material 3)', (
     WidgetTester tester,
   ) async {
-    const _TestMaterialStateColor usedColor = _TestMaterialStateColor();
+    const usedColor = _TestMaterialStateColor();
 
     await tester.pumpWidget(
       MaterialApp(
-        theme: ThemeData(useMaterial3: true),
         home: Scaffold(
           body: Builder(
             builder: (BuildContext context) {
@@ -1061,7 +1047,7 @@ void main() {
     final Widget textButton = actionTextButton.widget;
     if (textButton is TextButton) {
       final ButtonStyle buttonStyle = textButton.style!;
-      if (buttonStyle.foregroundColor is MaterialStateColor) {
+      if (buttonStyle.foregroundColor is WidgetStateColor) {
         // Exactly the same object
         expect(buttonStyle.foregroundColor, usedColor);
       } else {
@@ -1128,7 +1114,6 @@ void main() {
   testWidgets('Material3 - SnackBar button text alignment', (WidgetTester tester) async {
     await tester.pumpWidget(
       MaterialApp(
-        theme: ThemeData(useMaterial3: true),
         home: MediaQuery(
           data: const MediaQueryData(
             padding: EdgeInsets.only(left: 10.0, top: 20.0, right: 30.0, bottom: 40.0),
@@ -1245,7 +1230,6 @@ void main() {
     (WidgetTester tester) async {
       await tester.pumpWidget(
         MaterialApp(
-          theme: ThemeData(useMaterial3: true),
           home: MediaQuery(
             data: const MediaQueryData(
               padding: EdgeInsets.only(left: 10.0, top: 20.0, right: 30.0, bottom: 40.0),
@@ -1350,7 +1334,7 @@ void main() {
     final Offset snackBarTopRight = tester.getTopRight(find.byType(SnackBar));
 
     // FAB's surrounding padding is set to [kFloatingActionButtonMargin] in floating_action_button_location.dart by default.
-    const int defaultFabPadding = 16;
+    const defaultFabPadding = 16;
 
     // FAB should be positioned above the SnackBar by the default padding.
     expect(fabRect.bottomRight.dy, snackBarTopRight.dy - defaultFabPadding);
@@ -1416,7 +1400,6 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         theme: ThemeData(
-          useMaterial3: true,
           snackBarTheme: const SnackBarThemeData(behavior: SnackBarBehavior.floating),
         ),
         home: MediaQuery(
@@ -1539,7 +1522,6 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(
           theme: ThemeData(
-            useMaterial3: true,
             snackBarTheme: const SnackBarThemeData(behavior: SnackBarBehavior.floating),
           ),
           home: MediaQuery(
@@ -1599,9 +1581,8 @@ void main() {
   );
 
   testWidgets('SnackBarClosedReason', (WidgetTester tester) async {
-    final GlobalKey<ScaffoldMessengerState> scaffoldMessengerKey =
-        GlobalKey<ScaffoldMessengerState>();
-    bool actionPressed = false;
+    final scaffoldMessengerKey = GlobalKey<ScaffoldMessengerState>();
+    var actionPressed = false;
     SnackBarClosedReason? closedReason;
 
     await tester.pumpWidget(
@@ -1674,6 +1655,33 @@ void main() {
     await tester.pumpAndSettle(const Duration(seconds: 1));
     expect(closedReason, equals(SnackBarClosedReason.hide));
 
+    // Remove action to test SnackBarClosedReason.timeout because Snackbar with
+    // action doesn't timeout.
+    await tester.pumpWidget(
+      MaterialApp(
+        scaffoldMessengerKey: scaffoldMessengerKey,
+        home: Scaffold(
+          body: Builder(
+            builder: (BuildContext context) {
+              return GestureDetector(
+                onTap: () {
+                  ScaffoldMessenger.of(context)
+                      .showSnackBar(
+                        const SnackBar(content: Text('snack'), duration: Duration(seconds: 2)),
+                      )
+                      .closed
+                      .then<void>((SnackBarClosedReason reason) {
+                        closedReason = reason;
+                      });
+                },
+                child: const Text('X'),
+              );
+            },
+          ),
+        ),
+      ),
+    );
+
     // Pop up the snack bar and then let it time out.
     await tester.tap(find.text('X'));
     await tester.pump(const Duration(milliseconds: 750));
@@ -1685,7 +1693,7 @@ void main() {
   });
 
   testWidgets('accessible navigation behavior with action', (WidgetTester tester) async {
-    final GlobalKey<ScaffoldState> scaffoldKey = GlobalKey<ScaffoldState>();
+    final scaffoldKey = GlobalKey<ScaffoldState>();
 
     await tester.pumpWidget(
       MaterialApp(
@@ -1730,7 +1738,7 @@ void main() {
 
   testWidgets('contributes dismiss semantics', (WidgetTester tester) async {
     final SemanticsHandle handle = tester.ensureSemantics();
-    final GlobalKey<ScaffoldState> scaffoldKey = GlobalKey<ScaffoldState>();
+    final scaffoldKey = GlobalKey<ScaffoldState>();
 
     await tester.pumpWidget(
       MaterialApp(
@@ -1778,8 +1786,8 @@ void main() {
   });
 
   testWidgets('SnackBar default display duration test', (WidgetTester tester) async {
-    const String helloSnackBar = 'Hello SnackBar';
-    const Key tapTarget = Key('tap-target');
+    const helloSnackBar = 'Hello SnackBar';
+    const tapTarget = Key('tap-target');
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
@@ -1788,9 +1796,8 @@ void main() {
               return GestureDetector(
                 key: tapTarget,
                 onTap: () {
-                  ScaffoldMessenger.of(
-                    context,
-                  ).showSnackBar(const SnackBar(content: Text(helloSnackBar)));
+                  ScaffoldMessenger.of(context)
+                      .showSnackBar(const SnackBar(content: Text(helloSnackBar)));
                 },
                 behavior: HitTestBehavior.opaque,
                 child: const SizedBox(height: 100.0, width: 100.0),
@@ -1833,10 +1840,10 @@ void main() {
   testWidgets('SnackBar handles updates to accessibleNavigation', (WidgetTester tester) async {
     Future<void> boilerplate({required bool accessibleNavigation}) {
       return tester.pumpWidget(
-        MaterialApp(
-          home: MediaQuery(
-            data: MediaQueryData(accessibleNavigation: accessibleNavigation),
-            child: Scaffold(
+        MediaQuery(
+          data: MediaQueryData(accessibleNavigation: accessibleNavigation),
+          child: MaterialApp(
+            home: Scaffold(
               body: Builder(
                 builder: (BuildContext context) {
                   return GestureDetector(
@@ -1878,13 +1885,16 @@ void main() {
     // disable accessible navigation
     await boilerplate(accessibleNavigation: false);
     await tester.pumpAndSettle(const Duration(milliseconds: 5750));
+    expect(find.text('test'), findsOneWidget);
 
+    await tester.tap(find.text('foo'));
+    await tester.pumpAndSettle();
     expect(find.text('test'), findsNothing);
   });
 
   testWidgets('Snackbar calls onVisible once', (WidgetTester tester) async {
-    const Key tapTarget = Key('tap-target');
-    int called = 0;
+    const tapTarget = Key('tap-target');
+    var called = 0;
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
@@ -1921,8 +1931,8 @@ void main() {
   });
 
   testWidgets('Snackbar does not call onVisible when it is queued', (WidgetTester tester) async {
-    const Key tapTarget = Key('tap-target');
-    int called = 0;
+    const tapTarget = Key('tap-target');
+    var called = 0;
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
@@ -1969,7 +1979,7 @@ void main() {
 
   group('SnackBar position', () {
     for (final SnackBarBehavior behavior in SnackBarBehavior.values) {
-      final SnackBar snackBar = SnackBar(content: const Text('SnackBar text'), behavior: behavior);
+      final snackBar = SnackBar(content: const Text('SnackBar text'), behavior: behavior);
 
       testWidgets('$behavior should align SnackBar with the bottom of Scaffold '
           'when Scaffold has no other elements', (WidgetTester tester) async {
@@ -1995,7 +2005,7 @@ void main() {
 
       testWidgets('$behavior should align SnackBar with the top of BottomNavigationBar '
           'when Scaffold has no FloatingActionButton', (WidgetTester tester) async {
-        final UniqueKey boxKey = UniqueKey();
+        final boxKey = UniqueKey();
         await tester.pumpWidget(
           MaterialApp(
             home: Scaffold(
@@ -2194,7 +2204,7 @@ void main() {
           );
         }
 
-        const List<FloatingActionButtonLocation> topLocations = <FloatingActionButtonLocation>[
+        const topLocations = <FloatingActionButtonLocation>[
           FloatingActionButtonLocation.startTop,
           FloatingActionButtonLocation.centerTop,
           FloatingActionButtonLocation.endTop,
@@ -2203,7 +2213,7 @@ void main() {
           FloatingActionButtonLocation.miniEndTop,
         ];
 
-        for (final FloatingActionButtonLocation location in topLocations) {
+        for (final location in topLocations) {
           await pumpApp(fabLocation: location);
 
           await tester.tap(find.text('X'));
@@ -2251,7 +2261,7 @@ void main() {
           );
         }
 
-        const List<FloatingActionButtonLocation> nonTopLocations = <FloatingActionButtonLocation>[
+        const nonTopLocations = <FloatingActionButtonLocation>[
           FloatingActionButtonLocation.startDocked,
           FloatingActionButtonLocation.startFloat,
           FloatingActionButtonLocation.centerDocked,
@@ -2269,7 +2279,7 @@ void main() {
           _CustomFloatingActionButtonLocation(),
         ];
 
-        for (final FloatingActionButtonLocation location in nonTopLocations) {
+        for (final location in nonTopLocations) {
           await pumpApp(fabLocation: location);
 
           await tester.tap(find.text('X'));
@@ -2291,7 +2301,7 @@ void main() {
       '${SnackBarBehavior.fixed} should align SnackBar with the top of BottomNavigationBar '
       'when Scaffold has a BottomNavigationBar and FloatingActionButton',
       (WidgetTester tester) async {
-        final UniqueKey boxKey = UniqueKey();
+        final boxKey = UniqueKey();
         await tester.pumpWidget(
           MaterialApp(
             home: Scaffold(
@@ -2327,7 +2337,7 @@ void main() {
       '${SnackBarBehavior.floating} should align SnackBar with the top of FloatingActionButton '
       'when Scaffold has BottomNavigationBar and FloatingActionButton',
       (WidgetTester tester) async {
-        final UniqueKey boxKey = UniqueKey();
+        final boxKey = UniqueKey();
         await tester.pumpWidget(
           MaterialApp(
             home: Scaffold(
@@ -2359,7 +2369,7 @@ void main() {
       'when Scaffold has both BottomNavigationBar and FloatingActionButton and '
       'BottomNavigationBar.top is higher than FloatingActionButton.top',
       (WidgetTester tester) async {
-        final UniqueKey boxKey = UniqueKey();
+        final boxKey = UniqueKey();
         await tester.pumpWidget(
           MaterialApp(
             home: Scaffold(
@@ -2401,7 +2411,7 @@ void main() {
       await tester.pumpAndSettle(); // Have the SnackBar fully animate out.
     }
 
-    const String offScreenMessage =
+    const offScreenMessage =
         'Floating SnackBar presented off screen.\n'
         'A SnackBar with behavior property set to SnackBarBehavior.floating is fully '
         'or partially off screen because some or all the widgets provided to '
@@ -2415,7 +2425,9 @@ void main() {
         // Regression test for https://github.com/flutter/flutter/issues/84263
         Future<void> boilerplate({required double? fabHeight}) {
           return tester.pumpWidget(
-            MaterialApp(home: Scaffold(floatingActionButton: Container(height: fabHeight))),
+            MaterialApp(
+              home: Scaffold(floatingActionButton: Container(height: fabHeight)),
+            ),
           );
         }
 
@@ -2429,7 +2441,7 @@ void main() {
         // Run with the Snackbar fully off screen.
         await boilerplate(fabHeight: spaceAboveSnackBar + mediumFabHeight * 2);
         await openFloatingSnackBar(tester);
-        AssertionError exception = tester.takeException() as AssertionError;
+        var exception = tester.takeException() as AssertionError;
         expect(exception.message, offScreenMessage);
 
         // Run with the Snackbar partially off screen.
@@ -2459,7 +2471,7 @@ void main() {
         await openFloatingSnackBar(tester);
         await tester.pumpAndSettle(); // Have the SnackBar fully animate out.
 
-        final AssertionError exception = tester.takeException() as AssertionError;
+        final exception = tester.takeException() as AssertionError;
         expect(exception.message, offScreenMessage);
       },
     );
@@ -2469,14 +2481,13 @@ void main() {
       (WidgetTester tester) async {
         // Regression test for https://github.com/flutter/flutter/issues/84263
         await tester.pumpWidget(
-          MaterialApp(
-            theme: ThemeData(useMaterial3: true),
-            home: const Scaffold(persistentFooterButtons: <Widget>[SizedBox(height: 1000)]),
+          const MaterialApp(
+            home: Scaffold(persistentFooterButtons: <Widget>[SizedBox(height: 1000)]),
           ),
         );
 
         final FlutterExceptionHandler? handler = FlutterError.onError;
-        final List<String> errorMessages = <String>[];
+        final errorMessages = <String>[];
         FlutterError.onError = (FlutterErrorDetails details) {
           errorMessages.add(details.exceptionAsString());
         };
@@ -2502,7 +2513,7 @@ void main() {
 
         await openFloatingSnackBar(tester);
         await tester.pumpAndSettle(); // Have the SnackBar fully animate out.
-        final AssertionError exception = tester.takeException() as AssertionError;
+        final exception = tester.takeException() as AssertionError;
         expect(exception.message, offScreenMessage);
       },
     );
@@ -2512,14 +2523,11 @@ void main() {
       (WidgetTester tester) async {
         // Regression test for https://github.com/flutter/flutter/issues/84263
         await tester.pumpWidget(
-          MaterialApp(
-            theme: ThemeData(useMaterial3: true),
-            home: const Scaffold(bottomNavigationBar: SizedBox(height: 1000)),
-          ),
+          const MaterialApp(home: Scaffold(bottomNavigationBar: SizedBox(height: 1000))),
         );
 
         final FlutterExceptionHandler? handler = FlutterError.onError;
-        final List<String> errorMessages = <String>[];
+        final errorMessages = <String>[];
         FlutterError.onError = (FlutterErrorDetails details) {
           errorMessages.add(details.exceptionAsString());
         };
@@ -2609,7 +2617,7 @@ void main() {
       'Material3 - Floating snackbar with custom width is centered when text direction is rtl',
       (WidgetTester tester) async {
         // Regression test for https://github.com/flutter/flutter/issues/140125.
-        const double customWidth = 400.0;
+        const customWidth = 400.0;
         await tester.pumpWidget(
           MaterialApp(
             home: Directionality(
@@ -2655,7 +2663,7 @@ void main() {
       'Material2 - Floating snackbar with custom width is centered when text direction is rtl',
       (WidgetTester tester) async {
         // Regression test for https://github.com/flutter/flutter/issues/147838.
-        const double customWidth = 400.0;
+        const customWidth = 400.0;
         await tester.pumpWidget(
           MaterialApp(
             theme: ThemeData(useMaterial3: false),
@@ -2702,11 +2710,11 @@ void main() {
   testWidgets('SnackBars hero across transitions when using ScaffoldMessenger', (
     WidgetTester tester,
   ) async {
-    const String snackBarText = 'hello snackbar';
-    const String firstHeader = 'home';
-    const String secondHeader = 'second';
-    const Key snackTarget = Key('snack-target');
-    const Key transitionTarget = Key('transition-target');
+    const snackBarText = 'hello snackbar';
+    const firstHeader = 'home';
+    const secondHeader = 'second';
+    const snackTarget = Key('snack-target');
+    const transitionTarget = Key('transition-target');
 
     Widget buildApp() {
       return MaterialApp(
@@ -2726,16 +2734,15 @@ void main() {
               floatingActionButton: FloatingActionButton(
                 key: snackTarget,
                 onPressed: () async {
-                  ScaffoldMessenger.of(
-                    context,
-                  ).showSnackBar(const SnackBar(content: Text(snackBarText)));
+                  ScaffoldMessenger.of(context)
+                      .showSnackBar(const SnackBar(content: Text(snackBarText)));
                 },
                 child: const Text('X'),
               ),
             );
           },
-          '/second':
-              (BuildContext context) => Scaffold(appBar: AppBar(title: const Text(secondHeader))),
+          '/second': (BuildContext context) =>
+              Scaffold(appBar: AppBar(title: const Text(secondHeader))),
         },
       );
     }
@@ -2764,7 +2771,7 @@ void main() {
     expect(find.text(snackBarText), findsOneWidget);
     expect(find.text(firstHeader), findsOneWidget);
     expect(find.text(secondHeader), findsOneWidget);
-    await tester.pump(const Duration(milliseconds: 750));
+    await tester.pump(const Duration(milliseconds: 1500));
     expect(find.text(snackBarText), findsOneWidget);
     expect(find.text(firstHeader), findsNothing);
     expect(find.text(secondHeader), findsOneWidget);
@@ -2773,12 +2780,12 @@ void main() {
   testWidgets('Should have only one SnackBar during back swipe navigation', (
     WidgetTester tester,
   ) async {
-    const String snackBarText = 'hello snackbar';
-    const Key snackTarget = Key('snack-target');
-    const Key transitionTarget = Key('transition-target');
+    const snackBarText = 'hello snackbar';
+    const snackTarget = Key('snack-target');
+    const transitionTarget = Key('transition-target');
 
     Widget buildApp() {
-      final PageTransitionsTheme pageTransitionTheme = PageTransitionsTheme(
+      final pageTransitionTheme = PageTransitionsTheme(
         builders: <TargetPlatform, PageTransitionsBuilder>{
           for (final TargetPlatform platform in TargetPlatform.values)
             platform: const CupertinoPageTransitionsBuilder(),
@@ -2806,9 +2813,8 @@ void main() {
               floatingActionButton: FloatingActionButton(
                 key: snackTarget,
                 onPressed: () async {
-                  ScaffoldMessenger.of(
-                    context,
-                  ).showSnackBar(const SnackBar(content: Text(snackBarText)));
+                  ScaffoldMessenger.of(context)
+                      .showSnackBar(const SnackBar(content: Text(snackBarText)));
                 },
                 child: const Text('X'),
               ),
@@ -2882,10 +2888,9 @@ void main() {
     WidgetTester tester,
   ) async {
     await tester.pumpWidget(
-      MaterialApp(
-        theme: ThemeData(useMaterial3: true),
+      const MaterialApp(
         debugShowCheckedModeBanner: false, // https://github.com/flutter/flutter/issues/143616
-        home: const Scaffold(
+        home: Scaffold(
           bottomSheet: SizedBox(width: 200, height: 50, child: ColoredBox(color: Colors.pink)),
         ),
       ),
@@ -2913,10 +2918,10 @@ void main() {
   testWidgets('ScaffoldMessenger does not duplicate a SnackBar when presenting a MaterialBanner.', (
     WidgetTester tester,
   ) async {
-    const Key materialBannerTapTarget = Key('materialbanner-tap-target');
-    const Key snackBarTapTarget = Key('snackbar-tap-target');
-    const String snackBarText = 'SnackBar';
-    const String materialBannerText = 'MaterialBanner';
+    const materialBannerTapTarget = Key('materialbanner-tap-target');
+    const snackBarTapTarget = Key('snackbar-tap-target');
+    const snackBarText = 'SnackBar';
+    const materialBannerText = 'MaterialBanner';
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
@@ -2927,9 +2932,8 @@ void main() {
                   GestureDetector(
                     key: snackBarTapTarget,
                     onTap: () {
-                      ScaffoldMessenger.of(
-                        context,
-                      ).showSnackBar(const SnackBar(content: Text(snackBarText)));
+                      ScaffoldMessenger.of(context)
+                          .showSnackBar(const SnackBar(content: Text(snackBarText)));
                     },
                     behavior: HitTestBehavior.opaque,
                     child: const SizedBox(height: 100.0, width: 100.0),
@@ -2943,8 +2947,8 @@ void main() {
                           actions: <Widget>[
                             TextButton(
                               child: const Text('DISMISS'),
-                              onPressed:
-                                  () => ScaffoldMessenger.of(context).hideCurrentMaterialBanner(),
+                              onPressed: () =>
+                                  ScaffoldMessenger.of(context).hideCurrentMaterialBanner(),
                             ),
                           ],
                         ),
@@ -3014,7 +3018,6 @@ void main() {
     (WidgetTester tester) async {
       await tester.pumpWidget(
         MaterialApp(
-          theme: ThemeData(useMaterial3: true),
           debugShowCheckedModeBanner: false, // https://github.com/flutter/flutter/issues/143616
           home: Scaffold(
             body: const Scaffold(),
@@ -3053,9 +3056,9 @@ void main() {
   testWidgets('ScaffoldMessengerState clearSnackBars works as expected', (
     WidgetTester tester,
   ) async {
-    final List<String> snackBars = <String>['Hello Snackbar', 'Hi Snackbar', 'Bye Snackbar'];
-    int snackBarCounter = 0;
-    const Key tapTarget = Key('tap-target');
+    final snackBars = <String>['Hello Snackbar', 'Hi Snackbar', 'Bye Snackbar'];
+    var snackBarCounter = 0;
+    const tapTarget = Key('tap-target');
     final GlobalKey<ScaffoldMessengerState> scaffoldMessengerKey = GlobalKey();
 
     await tester.pumpWidget(
@@ -3146,7 +3149,7 @@ void main() {
     await tester.tap(find.text('X'));
     await tester.pump(); // start animation
     await tester.pump(const Duration(milliseconds: 750));
-    final AssertionError exception = tester.takeException() as AssertionError;
+    final exception = tester.takeException() as AssertionError;
     expect(
       exception.message,
       'Margin can only be used with floating behavior. SnackBarBehavior.fixed '
@@ -3160,7 +3163,7 @@ void main() {
     await tester.tap(find.text('X'));
     await tester.pump(); // start animation
     await tester.pump(const Duration(milliseconds: 750));
-    final AssertionError exception = tester.takeException() as AssertionError;
+    final exception = tester.takeException() as AssertionError;
     expect(
       exception.message,
       'Margin can only be used with floating behavior. SnackBarBehavior.fixed '
@@ -3176,7 +3179,7 @@ void main() {
     await tester.tap(find.text('X'));
     await tester.pump(); // start animation
     await tester.pump(const Duration(milliseconds: 750));
-    final AssertionError exception = tester.takeException() as AssertionError;
+    final exception = tester.takeException() as AssertionError;
     expect(
       exception.message,
       'Width can only be used with floating behavior. SnackBarBehavior.fixed '
@@ -3190,7 +3193,7 @@ void main() {
     await tester.tap(find.text('X'));
     await tester.pump(); // start animation
     await tester.pump(const Duration(milliseconds: 750));
-    final AssertionError exception = tester.takeException() as AssertionError;
+    final exception = tester.takeException() as AssertionError;
     expect(
       exception.message,
       'Width can only be used with floating behavior. SnackBarBehavior.fixed '
@@ -3198,7 +3201,7 @@ void main() {
     );
   });
 
-  for (final double overflowThreshold in <double>[-1.0, -.0001, 1.000001, 5]) {
+  for (final overflowThreshold in <double>[-1.0, -.0001, 1.000001, 5]) {
     testWidgets('SnackBar will assert for actionOverflowThreshold outside of 0-1 range', (
       WidgetTester tester,
     ) async {
@@ -3209,7 +3212,7 @@ void main() {
       await tester.pump(); // start animation
       await tester.pump(const Duration(milliseconds: 750));
 
-      final AssertionError exception = tester.takeException() as AssertionError;
+      final exception = tester.takeException() as AssertionError;
       expect(exception.message, 'Action overflow threshold must be between 0 and 1 inclusive');
     });
   }
@@ -3256,7 +3259,6 @@ void main() {
     // Regression test for https://github.com/flutter/flutter/issues/98205
     await tester.pumpWidget(
       MaterialApp(
-        theme: ThemeData(useMaterial3: true),
         debugShowCheckedModeBanner: false, // https://github.com/flutter/flutter/issues/143616
         home: Scaffold(
           body: const Scaffold(),
@@ -3390,10 +3392,9 @@ void main() {
     WidgetTester tester,
   ) async {
     await tester.pumpWidget(
-      MaterialApp(
-        theme: ThemeData(useMaterial3: true),
+      const MaterialApp(
         debugShowCheckedModeBanner: false, // https://github.com/flutter/flutter/issues/143616
-        home: const Scaffold(
+        home: Scaffold(
           bottomSheet: SizedBox(width: 200, height: 50, child: ColoredBox(color: Colors.pink)),
         ),
       ),
@@ -3455,10 +3456,9 @@ void main() {
     WidgetTester tester,
   ) async {
     await tester.pumpWidget(
-      MaterialApp(
-        theme: ThemeData(useMaterial3: true),
+      const MaterialApp(
         debugShowCheckedModeBanner: false, // https://github.com/flutter/flutter/issues/143616
-        home: const Scaffold(
+        home: Scaffold(
           bottomSheet: SizedBox(width: 200, height: 50, child: ColoredBox(color: Colors.pink)),
         ),
       ),
@@ -3519,10 +3519,9 @@ void main() {
     WidgetTester tester,
   ) async {
     await tester.pumpWidget(
-      MaterialApp(
-        theme: ThemeData(useMaterial3: true),
+      const MaterialApp(
         debugShowCheckedModeBanner: false, // https://github.com/flutter/flutter/issues/143616
-        home: const Scaffold(
+        home: Scaffold(
           bottomSheet: SizedBox(width: 200, height: 50, child: ColoredBox(color: Colors.pink)),
         ),
       ),
@@ -3585,10 +3584,9 @@ void main() {
     WidgetTester tester,
   ) async {
     await tester.pumpWidget(
-      MaterialApp(
-        theme: ThemeData(useMaterial3: true),
+      const MaterialApp(
         debugShowCheckedModeBanner: false, // https://github.com/flutter/flutter/issues/143616
-        home: const Scaffold(
+        home: Scaffold(
           bottomSheet: SizedBox(width: 200, height: 50, child: ColoredBox(color: Colors.pink)),
         ),
       ),
@@ -3657,10 +3655,9 @@ void main() {
     'Material3 - Floating multi-line snackbar with icon and actionOverflowThreshold=1 is aligned correctly',
     (WidgetTester tester) async {
       await tester.pumpWidget(
-        MaterialApp(
-          theme: ThemeData(useMaterial3: true),
+        const MaterialApp(
           debugShowCheckedModeBanner: false, // https://github.com/flutter/flutter/issues/143616
-          home: const Scaffold(
+          home: Scaffold(
             bottomSheet: SizedBox(width: 200, height: 50, child: ColoredBox(color: Colors.pink)),
           ),
         ),
@@ -3770,13 +3767,11 @@ void main() {
     expect(materialAfterDismissed.color, Colors.transparent);
   });
 
-  testWidgets('SnackBarAction backgroundColor works as a MaterialStateColor', (
+  testWidgets('SnackBarAction backgroundColor works as a WidgetStateColor', (
     WidgetTester tester,
   ) async {
-    final MaterialStateColor backgroundColor = MaterialStateColor.resolveWith((
-      Set<MaterialState> states,
-    ) {
-      if (states.contains(MaterialState.disabled)) {
+    final backgroundColor = WidgetStateColor.resolveWith((Set<WidgetState> states) {
+      if (states.contains(WidgetState.disabled)) {
         return Colors.blue;
       }
       return Colors.purple;
@@ -3890,10 +3885,10 @@ void main() {
   });
 
   testWidgets(
-    'SnackBarAction asserts when backgroundColor is a MaterialStateColor and disabledBackgroundColor is also provided',
+    'SnackBarAction asserts when backgroundColor is a WidgetStateColor and disabledBackgroundColor is also provided',
     (WidgetTester tester) async {
-      final Color backgroundColor = MaterialStateColor.resolveWith((Set<MaterialState> states) {
-        if (states.contains(MaterialState.disabled)) {
+      final Color backgroundColor = WidgetStateColor.resolveWith((Set<WidgetState> states) {
+        if (states.contains(WidgetState.disabled)) {
           return Colors.blue;
         }
         return Colors.purple;
@@ -3937,7 +3932,7 @@ void main() {
           (AssertionError e) => e.toString(),
           'description',
           contains(
-            'disabledBackgroundColor must not be provided when background color is a MaterialStateColor',
+            'disabledBackgroundColor must not be provided when background color is a WidgetStateColor',
           ),
         ),
       );
@@ -3980,14 +3975,13 @@ void main() {
   testWidgets('Tap on button behind snack bar defined by width', (WidgetTester tester) async {
     tester.view.physicalSize = const Size.square(200);
     tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.reset);
 
-    const String buttonText = 'Show snackbar';
-    const String snackbarContent = 'Snackbar';
-    const String buttonText2 = 'Try press me';
+    const buttonText = 'Show snackbar';
+    const snackbarContent = 'Snackbar';
+    const buttonText2 = 'Try press me';
 
-    final Completer<void> completer = Completer<void>();
+    final completer = Completer<void>();
 
     await tester.pumpWidget(
       MaterialApp(
@@ -4038,14 +4032,13 @@ void main() {
     // Regression test for https://github.com/flutter/flutter/issues/78537.
     tester.view.physicalSize = const Size.square(200);
     tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.reset);
 
-    const String buttonText = 'Show snackbar';
-    const String snackbarContent = 'Snackbar';
-    const String buttonText2 = 'Try press me';
+    const buttonText = 'Show snackbar';
+    const snackbarContent = 'Snackbar';
+    const buttonText2 = 'Try press me';
 
-    final Completer<void> completer = Completer<void>();
+    final completer = Completer<void>();
 
     await tester.pumpWidget(
       MaterialApp(
@@ -4098,14 +4091,13 @@ void main() {
     // Regression test for https://github.com/flutter/flutter/issues/78537.
     tester.view.physicalSize = const Size.square(200);
     tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.reset);
 
-    const String buttonText = 'Show snackbar';
-    const String snackbarContent = 'Snackbar';
-    const String buttonText2 = 'Try press me';
+    const buttonText = 'Show snackbar';
+    const snackbarContent = 'Snackbar';
+    const buttonText2 = 'Try press me';
 
-    final Completer<void> completer = Completer<void>();
+    final completer = Completer<void>();
 
     await tester.pumpWidget(
       MaterialApp(
@@ -4154,7 +4146,7 @@ void main() {
   });
 
   testWidgets('Action text button uses correct overlay color', (WidgetTester tester) async {
-    final ThemeData theme = ThemeData();
+    final theme = ThemeData();
     await tester.pumpWidget(
       MaterialApp(
         theme: theme,
@@ -4181,10 +4173,11 @@ void main() {
     await tester.tap(find.text('X'));
     await tester.pumpAndSettle();
 
-    final ButtonStyle? actionButtonStyle =
-        tester.widget<TextButton>(find.widgetWithText(TextButton, 'ACTION')).style;
+    final ButtonStyle? actionButtonStyle = tester
+        .widget<TextButton>(find.widgetWithText(TextButton, 'ACTION'))
+        .style;
     expect(
-      actionButtonStyle?.overlayColor?.resolve(<MaterialState>{MaterialState.hovered}),
+      actionButtonStyle?.overlayColor?.resolve(<WidgetState>{WidgetState.hovered}),
       theme.colorScheme.inversePrimary.withOpacity(0.08),
     );
   });
@@ -4195,14 +4188,13 @@ void main() {
       // Regression test for https://github.com/flutter/flutter/issues/148566.
       tester.view.physicalSize = const Size.square(200);
       tester.view.devicePixelRatio = 1;
-      addTearDown(tester.view.resetPhysicalSize);
-      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.reset);
 
-      const String buttonText = 'Show snackbar';
-      const String snackbarContent = 'Snackbar';
-      const String buttonText2 = 'Try press me';
+      const buttonText = 'Show snackbar';
+      const snackbarContent = 'Snackbar';
+      const buttonText2 = 'Try press me';
 
-      final Completer<void> completer = Completer<void>();
+      final completer = Completer<void>();
 
       await tester.pumpWidget(
         MaterialApp(
@@ -4251,6 +4243,146 @@ void main() {
       expect(completer.isCompleted, true);
     },
   );
+
+  testWidgets('Setting persist to true prevents timeout', (WidgetTester tester) async {
+    const buttonText = 'Show snackbar';
+    const snackbarContent = 'Snackbar';
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (BuildContext context) {
+              return ElevatedButton(
+                onPressed: () {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      duration: Duration(seconds: 1),
+                      persist: true,
+                      showCloseIcon: true,
+                      content: Text(snackbarContent),
+                    ),
+                  );
+                },
+                child: const Text(buttonText),
+              );
+            },
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text(buttonText));
+    await tester.pump(const Duration(milliseconds: 750));
+    // The snackbar shows up before the timeout.
+    expect(find.text(snackbarContent), findsOneWidget);
+
+    await tester.pump(const Duration(milliseconds: 1500));
+    await tester.pumpAndSettle();
+    // The snackbar is still there after the timeout.
+    expect(find.text(snackbarContent), findsOneWidget);
+
+    await tester.tap(find.byIcon(Icons.close));
+    await tester.pumpAndSettle();
+    // The snackbar is dismissed.
+    expect(find.text(snackbarContent), findsNothing);
+  });
+
+  testWidgets('Setting persist to false so snackbar auto dismisses', (WidgetTester tester) async {
+    const buttonText = 'Show';
+    const snackbarContent = 'SnackbarContent';
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (BuildContext context) {
+              return ElevatedButton(
+                onPressed: () {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      duration: Duration(seconds: 1),
+                      persist: false,
+                      showCloseIcon: true,
+                      content: Text(snackbarContent),
+                    ),
+                  );
+                },
+                child: const Text(buttonText),
+              );
+            },
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.byType(ElevatedButton));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 750));
+    // The snackbar shows up before the timeout.
+    expect(find.text(snackbarContent), findsOneWidget);
+
+    await tester.pump(const Duration(milliseconds: 1500));
+    await tester.pumpAndSettle();
+    // The snackbar auto dismisses after the timeout.
+    expect(find.text(snackbarContent), findsNothing);
+  });
+
+  testWidgets('Setting persist to false overrides accessibleNavigation', (
+    WidgetTester tester,
+  ) async {
+    const buttonText = 'Show';
+    const snackbarContent = 'SnackbarContent';
+
+    await tester.pumpWidget(
+      MediaQuery(
+        data: const MediaQueryData(accessibleNavigation: true),
+        child: MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (BuildContext context) {
+                return ElevatedButton(
+                  onPressed: () {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        duration: const Duration(seconds: 1),
+                        persist: false,
+                        action: SnackBarAction(label: 'Action', onPressed: () {}),
+                        content: const Text(snackbarContent),
+                      ),
+                    );
+                  },
+                  child: const Text(buttonText),
+                );
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.byType(ElevatedButton));
+    await tester.pumpAndSettle();
+    expect(find.text(snackbarContent), findsOneWidget);
+
+    await tester.pump(const Duration(seconds: 10));
+    await tester.pumpAndSettle();
+    // The snackbar auto dismisses after the timeout.
+    expect(find.text(snackbarContent), findsNothing);
+  });
+
+  testWidgets('SnackBarAction does not crash at zero area', (WidgetTester tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Center(
+          child: SizedBox.shrink(
+            child: SnackBarAction(label: 'X', onPressed: () {}),
+          ),
+        ),
+      ),
+    );
+    expect(tester.getSize(find.byType(SnackBarAction)), Size.zero);
+  });
 }
 
 /// Start test for "SnackBar dismiss test".
@@ -4303,7 +4435,7 @@ Future<void> _testSnackBarDismiss({
 
 /// Create drag gestures for DismissDirections.
 Map<DismissDirection, List<Offset>> _getDragGesturesOfDismissDirections(double scaffoldWidth) {
-  final Map<DismissDirection, List<Offset>> dragGestures = <DismissDirection, List<Offset>>{};
+  final dragGestures = <DismissDirection, List<Offset>>{};
 
   for (final DismissDirection val in DismissDirection.values) {
     switch (val) {
@@ -4333,15 +4465,15 @@ Map<DismissDirection, List<Offset>> _getDragGesturesOfDismissDirections(double s
   return dragGestures;
 }
 
-class _TestMaterialStateColor extends MaterialStateColor {
+class _TestMaterialStateColor extends WidgetStateColor {
   const _TestMaterialStateColor() : super(_colorRed);
 
   static const int _colorRed = 0xFFF44336;
   static const int _colorBlue = 0xFF2196F3;
 
   @override
-  Color resolve(Set<MaterialState> states) {
-    if (states.contains(MaterialState.pressed)) {
+  Color resolve(Set<WidgetState> states) {
+    if (states.contains(WidgetState.pressed)) {
       return const Color(_colorBlue);
     }
 

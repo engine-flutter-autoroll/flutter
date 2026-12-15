@@ -59,6 +59,23 @@ TEST(SwitchesTest, TraceToFile) {
   EXPECT_EQ(settings.trace_to_file, "trace.binpb");
 }
 
+TEST(SwitchesTest, ProfileMicrotasks) {
+  {
+    fml::CommandLine command_line = fml::CommandLineFromInitializerList(
+        {"command", "--profile-microtasks"});
+    EXPECT_TRUE(command_line.HasOption("profile-microtasks"));
+    Settings settings = SettingsFromCommandLine(command_line);
+    EXPECT_EQ(settings.profile_microtasks, true);
+  }
+  {
+    // default
+    fml::CommandLine command_line =
+        fml::CommandLineFromInitializerList({"command"});
+    Settings settings = SettingsFromCommandLine(command_line);
+    EXPECT_EQ(settings.profile_microtasks, false);
+  }
+}
+
 TEST(SwitchesTest, RouteParsedFlag) {
   fml::CommandLine command_line =
       fml::CommandLineFromInitializerList({"command", "--route=/animation"});
@@ -105,6 +122,57 @@ TEST(SwitchesTest, NoEnableImpeller) {
   }
 }
 
+TEST(SwitchesTest, NoEnableHcppAndSurfaceControl) {
+  {
+    // enable with value
+    fml::CommandLine command_line = fml::CommandLineFromInitializerList(
+        {"command", "--enable-hcpp-and-surface-control=true"});
+    EXPECT_TRUE(command_line.HasOption("enable-hcpp-and-surface-control"));
+    Settings settings = SettingsFromCommandLine(command_line);
+    EXPECT_EQ(settings.enable_surface_control, true);
+  }
+  {
+    // enable without value
+    fml::CommandLine command_line = fml::CommandLineFromInitializerList(
+        {"command", "--enable-hcpp-and-surface-control"});
+    EXPECT_TRUE(command_line.HasOption("enable-hcpp-and-surface-control"));
+    Settings settings = SettingsFromCommandLine(command_line);
+    EXPECT_EQ(settings.enable_surface_control, true);
+  }
+  {
+    // disable
+    fml::CommandLine command_line = fml::CommandLineFromInitializerList(
+        {"command", "--enable-hcpp-and-surface-control=false"});
+    EXPECT_TRUE(command_line.HasOption("enable-hcpp-and-surface-control"));
+    Settings settings = SettingsFromCommandLine(command_line);
+    EXPECT_EQ(settings.enable_surface_control, false);
+  }
+  {
+    // default (absent)
+    fml::CommandLine command_line =
+        fml::CommandLineFromInitializerList({"command"});
+    Settings settings = SettingsFromCommandLine(command_line);
+    EXPECT_EQ(settings.enable_surface_control, false);
+  }
+}
+
+TEST(SwitchesTest, ProfileStartup) {
+  {
+    fml::CommandLine command_line =
+        fml::CommandLineFromInitializerList({"command", "--profile-startup"});
+    EXPECT_TRUE(command_line.HasOption("profile-startup"));
+    Settings settings = SettingsFromCommandLine(command_line);
+    EXPECT_EQ(settings.profile_startup, true);
+  }
+  {
+    // default
+    fml::CommandLine command_line =
+        fml::CommandLineFromInitializerList({"command"});
+    Settings settings = SettingsFromCommandLine(command_line);
+    EXPECT_EQ(settings.profile_startup, false);
+  }
+}
+
 #if !FLUTTER_RELEASE
 TEST(SwitchesTest, EnableAsserts) {
   fml::CommandLine command_line = fml::CommandLineFromInitializerList(
@@ -114,6 +182,33 @@ TEST(SwitchesTest, EnableAsserts) {
   EXPECT_EQ(settings.dart_flags[0], "--enable-asserts");
 }
 #endif
+
+#ifndef OS_FUCHSIA
+TEST(SwitchesTest, RequireMergedPlatformUIThread) {
+  fml::CommandLine command_line = fml::CommandLineFromInitializerList(
+      {"command", "--merged-platform-ui-thread=disabled"});
+  Settings settings = SettingsFromCommandLine(command_line);
+  EXPECT_EQ(settings.merged_platform_ui_thread,
+            Settings::MergedPlatformUIThread::kDisabled);
+
+  EXPECT_DEATH_IF_SUPPORTED(SettingsFromCommandLine(command_line, true),
+                            "This platform does not support the "
+                            "merged-platform-ui-thread=disabled flag");
+}
+
+// Ensure mergeAfterLaunch is passed correctly.
+//
+// This is a supported threading model even on some platforms (e.g. Android)
+// that enforce a merged platform/UI thread. For embedders where this isn't a
+// supported behavior, it can be blocked in the embedder itself.
+TEST(SwitchesTest, RequireMergedPlatformUIThreadAllowsMergeAfterLaunch) {
+  fml::CommandLine command_line = fml::CommandLineFromInitializerList(
+      {"command", "--merged-platform-ui-thread=mergeAfterLaunch"});
+  Settings settings = SettingsFromCommandLine(command_line, true);
+  EXPECT_EQ(settings.merged_platform_ui_thread,
+            Settings::MergedPlatformUIThread::kMergeAfterLaunch);
+}
+#endif  // !OS_FUCHSIA
 
 }  // namespace testing
 }  // namespace flutter

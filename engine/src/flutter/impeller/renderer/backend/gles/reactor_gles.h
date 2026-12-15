@@ -7,13 +7,15 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
+#include <thread>
 #include <vector>
 
-#include "flutter/third_party/abseil-cpp/absl/container/flat_hash_map.h"
 #include "fml/closure.h"
 #include "impeller/base/thread.h"
 #include "impeller/renderer/backend/gles/handle_gles.h"
 #include "impeller/renderer/backend/gles/proc_table_gles.h"
+#include "third_party/abseil-cpp/absl/container/flat_hash_map.h"
 
 namespace impeller {
 
@@ -180,13 +182,17 @@ class ReactorGLES {
   /// creating/accessing the handle.
   /// @param type The type of handle to create.
   /// @return The reactor handle.
-  HandleGLES CreateUntrackedHandle(HandleType type);
+  HandleGLES CreateUntrackedHandle(HandleType type) const;
 
   //----------------------------------------------------------------------------
   /// @brief      Collect a reactor handle.
   ///
   ///             This can be called on any thread. Even one that doesn't have
-  ///             an OpenGL context.
+  ///             an OpenGL context. When the calling thread can react, the GL
+  ///             object is deleted by a later reaction on that same thread, so
+  ///             the deletion is ordered after the commands its context issued
+  ///             against the object. A framebuffer is always deleted by the
+  ///             thread that created it, whichever thread collects it.
   ///
   /// @param[in]  handle  The reactor handle handle
   ///
@@ -231,6 +237,15 @@ class ReactorGLES {
   [[nodiscard]] bool AddOperation(Operation operation, bool defer = false);
 
   //----------------------------------------------------------------------------
+  /// @brief      Whether a reaction can be performed on the current thread.
+  ///
+  ///             If this returns false, queued operations remain valid but
+  ///             cannot be flushed until a worker with a current OpenGL context
+  ///             is available on this thread.
+  ///
+  [[nodiscard]] bool CanReactOnCurrentThread() const;
+
+  //----------------------------------------------------------------------------
   /// @brief      Register a cleanup callback that will be invokved with the
   ///             provided user data when the handle is destroyed.
   ///
@@ -272,6 +287,9 @@ class ReactorGLES {
     std::optional<GLStorage> name;
     std::optional<std::string> pending_debug_label;
     bool pending_collection = false;
+    /// The thread that collected this handle, when it could react. Only that
+    /// thread deletes the object, unless the handle has an owner thread.
+    std::optional<std::thread::id> collecting_thread;
     fml::ScopedCleanupClosure callback = {};
 
     LiveHandle() = default;
@@ -284,8 +302,8 @@ class ReactorGLES {
   std::unique_ptr<ProcTableGLES> proc_table_;
 
   mutable Mutex ops_mutex_;
-  std::map<std::thread::id, std::vector<Operation>> ops_ IPLR_GUARDED_BY(
-      ops_mutex_);
+  std::map<std::thread::id, std::vector<Operation>> ops_
+      IPLR_GUARDED_BY(ops_mutex_);
 
   using LiveHandles = absl::flat_hash_map<const HandleGLES,
                                           LiveHandle,
@@ -296,8 +314,8 @@ class ReactorGLES {
   int32_t handles_to_collect_count_ IPLR_GUARDED_BY(handles_mutex_) = 0;
 
   mutable Mutex workers_mutex_;
-  mutable std::map<WorkerID, std::weak_ptr<Worker>> workers_ IPLR_GUARDED_BY(
-      workers_mutex_);
+  mutable std::map<WorkerID, std::weak_ptr<Worker>> workers_
+      IPLR_GUARDED_BY(workers_mutex_);
 
   bool can_set_debug_labels_ = false;
   bool is_valid_ = false;
@@ -305,8 +323,6 @@ class ReactorGLES {
   bool ReactOnce();
 
   bool HasPendingOperations() const;
-
-  bool CanReactOnCurrentThread() const;
 
   bool ConsolidateHandles();
 

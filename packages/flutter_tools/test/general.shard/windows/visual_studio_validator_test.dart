@@ -3,9 +3,9 @@
 // found in the LICENSE file.
 
 import 'package:flutter_tools/src/base/user_messages.dart';
-import 'package:flutter_tools/src/doctor_validator.dart';
 import 'package:flutter_tools/src/windows/visual_studio.dart';
 import 'package:flutter_tools/src/windows/visual_studio_validator.dart';
+import 'package:flutter_tools_core/flutter_tools_core.dart';
 import 'package:test/fake.dart';
 
 import '../../src/common.dart';
@@ -13,7 +13,7 @@ import '../../src/common.dart';
 void main() {
   group('Visual Studio validation', () {
     late FakeVisualStudio fakeVisualStudio;
-    final UserMessages userMessages = UserMessages();
+    final userMessages = UserMessages();
 
     setUp(() {
       fakeVisualStudio = FakeVisualStudio();
@@ -50,8 +50,8 @@ void main() {
       fakeVisualStudio.windows10SDKVersion = null;
     }
 
-    testWithoutContext('Emits a message when Visual Studio is a pre-release version', () async {
-      final VisualStudioValidator validator = VisualStudioValidator(
+    test('Emits a message when Visual Studio is a pre-release version', () async {
+      final validator = VisualStudioValidator(
         userMessages: userMessages,
         visualStudio: fakeVisualStudio,
       );
@@ -59,7 +59,7 @@ void main() {
       fakeVisualStudio.isPrerelease = true;
 
       final ValidationResult result = await validator.validate();
-      const ValidationMessage expectedMessage = ValidationMessage(
+      const expectedMessage = ValidationMessage(
         'The current Visual Studio installation is a pre-release version. '
         'It may not be supported by Flutter yet.',
       );
@@ -67,76 +67,67 @@ void main() {
       expect(result.messages, contains(expectedMessage));
     });
 
-    testWithoutContext(
-      'Emits a partial status when Visual Studio installation is incomplete',
-      () async {
-        final VisualStudioValidator validator = VisualStudioValidator(
-          userMessages: userMessages,
-          visualStudio: fakeVisualStudio,
-        );
-        configureMockVisualStudioAsInstalled();
-        fakeVisualStudio.isComplete = false;
+    test('Emits a partial status when Visual Studio installation is incomplete', () async {
+      final validator = VisualStudioValidator(
+        userMessages: userMessages,
+        visualStudio: fakeVisualStudio,
+      );
+      configureMockVisualStudioAsInstalled();
+      fakeVisualStudio.isComplete = false;
 
-        final ValidationResult result = await validator.validate();
-        const ValidationMessage expectedMessage = ValidationMessage.error(
-          'The current Visual Studio installation is incomplete.\n'
-          'Please use Visual Studio Installer to complete the installation or reinstall Visual Studio.',
-        );
+      final ValidationResult result = await validator.validate();
+      const expectedMessage = ValidationMessage.error(
+        'The current Visual Studio installation is incomplete.\n'
+        'Please use Visual Studio Installer to complete the installation or reinstall Visual Studio.',
+      );
 
-        expect(result.messages, contains(expectedMessage));
-        expect(result.type, ValidationType.partial);
-      },
-    );
+      expect(result.messages, contains(expectedMessage));
+      expect(result.type, ValidationType.partial);
+    });
 
-    testWithoutContext(
-      'Emits a partial status when Visual Studio installation needs rebooting',
-      () async {
-        final VisualStudioValidator validator = VisualStudioValidator(
-          userMessages: userMessages,
-          visualStudio: fakeVisualStudio,
-        );
-        configureMockVisualStudioAsInstalled();
-        fakeVisualStudio.isRebootRequired = true;
+    test('Emits a partial status when Visual Studio installation needs rebooting', () async {
+      final validator = VisualStudioValidator(
+        userMessages: userMessages,
+        visualStudio: fakeVisualStudio,
+      );
+      configureMockVisualStudioAsInstalled();
+      fakeVisualStudio.isRebootRequired = true;
 
-        final ValidationResult result = await validator.validate();
-        const ValidationMessage expectedMessage = ValidationMessage.error(
-          'Visual Studio requires a reboot of your system to complete installation.',
-        );
+      final ValidationResult result = await validator.validate();
+      const expectedMessage = ValidationMessage.error(
+        'Visual Studio requires a reboot of your system to complete installation.',
+      );
 
-        expect(result.messages, contains(expectedMessage));
-        expect(result.type, ValidationType.partial);
-      },
-    );
+      expect(result.messages, contains(expectedMessage));
+      expect(result.type, ValidationType.partial);
+    });
 
-    testWithoutContext(
-      'Emits a partial status when Visual Studio installation is not launchable',
-      () async {
-        final VisualStudioValidator validator = VisualStudioValidator(
-          userMessages: userMessages,
-          visualStudio: fakeVisualStudio,
-        );
-        configureMockVisualStudioAsInstalled();
-        fakeVisualStudio.isLaunchable = false;
+    test('Emits a partial status when Visual Studio installation is not launchable', () async {
+      final validator = VisualStudioValidator(
+        userMessages: userMessages,
+        visualStudio: fakeVisualStudio,
+      );
+      configureMockVisualStudioAsInstalled();
+      fakeVisualStudio.isLaunchable = false;
 
-        final ValidationResult result = await validator.validate();
-        const ValidationMessage expectedMessage = ValidationMessage.error(
-          'The current Visual Studio installation is not launchable. Please reinstall Visual Studio.',
-        );
+      final ValidationResult result = await validator.validate();
+      const expectedMessage = ValidationMessage.error(
+        'The current Visual Studio installation is not launchable. Please reinstall Visual Studio.',
+      );
 
-        expect(result.messages, contains(expectedMessage));
-        expect(result.type, ValidationType.partial);
-      },
-    );
+      expect(result.messages, contains(expectedMessage));
+      expect(result.type, ValidationType.partial);
+    });
 
-    testWithoutContext('Emits partial status when Visual Studio is installed but too old', () async {
-      final VisualStudioValidator validator = VisualStudioValidator(
+    test('Emits partial status when Visual Studio is installed but too old', () async {
+      final validator = VisualStudioValidator(
         userMessages: userMessages,
         visualStudio: fakeVisualStudio,
       );
       configureMockVisualStudioAsTooOld();
 
       final ValidationResult result = await validator.validate();
-      const ValidationMessage expectedMessage = ValidationMessage.error(
+      const expectedMessage = ValidationMessage.error(
         'Visual Studio 2019 or later is required.\n'
         'Download at https://visualstudio.microsoft.com/downloads/.\n'
         'Please install the "Desktop development" workload, including all of its default components',
@@ -146,10 +137,10 @@ void main() {
       expect(result.type, ValidationType.partial);
     });
 
-    testWithoutContext(
+    test(
       'Emits partial status when Visual Studio is installed without necessary components',
       () async {
-        final VisualStudioValidator validator = VisualStudioValidator(
+        final validator = VisualStudioValidator(
           userMessages: userMessages,
           visualStudio: fakeVisualStudio,
         );
@@ -161,10 +152,10 @@ void main() {
       },
     );
 
-    testWithoutContext(
+    test(
       'Emits partial status when Visual Studio is installed but the SDK cannot be found',
       () async {
-        final VisualStudioValidator validator = VisualStudioValidator(
+        final validator = VisualStudioValidator(
           userMessages: userMessages,
           visualStudio: fakeVisualStudio,
         );
@@ -176,17 +167,17 @@ void main() {
       },
     );
 
-    testWithoutContext(
+    test(
       'Emits installed status when Visual Studio is installed with necessary components',
       () async {
-        final VisualStudioValidator validator = VisualStudioValidator(
+        final validator = VisualStudioValidator(
           userMessages: userMessages,
           visualStudio: fakeVisualStudio,
         );
         configureMockVisualStudioAsInstalled();
 
         final ValidationResult result = await validator.validate();
-        const ValidationMessage expectedDisplayNameMessage = ValidationMessage(
+        const expectedDisplayNameMessage = ValidationMessage(
           'Visual Studio Community 2019 version 16.2',
         );
 
@@ -195,15 +186,15 @@ void main() {
       },
     );
 
-    testWithoutContext('Emits missing status when Visual Studio is not installed', () async {
-      final VisualStudioValidator validator = VisualStudioValidator(
+    test('Emits missing status when Visual Studio is not installed', () async {
+      final validator = VisualStudioValidator(
         userMessages: userMessages,
         visualStudio: fakeVisualStudio,
       );
       configureMockVisualStudioAsNotInstalled();
 
       final ValidationResult result = await validator.validate();
-      const ValidationMessage expectedMessage = ValidationMessage.error(
+      const expectedMessage = ValidationMessage.error(
         'Visual Studio not installed; this is necessary to develop Windows apps.\n'
         'Download at https://visualstudio.microsoft.com/downloads/.\n'
         'Please install the "Desktop development" workload, including all of its default components',
@@ -217,13 +208,13 @@ void main() {
 
 class FakeVisualStudio extends Fake implements VisualStudio {
   @override
-  final String installLocation = 'bogus';
+  final installLocation = 'bogus';
 
   @override
-  final String displayVersion = 'version';
+  final displayVersion = 'version';
 
   @override
-  final String minimumVersionDescription = '2019';
+  final minimumVersionDescription = '2019';
 
   @override
   List<String> necessaryComponentDescriptions() => <String>['A', 'B'];

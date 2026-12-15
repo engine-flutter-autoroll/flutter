@@ -17,7 +17,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   testWidgets('Navigation bar updates destinations when tapped', (WidgetTester tester) async {
-    int mutatedIndex = -1;
+    var mutatedIndex = -1;
     final Widget widget = _buildWidget(
       NavigationBar(
         destinations: const <Widget>[
@@ -62,7 +62,7 @@ void main() {
   });
 
   testWidgets('NavigationBar can update elevation', (WidgetTester tester) async {
-    const double elevation = 42.0;
+    const elevation = 42.0;
 
     await tester.pumpWidget(
       _buildWidget(
@@ -81,7 +81,7 @@ void main() {
   });
 
   testWidgets('NavigationBar adds bottom padding to height', (WidgetTester tester) async {
-    const double bottomPadding = 40.0;
+    const bottomPadding = 40.0;
 
     await tester.pumpWidget(
       _buildWidget(
@@ -120,7 +120,7 @@ void main() {
   testWidgets('NavigationBar respects the notch/system navigation bar in landscape mode', (
     WidgetTester tester,
   ) async {
-    const double safeAreaPadding = 40.0;
+    const safeAreaPadding = 40.0;
     Widget navigationBar() {
       return NavigationBar(
         destinations: const <Widget>[
@@ -223,7 +223,7 @@ void main() {
     expect(_getIndicatorDecoration(tester)?.color, const Color(0x3d2196f3));
     expect(
       _getIndicatorDecoration(tester)?.shape,
-      RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      const RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(16))),
     );
   });
 
@@ -231,7 +231,7 @@ void main() {
     WidgetTester tester,
   ) async {
     // M3 settings from the token database.
-    final ThemeData theme = ThemeData(useMaterial3: true);
+    final theme = ThemeData();
     await tester.pumpWidget(
       _buildWidget(
         NavigationBar(
@@ -256,7 +256,7 @@ void main() {
   testWidgets('Material2 - NavigationBar shows tooltips with text scaling', (
     WidgetTester tester,
   ) async {
-    const String label = 'A';
+    const label = 'A';
 
     Widget buildApp({required TextScaler textScaler}) {
       return MediaQuery(
@@ -300,7 +300,7 @@ void main() {
     expect(find.text(label), findsNWidgets(2));
 
     // The default size of a tooltip with the text A.
-    const Size defaultTooltipSize = Size(14.0, 14.0);
+    const defaultTooltipSize = Size(14.0, 14.0);
     expect(tester.getSize(find.text(label).last), defaultTooltipSize);
     // The duration is needed to ensure the tooltip disappears.
     await tester.pumpAndSettle(const Duration(seconds: 2));
@@ -317,7 +317,7 @@ void main() {
   testWidgets('Material3 - NavigationBar shows tooltips with text scaling', (
     WidgetTester tester,
   ) async {
-    const String label = 'A';
+    const label = 'A';
 
     Widget buildApp({required TextScaler textScaler}) {
       return MediaQuery(
@@ -329,7 +329,6 @@ void main() {
             DefaultWidgetsLocalizations.delegate,
           ],
           child: MaterialApp(
-            theme: ThemeData(useMaterial3: true),
             home: Navigator(
               onGenerateRoute: (RouteSettings settings) {
                 return MaterialPageRoute<void>(
@@ -374,7 +373,7 @@ void main() {
   testWidgets('Material3 - NavigationBar label can scale and has maxScaleFactor', (
     WidgetTester tester,
   ) async {
-    const String label = 'A';
+    const label = 'A';
 
     Widget buildApp({required TextScaler textScaler}) {
       return MediaQuery(
@@ -460,6 +459,7 @@ void main() {
           destinations: const <Widget>[
             NavigationDestination(icon: Icon(Icons.ac_unit), label: 'AC'),
             NavigationDestination(icon: Icon(Icons.access_alarm), label: 'Alarm'),
+            NavigationDestination(icon: Icon(Icons.abc), label: 'ABC'),
           ],
         ),
       );
@@ -470,10 +470,14 @@ void main() {
     expect(
       tester.getSemantics(find.text('AC')),
       matchesSemantics(
-        label: 'AC\nTab 1 of 2',
+        label: 'AC${kIsWeb ? '' : '\nTab 1 of 3'}',
         textDirection: TextDirection.ltr,
         isFocusable: true,
         isSelected: true,
+        isButton: true,
+        hasSelectedState: true,
+        hasEnabledState: true,
+        isEnabled: true,
         hasTapAction: true,
         hasFocusAction: true,
       ),
@@ -481,9 +485,27 @@ void main() {
     expect(
       tester.getSemantics(find.text('Alarm')),
       matchesSemantics(
-        label: 'Alarm\nTab 2 of 2',
+        label: 'Alarm${kIsWeb ? '' : '\nTab 2 of 3'}',
         textDirection: TextDirection.ltr,
         isFocusable: true,
+        isButton: true,
+        hasSelectedState: true,
+        hasEnabledState: true,
+        isEnabled: true,
+        hasTapAction: true,
+        hasFocusAction: true,
+      ),
+    );
+    expect(
+      tester.getSemantics(find.text('ABC')),
+      matchesSemantics(
+        label: 'ABC${kIsWeb ? '' : '\nTab 3 of 3'}',
+        textDirection: TextDirection.ltr,
+        isFocusable: true,
+        isButton: true,
+        hasSelectedState: true,
+        hasEnabledState: true,
+        isEnabled: true,
         hasTapAction: true,
         hasFocusAction: true,
       ),
@@ -494,9 +516,13 @@ void main() {
     expect(
       tester.getSemantics(find.text('AC')),
       matchesSemantics(
-        label: 'AC\nTab 1 of 2',
+        label: 'AC${kIsWeb ? '' : '\nTab 1 of 3'}',
         textDirection: TextDirection.ltr,
         isFocusable: true,
+        isButton: true,
+        hasEnabledState: true,
+        hasSelectedState: true,
+        isEnabled: true,
         hasTapAction: true,
         hasFocusAction: true,
       ),
@@ -504,12 +530,57 @@ void main() {
     expect(
       tester.getSemantics(find.text('Alarm')),
       matchesSemantics(
-        label: 'Alarm\nTab 2 of 2',
+        label: 'Alarm${kIsWeb ? '' : '\nTab 2 of 3'}',
         textDirection: TextDirection.ltr,
         isFocusable: true,
         isSelected: true,
+        isButton: true,
+        hasEnabledState: true,
+        hasSelectedState: true,
+        isEnabled: true,
         hasTapAction: true,
         hasFocusAction: true,
+      ),
+    );
+    expect(
+      tester.getSemantics(find.text('ABC')),
+      matchesSemantics(
+        label: 'ABC${kIsWeb ? '' : '\nTab 3 of 3'}',
+        textDirection: TextDirection.ltr,
+        isFocusable: true,
+        isButton: true,
+        hasEnabledState: true,
+        hasSelectedState: true,
+        isEnabled: true,
+        hasTapAction: true,
+        hasFocusAction: true,
+      ),
+    );
+  });
+  testWidgets('Navigation bar disabled semantics', (WidgetTester tester) async {
+    Widget widget({int selectedIndex = 0}) {
+      return _buildWidget(
+        NavigationBar(
+          selectedIndex: selectedIndex,
+          destinations: const <Widget>[
+            NavigationDestination(icon: Icon(Icons.ac_unit), label: 'AC', enabled: false),
+            NavigationDestination(icon: Icon(Icons.ac_unit), label: 'Another'),
+          ],
+        ),
+      );
+    }
+
+    await tester.pumpWidget(widget());
+
+    expect(
+      tester.getSemantics(find.text('AC')),
+      matchesSemantics(
+        label: 'AC${kIsWeb ? '' : '\nTab 1 of 2'}',
+        textDirection: TextDirection.ltr,
+        isSelected: true,
+        hasSelectedState: true,
+        hasEnabledState: true,
+        isButton: true,
       ),
     );
   });
@@ -533,10 +604,14 @@ void main() {
     expect(
       tester.getSemantics(find.text('AC')),
       matchesSemantics(
-        label: 'AC\nTab 1 of 2',
+        label: 'AC${kIsWeb ? '' : '\nTab 1 of 2'}',
         textDirection: TextDirection.ltr,
         isFocusable: true,
         isSelected: true,
+        isButton: true,
+        hasEnabledState: true,
+        hasSelectedState: true,
+        isEnabled: true,
         hasTapAction: true,
         hasFocusAction: true,
       ),
@@ -544,9 +619,13 @@ void main() {
     expect(
       tester.getSemantics(find.text('Alarm')),
       matchesSemantics(
-        label: 'Alarm\nTab 2 of 2',
+        label: 'Alarm${kIsWeb ? '' : '\nTab 2 of 2'}',
         textDirection: TextDirection.ltr,
         isFocusable: true,
+        isButton: true,
+        hasEnabledState: true,
+        hasSelectedState: true,
+        isEnabled: true,
         hasTapAction: true,
         hasFocusAction: true,
       ),
@@ -557,9 +636,13 @@ void main() {
     expect(
       tester.getSemantics(find.text('AC')),
       matchesSemantics(
-        label: 'AC\nTab 1 of 2',
+        label: 'AC${kIsWeb ? '' : '\nTab 1 of 2'}',
         textDirection: TextDirection.ltr,
         isFocusable: true,
+        isButton: true,
+        hasEnabledState: true,
+        hasSelectedState: true,
+        isEnabled: true,
         hasTapAction: true,
         hasFocusAction: true,
       ),
@@ -567,10 +650,14 @@ void main() {
     expect(
       tester.getSemantics(find.text('Alarm')),
       matchesSemantics(
-        label: 'Alarm\nTab 2 of 2',
+        label: 'Alarm${kIsWeb ? '' : '\nTab 2 of 2'}',
         textDirection: TextDirection.ltr,
         isFocusable: true,
+        hasEnabledState: true,
+        hasSelectedState: true,
+        isEnabled: true,
         isSelected: true,
+        isButton: true,
         hasTapAction: true,
         hasFocusAction: true,
       ),
@@ -578,7 +665,7 @@ void main() {
   });
 
   testWidgets('Navigation bar does not grow with text scale factor', (WidgetTester tester) async {
-    const int animationMilliseconds = 800;
+    const animationMilliseconds = 800;
 
     Widget widget({TextScaler textScaler = TextScaler.noScaling}) {
       return _buildWidget(
@@ -606,11 +693,10 @@ void main() {
 
   testWidgets('Material3 - Navigation indicator renders ripple', (WidgetTester tester) async {
     // This is a regression test for https://github.com/flutter/flutter/issues/116751.
-    int selectedIndex = 0;
+    var selectedIndex = 0;
 
     Widget buildWidget({NavigationDestinationLabelBehavior? labelBehavior}) {
       return MaterialApp(
-        theme: ThemeData(useMaterial3: true),
         home: Scaffold(
           bottomNavigationBar: Center(
             child: NavigationBar(
@@ -637,9 +723,9 @@ void main() {
     final RenderObject inkFeatures = tester.allRenderObjects.firstWhere(
       (RenderObject object) => object.runtimeType.toString() == '_RenderInkFeatures',
     );
-    Offset indicatorCenter = const Offset(600, 30);
-    const Size includedIndicatorSize = Size(64, 32);
-    const Size excludedIndicatorSize = Size(74, 40);
+    var indicatorCenter = const Offset(600, 30);
+    const includedIndicatorSize = Size(64, 32);
+    const excludedIndicatorSize = Size(74, 40);
 
     // Test ripple when NavigationBar is using `NavigationDestinationLabelBehavior.alwaysShow` (default).
     expect(
@@ -812,7 +898,6 @@ void main() {
 
     Widget buildWidget({NavigationDestinationLabelBehavior? labelBehavior}) {
       return MaterialApp(
-        theme: ThemeData(useMaterial3: true),
         home: Scaffold(
           bottomNavigationBar: Center(
             child: NavigationBar(
@@ -868,12 +953,52 @@ void main() {
     );
   });
 
+  // Regression test for https://github.com/flutter/flutter/issues/169249.
+  testWidgets('Material3 - Navigation indicator moves to selected item', (
+    WidgetTester tester,
+  ) async {
+    final theme = ThemeData();
+    var index = 0;
+
+    Widget buildNavigationBar({Color? indicatorColor, ShapeBorder? indicatorShape}) {
+      return MaterialApp(
+        theme: theme,
+        home: Scaffold(
+          bottomNavigationBar: RepaintBoundary(
+            child: NavigationBar(
+              indicatorColor: indicatorColor,
+              indicatorShape: indicatorShape,
+              selectedIndex: index,
+              destinations: const <Widget>[
+                NavigationDestination(icon: Icon(Icons.ac_unit), label: 'AC'),
+                NavigationDestination(icon: Icon(Icons.access_alarm), label: 'Alarm'),
+              ],
+              onDestinationSelected: (int i) {},
+            ),
+          ),
+        ),
+      );
+    }
+
+    await tester.pumpWidget(buildNavigationBar());
+
+    // Move the selection to the second destination.
+    index = 1;
+    await tester.pumpWidget(buildNavigationBar());
+    await tester.pumpAndSettle();
+
+    // The navigation indicator should be on the second item.
+    await expectLater(
+      find.byType(NavigationBar),
+      matchesGoldenFile('m3.navigation_bar.indicator.ink.position.png'),
+    );
+  });
+
   testWidgets('Navigation indicator scale transform', (WidgetTester tester) async {
-    int selectedIndex = 0;
+    var selectedIndex = 0;
 
     Widget buildNavigationBar() {
       return MaterialApp(
-        theme: ThemeData.light(),
         home: Scaffold(
           bottomNavigationBar: Center(
             child: NavigationBar(
@@ -891,10 +1016,9 @@ void main() {
 
     await tester.pumpWidget(buildNavigationBar());
     await tester.pumpAndSettle();
-    final Finder transformFinder =
-        find
-            .descendant(of: find.byType(NavigationIndicator), matching: find.byType(Transform))
-            .last;
+    final Finder transformFinder = find
+        .descendant(of: find.byType(NavigationIndicator), matching: find.byType(Transform))
+        .last;
     Matrix4 transform = tester.widget<Transform>(transformFinder).transform;
     expect(transform.getColumn(0)[0], 0.0);
 
@@ -916,8 +1040,8 @@ void main() {
   testWidgets('Material3 - Navigation destination updates indicator color and shape', (
     WidgetTester tester,
   ) async {
-    final ThemeData theme = ThemeData();
-    const Color color = Color(0xff0000ff);
+    final theme = ThemeData();
+    const color = Color(0xff0000ff);
     const ShapeBorder shape = RoundedRectangleBorder();
 
     Widget buildNavigationBar({Color? indicatorColor, ShapeBorder? indicatorShape}) {
@@ -970,7 +1094,7 @@ void main() {
   });
 
   testWidgets('Destinations respect their disabled state', (WidgetTester tester) async {
-    int selectedIndex = 0;
+    var selectedIndex = 0;
 
     await tester.pumpWidget(
       _buildWidget(
@@ -1000,19 +1124,19 @@ void main() {
     WidgetTester tester,
   ) async {
     tester.binding.focusManager.highlightStrategy = FocusHighlightStrategy.alwaysTraditional;
-    const Color hoverColor = Color(0xff0000ff);
-    const Color focusColor = Color(0xff00ffff);
-    const Color pressedColor = Color(0xffff00ff);
-    final MaterialStateProperty<Color?> overlayColor = MaterialStateProperty.resolveWith<Color>((
-      Set<MaterialState> states,
+    const hoverColor = Color(0xff0000ff);
+    const focusColor = Color(0xff00ffff);
+    const pressedColor = Color(0xffff00ff);
+    final WidgetStateProperty<Color?> overlayColor = WidgetStateProperty.resolveWith<Color>((
+      Set<WidgetState> states,
     ) {
-      if (states.contains(MaterialState.hovered)) {
+      if (states.contains(WidgetState.hovered)) {
         return hoverColor;
       }
-      if (states.contains(MaterialState.focused)) {
+      if (states.contains(WidgetState.focused)) {
         return focusColor;
       }
-      if (states.contains(MaterialState.pressed)) {
+      if (states.contains(WidgetState.pressed)) {
         return pressedColor;
       }
       return Colors.transparent;
@@ -1049,9 +1173,9 @@ void main() {
       inkFeatures,
       kIsWeb
           ? (paints
-            ..rrect()
-            ..rrect()
-            ..circle(color: hoverColor))
+              ..rrect()
+              ..rrect()
+              ..circle(color: hoverColor))
           : (paints..circle(color: hoverColor)),
     );
 
@@ -1063,12 +1187,12 @@ void main() {
       inkFeatures,
       kIsWeb
           ? (paints
-            ..circle()
-            ..circle()
-            ..circle(color: pressedColor))
+              ..circle()
+              ..circle()
+              ..circle(color: pressedColor))
           : (paints
-            ..circle()
-            ..circle(color: pressedColor)),
+              ..circle()
+              ..circle(color: pressedColor)),
     );
 
     await gesture.up();
@@ -1083,11 +1207,11 @@ void main() {
       inkFeatures,
       kIsWeb
           ? (paints
-            ..circle()
-            ..circle(color: focusColor))
+              ..circle()
+              ..circle(color: focusColor))
           : (paints
-            ..circle()
-            ..circle(color: focusColor)),
+              ..circle()
+              ..circle(color: focusColor)),
     );
   });
 
@@ -1127,8 +1251,8 @@ void main() {
     testWidgets('Material2 - Navigation destination updates indicator color and shape', (
       WidgetTester tester,
     ) async {
-      final ThemeData theme = ThemeData(useMaterial3: false);
-      const Color color = Color(0xff0000ff);
+      final theme = ThemeData(useMaterial3: false);
+      const color = Color(0xff0000ff);
       const ShapeBorder shape = RoundedRectangleBorder();
 
       Widget buildNavigationBar({Color? indicatorColor, ShapeBorder? indicatorShape}) {
@@ -1166,7 +1290,7 @@ void main() {
 
     testWidgets('Material2 - Navigation indicator renders ripple', (WidgetTester tester) async {
       // This is a regression test for https://github.com/flutter/flutter/issues/116751.
-      int selectedIndex = 0;
+      var selectedIndex = 0;
 
       Widget buildWidget({NavigationDestinationLabelBehavior? labelBehavior}) {
         return MaterialApp(
@@ -1197,9 +1321,9 @@ void main() {
       final RenderObject inkFeatures = tester.allRenderObjects.firstWhere(
         (RenderObject object) => object.runtimeType.toString() == '_RenderInkFeatures',
       );
-      Offset indicatorCenter = const Offset(600, 33);
-      const Size includedIndicatorSize = Size(64, 32);
-      const Size excludedIndicatorSize = Size(74, 40);
+      var indicatorCenter = const Offset(600, 33);
+      const includedIndicatorSize = Size(64, 32);
+      const excludedIndicatorSize = Size(74, 40);
 
       // Test ripple when NavigationBar is using `NavigationDestinationLabelBehavior.alwaysShow` (default).
       expect(
@@ -1442,7 +1566,7 @@ void main() {
           home: Scaffold(
             bottomNavigationBar: StatefulBuilder(
               builder: (BuildContext context, StateSetter setState) {
-                int selectedIndex = 0;
+                var selectedIndex = 0;
                 return NavigationBar(
                   selectedIndex: selectedIndex,
                   destinations: const <Widget>[
@@ -1484,8 +1608,8 @@ void main() {
   testWidgets('NavigationBar.labelPadding overrides NavigationDestination.label padding', (
     WidgetTester tester,
   ) async {
-    const String selectedText = 'Home';
-    const String unselectedText = 'Settings';
+    const selectedText = 'Home';
+    const unselectedText = 'Settings';
     const EdgeInsetsGeometry labelPadding = EdgeInsets.all(8);
     Widget buildNavigationBar({EdgeInsetsGeometry? labelPadding}) {
       return MaterialApp(
@@ -1514,10 +1638,10 @@ void main() {
   testWidgets('NavigationBar.labelTextStyle overrides NavigationDestination.label text style', (
     WidgetTester tester,
   ) async {
-    const String selectedText = 'Home';
-    const String unselectedText = 'Settings';
-    const String disabledText = 'Bookmark';
-    final ThemeData theme = ThemeData();
+    const selectedText = 'Home';
+    const unselectedText = 'Settings';
+    const disabledText = 'Bookmark';
+    final theme = ThemeData();
     Widget buildNavigationBar({WidgetStateProperty<TextStyle?>? labelTextStyle}) {
       return MaterialApp(
         theme: theme,
@@ -1558,17 +1682,18 @@ void main() {
       equals(theme.colorScheme.onSurfaceVariant.withOpacity(0.38)),
     );
 
-    const TextStyle selectedTextStyle = TextStyle(fontSize: 15, color: Color(0xFF00FF00));
-    const TextStyle unselectedTextStyle = TextStyle(fontSize: 15, color: Color(0xFF0000FF));
-    const TextStyle disabledTextStyle = TextStyle(fontSize: 16, color: Color(0xFFFF0000));
+    const selectedTextStyle = TextStyle(fontSize: 15, color: Color(0xFF00FF00));
+    const unselectedTextStyle = TextStyle(fontSize: 15, color: Color(0xFF0000FF));
+    const disabledTextStyle = TextStyle(fontSize: 16, color: Color(0xFFFF0000));
     await tester.pumpWidget(
       buildNavigationBar(
-        labelTextStyle:
-            const WidgetStateProperty<TextStyle?>.fromMap(<WidgetStatesConstraint, TextStyle?>{
-              WidgetState.disabled: disabledTextStyle,
-              WidgetState.selected: selectedTextStyle,
-              WidgetState.any: unselectedTextStyle,
-            }),
+        labelTextStyle: const WidgetStateProperty<TextStyle?>.fromMap(
+          <WidgetStatesConstraint, TextStyle?>{
+            WidgetState.disabled: disabledTextStyle,
+            WidgetState.selected: selectedTextStyle,
+            WidgetState.any: unselectedTextStyle,
+          },
+        ),
       ),
     );
 
@@ -1611,9 +1736,30 @@ void main() {
       ),
     );
 
-    final double safeAreaBottomPadding =
-        tester.widget<Padding>(find.byType(Padding).first).padding.resolve(textDirection).bottom;
+    final double safeAreaBottomPadding = tester
+        .widget<Padding>(find.byType(Padding).first)
+        .padding
+        .resolve(textDirection)
+        .bottom;
     expect(safeAreaBottomPadding, equals(0));
+  });
+
+  testWidgets('NavigationBar does not crash at zero area', (WidgetTester tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Center(
+          child: SizedBox.shrink(
+            child: NavigationBar(
+              destinations: const <Widget>[
+                NavigationDestination(icon: Icon(Icons.add), label: 'X'),
+                NavigationDestination(icon: Icon(Icons.abc), label: 'Y'),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(tester.getSize(find.byType(NavigationBar)), Size.zero);
   });
 }
 
@@ -1632,8 +1778,8 @@ Material _getMaterial(WidgetTester tester) {
 
 ShapeDecoration? _getIndicatorDecoration(WidgetTester tester) {
   return tester
-          .firstWidget<Container>(
-            find.descendant(of: find.byType(FadeTransition), matching: find.byType(Container)),
+          .firstWidget<Ink>(
+            find.descendant(of: find.byType(FadeTransition), matching: find.byType(Ink)),
           )
           .decoration
       as ShapeDecoration?;
@@ -1646,7 +1792,8 @@ class IconWithRandomColor extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final Color randomColor = Color((Random().nextDouble() * 0xFFFFFF).toInt()).withOpacity(1.0);
+    final Color randomColor = Color((Random().nextDouble() * 0xFFFFFF).toInt())
+        .withValues(alpha: 1.0);
     return Icon(icon, color: randomColor);
   }
 }

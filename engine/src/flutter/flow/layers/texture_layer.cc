@@ -57,13 +57,16 @@ void TextureLayer::Paint(PaintContext& context) const {
     return;
   }
   DlPaint paint;
+  // Set AA to false to preserve historical behavior. See
+  // https://github.com/flutter/flutter/pull/193939
+  paint.setAntiAlias(false);
   Texture::PaintContext ctx{
       .canvas = context.canvas,
       .gr_context = context.gr_context,
       .aiks_context = context.aiks_context,
       .paint = context.state_stack.fill(paint),
   };
-  texture->Paint(ctx, ToSkRect(paint_bounds()), freeze_, sampling_);
+  texture->Paint(ctx, paint_bounds(), freeze_, sampling_);
 }
 
 }  // namespace flutter

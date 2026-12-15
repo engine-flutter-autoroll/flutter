@@ -5,6 +5,7 @@
 #include "flutter/shell/platform/windows/flutter_windows_view.h"
 
 #include <chrono>
+#include <cmath>
 
 #include "flutter/common/constants.h"
 #include "flutter/fml/make_copyable.h"
@@ -18,7 +19,12 @@
 namespace flutter {
 
 namespace {
-// The maximum duration to block the platform thread for while waiting
+// The windows API sends pressure as a normalized value between 0 and 1024
+// See
+// https://learn.microsoft.com/windows/win32/api/winuser/ns-winuser-pointer_pen_info
+static const int kMaxPenPressure = 1024;
+
+// The maximum duration to block the Windows event loop while waiting
 // for a window resize operation to complete.
 constexpr std::chrono::milliseconds kWindowResizeTimeout{100};
 
@@ -105,9 +111,15 @@ FlutterWindowsView::FlutterWindowsView(
     FlutterViewId view_id,
     FlutterWindowsEngine* engine,
     std::unique_ptr<WindowBindingHandler> window_binding,
+    bool is_sized_to_content,
+    const BoxConstraints& box_constraints,
+    FlutterWindowsViewSizingDelegate* sizing_delegate,
     std::shared_ptr<WindowsProcTable> windows_proc_table)
     : view_id_(view_id),
       engine_(engine),
+      is_sized_to_content_(is_sized_to_content),
+      box_constraints_(box_constraints),
+      sizing_delegate_(sizing_delegate),
       windows_proc_table_(std::move(windows_proc_table)) {
   if (windows_proc_table_ == nullptr) {
     windows_proc_table_ = std::make_shared<WindowsProcTable>();
@@ -140,7 +152,7 @@ bool FlutterWindowsView::OnEmptyFrameGenerated() {
     return true;
   }
 
-  if (!ResizeRenderSurface(resize_target_height_, resize_target_width_)) {
+  if (!ResizeRenderSurface(resize_target_width_, resize_target_height_)) {
     return false;
   }
 
@@ -153,6 +165,15 @@ bool FlutterWindowsView::OnEmptyFrameGenerated() {
 bool FlutterWindowsView::OnFrameGenerated(size_t width, size_t height) {
   // Called on the raster thread.
   std::unique_lock<std::mutex> lock(resize_mutex_);
+
+  if (IsSizedToContent()) {
+    if (!ResizeRenderSurface(width, height)) {
+      return false;
+    }
+
+    sizing_delegate_->DidUpdateViewSize(width, height);
+    return true;
+  }
 
   if (surface_ == nullptr || !surface_->IsValid()) {
     return false;
@@ -176,14 +197,6 @@ bool FlutterWindowsView::OnFrameGenerated(size_t width, size_t height) {
   return true;
 }
 
-void FlutterWindowsView::UpdateFlutterCursor(const std::string& cursor_name) {
-  binding_handler_->UpdateFlutterCursor(cursor_name);
-}
-
-void FlutterWindowsView::SetFlutterCursor(HCURSOR cursor) {
-  binding_handler_->SetFlutterCursor(cursor);
-}
-
 void FlutterWindowsView::ForceRedraw() {
   if (resize_status_ == ResizeState::kDone) {
     // Request new frame.
@@ -191,9 +204,15 @@ void FlutterWindowsView::ForceRedraw() {
   }
 }
 
+// Called on the platform thread.
 bool FlutterWindowsView::OnWindowSizeChanged(size_t width, size_t height) {
-  // Called on the platform thread.
-  std::unique_lock<std::mutex> lock(resize_mutex_);
+  if (IsSizedToContent()) {
+    // No resize synchronization needed for views sized to content.
+    // Still send metrics so the engine renders at the correct viewport size
+    // (e.g. after the child window is resized to the host's client area).
+    SendWindowMetrics(width, height, binding_handler_->GetDpiScale());
+    return true;
+  }
 
   if (!engine_->egl_manager()) {
     SendWindowMetrics(width, height, binding_handler_->GetDpiScale());
@@ -214,19 +233,30 @@ bool FlutterWindowsView::OnWindowSizeChanged(size_t width, size_t height) {
     return true;
   }
 
-  resize_status_ = ResizeState::kResizeStarted;
-  resize_target_width_ = width;
-  resize_target_height_ = height;
+  {
+    std::unique_lock<std::mutex> lock(resize_mutex_);
+    resize_status_ = ResizeState::kResizeStarted;
+    resize_target_width_ = width;
+    resize_target_height_ = height;
+  }
 
   SendWindowMetrics(width, height, binding_handler_->GetDpiScale());
 
-  // Block the platform thread until a frame is presented with the target
-  // size. See |OnFrameGenerated|, |OnEmptyFrameGenerated|, and
-  // |OnFramePresented|.
-  return resize_cv_.wait_for(lock, kWindowResizeTimeout,
-                             [&resize_status = resize_status_] {
-                               return resize_status == ResizeState::kDone;
-                             });
+  std::chrono::time_point<std::chrono::steady_clock> start_time =
+      std::chrono::steady_clock::now();
+
+  while (true) {
+    if (std::chrono::steady_clock::now() > start_time + kWindowResizeTimeout) {
+      return false;
+    }
+    std::unique_lock<std::mutex> lock(resize_mutex_);
+    if (resize_status_ == ResizeState::kDone) {
+      break;
+    }
+    lock.unlock();
+    engine_->task_runner()->PollOnce(kWindowResizeTimeout);
+  }
+  return true;
 }
 
 void FlutterWindowsView::OnWindowRepaint() {
@@ -237,33 +267,43 @@ void FlutterWindowsView::OnPointerMove(double x,
                                        double y,
                                        FlutterPointerDeviceKind device_kind,
                                        int32_t device_id,
+                                       uint64_t buttons,
+                                       uint32_t rotation,
+                                       uint32_t pressure,
                                        int modifiers_state) {
   engine_->keyboard_key_handler()->SyncModifiersIfNeeded(modifiers_state);
-  SendPointerMove(x, y, GetOrCreatePointerState(device_kind, device_id));
+  auto state = GetOrCreatePointerState(device_kind, device_id);
+  state->buttons = buttons;
+  state->rotation = rotation;
+  state->pressure = pressure;
+  SendPointerMove(x, y, state);
 }
 
-void FlutterWindowsView::OnPointerDown(
-    double x,
-    double y,
-    FlutterPointerDeviceKind device_kind,
-    int32_t device_id,
-    FlutterPointerMouseButtons flutter_button) {
-  if (flutter_button != 0) {
+void FlutterWindowsView::OnPointerDown(double x,
+                                       double y,
+                                       FlutterPointerDeviceKind device_kind,
+                                       int32_t device_id,
+                                       uint64_t buttons,
+                                       uint32_t rotation,
+                                       uint32_t pressure) {
+  if (buttons != 0) {
     auto state = GetOrCreatePointerState(device_kind, device_id);
-    state->buttons |= flutter_button;
+    state->buttons |= buttons;
+    state->rotation = rotation;
+    state->pressure = pressure;
     SendPointerDown(x, y, state);
   }
 }
 
-void FlutterWindowsView::OnPointerUp(
-    double x,
-    double y,
-    FlutterPointerDeviceKind device_kind,
-    int32_t device_id,
-    FlutterPointerMouseButtons flutter_button) {
-  if (flutter_button != 0) {
-    auto state = GetOrCreatePointerState(device_kind, device_id);
-    state->buttons &= ~flutter_button;
+void FlutterWindowsView::OnPointerUp(double x,
+                                     double y,
+                                     FlutterPointerDeviceKind device_kind,
+                                     int32_t device_id,
+                                     uint64_t buttons) {
+  auto state = GetOrCreatePointerState(device_kind, device_id);
+  const uint64_t released_buttons = buttons == 0 ? state->buttons : buttons;
+  if (released_buttons != 0) {
+    state->buttons &= ~released_buttons;
     SendPointerUp(x, y, state);
   }
 }
@@ -304,6 +344,11 @@ void FlutterWindowsView::OnKey(int key,
                                bool was_down,
                                KeyEventCallback callback) {
   SendKey(key, scancode, action, character, extended, was_down, callback);
+}
+
+void FlutterWindowsView::OnFocus(FlutterViewFocusState focus_state,
+                                 FlutterViewFocusDirection direction) {
+  SendFocus(focus_state, direction);
 }
 
 void FlutterWindowsView::OnComposeBegin() {
@@ -359,15 +404,27 @@ void FlutterWindowsView::OnResetImeComposing() {
   binding_handler_->OnResetImeComposing();
 }
 
-// Sends new size  information to FlutterEngine.
+// Sends new size information to FlutterEngine.
 void FlutterWindowsView::SendWindowMetrics(size_t width,
                                            size_t height,
                                            double pixel_ratio) const {
+  FlutterEngineDisplayId display_id = binding_handler_->GetDisplayId();
   FlutterWindowMetricsEvent event = {};
   event.struct_size = sizeof(event);
   event.width = width;
   event.height = height;
+  event.has_constraints = true;
+  auto const constraints = GetConstraints();
+  event.min_width_constraint =
+      static_cast<size_t>(constraints.smallest().width());
+  event.min_height_constraint =
+      static_cast<size_t>(constraints.smallest().height());
+  event.max_width_constraint =
+      static_cast<size_t>(constraints.biggest().width());
+  event.max_height_constraint =
+      static_cast<size_t>(constraints.biggest().height());
   event.pixel_ratio = pixel_ratio;
+  event.display_id = display_id;
   event.view_id = view_id_;
   engine_->SendWindowMetricsEvent(event);
 }
@@ -375,12 +432,24 @@ void FlutterWindowsView::SendWindowMetrics(size_t width,
 FlutterWindowMetricsEvent FlutterWindowsView::CreateWindowMetricsEvent() const {
   PhysicalWindowBounds bounds = binding_handler_->GetPhysicalWindowBounds();
   double pixel_ratio = binding_handler_->GetDpiScale();
+  FlutterEngineDisplayId display_id = binding_handler_->GetDisplayId();
 
   FlutterWindowMetricsEvent event = {};
   event.struct_size = sizeof(event);
   event.width = bounds.width;
   event.height = bounds.height;
+  auto constraints = GetConstraints();
+  event.has_constraints = true;
+  event.min_width_constraint =
+      static_cast<size_t>(constraints.smallest().width());
+  event.min_height_constraint =
+      static_cast<size_t>(constraints.smallest().height());
+  event.max_width_constraint =
+      static_cast<size_t>(constraints.biggest().width());
+  event.max_height_constraint =
+      static_cast<size_t>(constraints.biggest().height());
   event.pixel_ratio = pixel_ratio;
+  event.display_id = display_id;
   event.view_id = view_id_;
 
   return event;
@@ -548,6 +617,16 @@ void FlutterWindowsView::SendKey(int key,
       });
 }
 
+void FlutterWindowsView::SendFocus(FlutterViewFocusState focus_state,
+                                   FlutterViewFocusDirection direction) {
+  FlutterViewFocusEvent event = {};
+  event.struct_size = sizeof(event);
+  event.view_id = view_id_;
+  event.state = focus_state;
+  event.direction = direction;
+  engine_->SendViewFocusEvent(event);
+}
+
 void FlutterWindowsView::SendComposeBegin() {
   engine_->text_input_plugin()->ComposeBeginHook();
 }
@@ -626,6 +705,11 @@ void FlutterWindowsView::SendPointerEventWithData(
   event.device = state->pointer_id;
   event.buttons = state->buttons;
   event.view_id = view_id_;
+  event.rotation = (double)state->rotation * (M_PI / 180);
+  event.pressure = state->pressure;
+  // Normalized between 0 and 1024 by the windows API
+  event.pressure_min = 0;
+  event.pressure_max = kMaxPenPressure;
 
   // Set metadata that's always the same regardless of the event.
   event.struct_size = sizeof(event);
@@ -646,8 +730,24 @@ void FlutterWindowsView::SendPointerEventWithData(
   }
 }
 
+void FlutterWindowsView::SetFirstFrameCallback(fml::closure callback) {
+  std::scoped_lock lock(first_frame_callback_mutex_);
+  first_frame_callback_ = std::move(callback);
+}
+
+void FlutterWindowsView::FireFirstFrameCallbackIfSet() {
+  std::scoped_lock lock(first_frame_callback_mutex_);
+  if (first_frame_callback_) {
+    fml::closure callback = std::move(first_frame_callback_);
+    first_frame_callback_ = nullptr;
+    engine_->task_runner()->PostTask(std::move(callback));
+  }
+}
+
 void FlutterWindowsView::OnFramePresented() {
   // Called on the engine's raster thread.
+  FireFirstFrameCallbackIfSet();
+
   std::unique_lock<std::mutex> lock(resize_mutex_);
 
   switch (resize_status_) {
@@ -664,10 +764,11 @@ void FlutterWindowsView::OnFramePresented() {
       return;
     case ResizeState::kFrameGenerated: {
       // A frame was generated for a pending resize.
-      // Unblock the platform thread.
       resize_status_ = ResizeState::kDone;
+      // Unblock the platform thread.
+      engine_->task_runner()->PostTask([this] {});
+
       lock.unlock();
-      resize_cv_.notify_all();
 
       // Blocking the raster thread until DWM flushes alleviates glitches where
       // previous size surface is stretched over current size view.
@@ -685,8 +786,14 @@ bool FlutterWindowsView::ClearSoftwareBitmap() {
 bool FlutterWindowsView::PresentSoftwareBitmap(const void* allocation,
                                                size_t row_bytes,
                                                size_t height) {
-  return binding_handler_->OnBitmapSurfaceUpdated(allocation, row_bytes,
-                                                  height);
+  bool result =
+      binding_handler_->OnBitmapSurfaceUpdated(allocation, row_bytes, height);
+  if (result) {
+    // The software compositor does not call OnFramePresented, so fire the
+    // first frame callback here.
+    FireFirstFrameCallbackIfSet();
+  }
+  return result;
 }
 
 FlutterViewId FlutterWindowsView::view_id() const {
@@ -816,11 +923,44 @@ void FlutterWindowsView::OnWindowStateEvent(HWND hwnd, WindowStateEvent event) {
   engine_->OnWindowStateEvent(hwnd, event);
 }
 
+bool FlutterWindowsView::Focus() {
+  return binding_handler_->Focus();
+}
+
 bool FlutterWindowsView::NeedsVsync() const {
   // If the Desktop Window Manager composition is enabled,
   // the system itself synchronizes with vsync.
   // See: https://learn.microsoft.com/windows/win32/dwm/composition-ovw
   return !windows_proc_table_->DwmIsCompositionEnabled();
+}
+
+bool FlutterWindowsView::IsSizedToContent() const {
+  return is_sized_to_content_;
+}
+
+void FlutterWindowsView::SetSizedToContent(bool sized_to_content) {
+  is_sized_to_content_ = sized_to_content;
+  engine_->SendWindowMetricsEvent(CreateWindowMetricsEvent());
+}
+
+BoxConstraints FlutterWindowsView::GetConstraints() const {
+  if (!is_sized_to_content_) {
+    PhysicalWindowBounds bounds = binding_handler_->GetPhysicalWindowBounds();
+    return BoxConstraints(Size(bounds.width, bounds.height),
+                          Size(bounds.width, bounds.height));
+  }
+
+  Size smallest = box_constraints_.smallest();
+  Size biggest = box_constraints_.biggest();
+  if (sizing_delegate_) {
+    auto const work_area = sizing_delegate_->GetWorkArea();
+    double const width = std::min(static_cast<double>(work_area.width),
+                                  box_constraints_.biggest().width());
+    double const height = std::min(static_cast<double>(work_area.height),
+                                   box_constraints_.biggest().height());
+    biggest = Size(width, height);
+  }
+  return BoxConstraints(smallest, biggest);
 }
 
 }  // namespace flutter

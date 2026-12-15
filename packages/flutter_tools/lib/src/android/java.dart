@@ -13,7 +13,7 @@ import '../base/process.dart';
 import '../base/version.dart';
 import 'android_studio.dart';
 
-const String _javaExecutable = 'java';
+const _javaExecutable = 'java';
 
 enum JavaSource {
   /// JDK bundled with latest Android Studio installation.
@@ -38,14 +38,11 @@ class Java {
     required this.binaryPath,
     required this.javaSource,
     required Logger logger,
-    required FileSystem fileSystem,
-    required OperatingSystemUtils os,
-    required Platform platform,
+    required this._fileSystem,
+    required this._os,
+    required this._platform,
     required ProcessManager processManager,
   }) : _logger = logger,
-       _fileSystem = fileSystem,
-       _os = os,
-       _platform = platform,
        _processManager = processManager,
        _processUtils = ProcessUtils(processManager: processManager, logger: logger);
 
@@ -69,23 +66,23 @@ class Java {
   ///
   /// Returns null if no java binary could be found.
   static Java? find({
+    required AndroidStudio? Function() androidStudioBuilder,
     required Config config,
-    required AndroidStudio? androidStudio,
-    required Logger logger,
     required FileSystem fileSystem,
+    required Logger logger,
     required Platform platform,
     required ProcessManager processManager,
   }) {
-    final OperatingSystemUtils os = OperatingSystemUtils(
+    final os = OperatingSystemUtils(
       fileSystem: fileSystem,
       logger: logger,
       platform: platform,
       processManager: processManager,
     );
     final _JavaHomePathWithSource? home = _findJavaHome(
+      androidStudioBuilder: androidStudioBuilder,
       config: config,
       logger: logger,
-      androidStudio: androidStudio,
       platform: platform,
     );
     final String? binary = _findJavaBinary(
@@ -152,72 +149,94 @@ class Java {
   /// This map should be used as the environment when invoking any Java-dependent
   /// processes, such as Gradle or Android SDK tools (avdmanager, sdkmanager, etc.)
   Map<String, String> get environment => <String, String>{
-    if (javaHome != null) javaHomeEnvironmentVariable: javaHome!,
+    javaHomeEnvironmentVariable: ?javaHome,
     'PATH':
         _fileSystem.path.dirname(binaryPath) +
         _os.pathVarSeparator +
         _platform.environment['PATH']!,
   };
 
+  /// JVM flag that grants native access to code on the class path.
+  static const enableNativeAccessFlag = '--enable-native-access=ALL-UNNAMED';
+
+  /// Returns an environment variable map for invoking Gradle.
+  ///
+  /// This is [environment], plus [enableNativeAccessFlag] appended to
+  /// `GRADLE_OPTS`. The Gradle client loads a native library via
+  /// `System::load`, which on JDK 24+ prints a warning to stderr unless native
+  /// access is enabled. On earlier JDKs, the flag has no effect.
+  ///
+  /// See: https://openjdk.org/jeps/472.
+  Map<String, String> get gradleEnvironment {
+    final Map<String, String> env = environment;
+    final String existingOpts = _platform.environment['GRADLE_OPTS']?.trim() ?? '';
+    if (existingOpts.contains('--enable-native-access')) {
+      return env;
+    }
+    env['GRADLE_OPTS'] = existingOpts.isEmpty
+        ? enableNativeAccessFlag
+        : '$existingOpts $enableNativeAccessFlag';
+    return env;
+  }
+
   /// Returns the version of java in the format \d(.\d)+(.\d)+
   /// Returns null if version could not be determined.
-  late final Version? version =
-      (() {
-        if (!canRun()) {
-          return null;
-        }
+  late final Version? version = (() {
+    if (!canRun()) {
+      return null;
+    }
 
-        final RunResult result = _processUtils.runSync(<String>[
-          binaryPath,
-          '--version',
-        ], environment: environment);
-        if (result.exitCode != 0) {
-          _logger.printTrace(
-            'java --version failed: exitCode: ${result.exitCode}'
-            ' stdout: ${result.stdout} stderr: ${result.stderr}',
-          );
-          return null;
-        }
-        final String rawVersionOutput = result.stdout;
-        final List<String> versionLines = rawVersionOutput.split('\n');
-        // Should look something like 'openjdk 19.0.2 2023-01-17'.
-        final String longVersionText = versionLines.length >= 2 ? versionLines[1] : versionLines[0];
+    final RunResult result = _processUtils.runSync(<String>[
+      binaryPath,
+      '--version',
+    ], environment: environment);
+    if (result.exitCode != 0) {
+      _logger.printTrace(
+        'java --version failed: exitCode: ${result.exitCode}'
+        ' stdout: ${result.stdout} stderr: ${result.stderr}',
+      );
+      return null;
+    }
+    final String rawVersionOutput = result.stdout;
+    final List<String> versionLines = rawVersionOutput.split('\n');
+    // Should look something like 'openjdk 19.0.2 2023-01-17'.
+    final String longVersionText = versionLines.length >= 2 ? versionLines[1] : versionLines[0];
 
-        // The contents that matter come in the format '11.0.18', '1.8.0_202 or 21'.
-        final RegExp jdkVersionRegex = RegExp(r'(?<version>\d+(\.\d+(\.\d+(?:_\d+)?)?)?)');
-        final Iterable<RegExpMatch> matches = jdkVersionRegex.allMatches(rawVersionOutput);
-        if (matches.isEmpty) {
-          // Fallback to second string format like "java 21.0.1 2023-09-19 LTS"
-          final RegExp secondJdkVersionRegex = RegExp(
-            r'java\s+(?<version>\d+(\.\d+)?(\.\d+)?)\s+\d\d\d\d-\d\d-\d\d',
-          );
-          final RegExpMatch? match = secondJdkVersionRegex.firstMatch(versionLines[0]);
-          if (match != null) {
-            return Version.parse(match.namedGroup('version'));
-          }
-          _logger.printWarning(_formatJavaVersionWarning(rawVersionOutput));
-          return null;
-        }
-        final String? version = matches.first.namedGroup('version');
-        if (version == null || version.split('_').isEmpty) {
-          _logger.printWarning(_formatJavaVersionWarning(rawVersionOutput));
-          return null;
-        }
+    // The contents that matter come in the format '11.0.18', '1.8.0_202 or 21'.
+    final jdkVersionRegex = RegExp(r'(?<version>\d+(\.\d+(\.\d+(?:_\d+)?)?)?)');
+    final Iterable<RegExpMatch> matches = jdkVersionRegex.allMatches(rawVersionOutput);
+    if (matches.isEmpty) {
+      // Fallback to second string format like "java 21.0.1 2023-09-19 LTS"
+      final secondJdkVersionRegex = RegExp(
+        r'java\s+(?<version>\d+(\.\d+)?(\.\d+)?)\s+\d\d\d\d-\d\d-\d\d',
+      );
+      final RegExpMatch? match = secondJdkVersionRegex.firstMatch(versionLines[0]);
+      if (match != null) {
+        return Version.parse(match.namedGroup('version'));
+      }
+      _logger.printWarning(_formatJavaVersionWarning(rawVersionOutput));
+      return null;
+    }
+    final String? version = matches.first.namedGroup('version');
+    if (version == null || version.split('_').isEmpty) {
+      _logger.printWarning(_formatJavaVersionWarning(rawVersionOutput));
+      return null;
+    }
 
-        // Trim away _d+ from versions 1.8 and below.
-        final String versionWithoutBuildInfo = version.split('_').first;
+    // Trim away _d+ from versions 1.8 and below.
+    final String versionWithoutBuildInfo = version.split('_').first;
 
-        final Version? parsedVersion = Version.parse(versionWithoutBuildInfo);
-        if (parsedVersion == null) {
-          return null;
-        }
-        return Version.withText(
-          parsedVersion.major,
-          parsedVersion.minor,
-          parsedVersion.patch,
-          longVersionText,
-        );
-      })();
+    final Version? parsedVersion = Version.parse(versionWithoutBuildInfo);
+    if (parsedVersion == null) {
+      return null;
+    }
+    return Version.withText(
+      parsedVersion.major,
+      parsedVersion.minor,
+      parsedVersion.patch,
+      longVersionText,
+    );
+  })();
 
   bool canRun() {
     return _processManager.canRun(binaryPath);
@@ -225,9 +244,9 @@ class Java {
 }
 
 _JavaHomePathWithSource? _findJavaHome({
+  required AndroidStudio? Function() androidStudioBuilder,
   required Config config,
   required Logger logger,
-  required AndroidStudio? androidStudio,
   required Platform platform,
 }) {
   final Object? configured = config.getValue('jdk-dir');
@@ -235,7 +254,7 @@ _JavaHomePathWithSource? _findJavaHome({
     return (path: configured as String, source: JavaSource.flutterConfig);
   }
 
-  final String? androidStudioJavaPath = androidStudio?.javaPath;
+  final String? androidStudioJavaPath = androidStudioBuilder()?.javaPath;
   if (androidStudioJavaPath != null) {
     return (path: androidStudioJavaPath, source: JavaSource.androidStudio);
   }
@@ -270,4 +289,37 @@ String _formatJavaVersionWarning(String javaVersionRaw) {
       'If there is a version please look for an existing bug '
       'https://github.com/flutter/flutter/issues/ '
       'and if one does not exist file a new issue.';
+}
+
+/// Locates and caches the host [Java] installation, if installed.
+abstract interface class JavaLocator {
+  /// Creates a locator backed by a lazy [locate] callback (memoized on first read).
+  factory JavaLocator(Java? Function() locate) = _LazyJavaLocator;
+
+  /// Creates a locator returning a fixed [java] value.
+  const factory JavaLocator.fixed(Java? java) = _FixedJavaLocator;
+
+  /// The discovered [Java] installation, or `null` if none is installed.
+  Java? get java;
+}
+
+final class _LazyJavaLocator implements JavaLocator {
+  _LazyJavaLocator(this._locate);
+
+  final Java? Function() _locate;
+
+  @override
+  late final Java? java = _locate();
+}
+
+final class _FixedJavaLocator implements JavaLocator {
+  const _FixedJavaLocator(this.java);
+
+  @override
+  final Java? java;
+}
+
+/// Provides access to [JavaLocator] from a composable context.
+abstract interface class JavaLocatorProvider {
+  JavaLocator get javaLocator;
 }

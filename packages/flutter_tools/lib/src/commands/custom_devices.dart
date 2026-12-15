@@ -15,7 +15,10 @@ import '../base/io.dart';
 import '../base/logger.dart';
 import '../base/os.dart';
 import '../base/platform.dart';
+import '../base/process.dart';
 import '../base/terminal.dart';
+import '../build_system/build_system.dart';
+import '../build_system/build_targets.dart';
 import '../convert.dart';
 import '../custom_devices/custom_device.dart';
 import '../custom_devices/custom_device_config.dart';
@@ -25,109 +28,28 @@ import '../features.dart';
 import '../runner/flutter_command.dart';
 import '../runner/flutter_command_runner.dart';
 
-class CustomDevicesCommand extends FlutterCommand {
-  factory CustomDevicesCommand({
-    required CustomDevicesConfig customDevicesConfig,
-    required OperatingSystemUtils operatingSystemUtils,
-    required Terminal terminal,
-    required Platform platform,
-    required ProcessManager processManager,
-    required FileSystem fileSystem,
-    required Logger logger,
-    required FeatureFlags featureFlags,
-  }) {
-    return CustomDevicesCommand._common(
-      customDevicesConfig: customDevicesConfig,
-      operatingSystemUtils: operatingSystemUtils,
-      terminal: terminal,
-      platform: platform,
-      processManager: processManager,
-      fileSystem: fileSystem,
-      logger: logger,
-      featureFlags: featureFlags,
-    );
-  }
+/// Dependencies required by [CustomDevicesCommand] and its subcommands.
+abstract interface class CustomDevicesCommandContext
+    implements
+        CustomDevicesConfigProvider,
+        FlutterCommandContext,
+        ProcessManagerProvider,
+        TerminalProvider {}
 
-  @visibleForTesting
-  factory CustomDevicesCommand.test({
-    required CustomDevicesConfig customDevicesConfig,
-    required OperatingSystemUtils operatingSystemUtils,
-    required Terminal terminal,
-    required Platform platform,
-    required ProcessManager processManager,
-    required FileSystem fileSystem,
-    required Logger logger,
-    required FeatureFlags featureFlags,
-  }) {
-    return CustomDevicesCommand._common(
-      customDevicesConfig: customDevicesConfig,
-      operatingSystemUtils: operatingSystemUtils,
-      terminal: terminal,
-      platform: platform,
-      processManager: processManager,
-      fileSystem: fileSystem,
-      logger: logger,
-      featureFlags: featureFlags,
-    );
+class CustomDevicesCommand extends FlutterCommand<CustomDevicesCommandContext> {
+  CustomDevicesCommand({required super.context}) {
+    addSubcommand(CustomDevicesListCommand(context: context));
+    addSubcommand(CustomDevicesResetCommand(context: context));
+    addSubcommand(CustomDevicesAddCommand(context: context));
+    addSubcommand(CustomDevicesDeleteCommand(context: context));
   }
-
-  CustomDevicesCommand._common({
-    required CustomDevicesConfig customDevicesConfig,
-    required OperatingSystemUtils operatingSystemUtils,
-    required Terminal terminal,
-    required Platform platform,
-    required ProcessManager processManager,
-    required FileSystem fileSystem,
-    required Logger logger,
-    required FeatureFlags featureFlags,
-  }) : _customDevicesConfig = customDevicesConfig,
-       _featureFlags = featureFlags {
-    addSubcommand(
-      CustomDevicesListCommand(
-        customDevicesConfig: customDevicesConfig,
-        featureFlags: featureFlags,
-        logger: logger,
-      ),
-    );
-    addSubcommand(
-      CustomDevicesResetCommand(
-        customDevicesConfig: customDevicesConfig,
-        featureFlags: featureFlags,
-        fileSystem: fileSystem,
-        logger: logger,
-      ),
-    );
-    addSubcommand(
-      CustomDevicesAddCommand(
-        customDevicesConfig: customDevicesConfig,
-        operatingSystemUtils: operatingSystemUtils,
-        terminal: terminal,
-        platform: platform,
-        featureFlags: featureFlags,
-        processManager: processManager,
-        fileSystem: fileSystem,
-        logger: logger,
-      ),
-    );
-    addSubcommand(
-      CustomDevicesDeleteCommand(
-        customDevicesConfig: customDevicesConfig,
-        featureFlags: featureFlags,
-        fileSystem: fileSystem,
-        logger: logger,
-      ),
-    );
-  }
-
-  final CustomDevicesConfig _customDevicesConfig;
-  final FeatureFlags _featureFlags;
 
   @override
   String get description {
     String configFileLine;
-    if (_featureFlags.areCustomDevicesEnabled) {
+    if (context.featureFlags.areCustomDevicesEnabled) {
       configFileLine =
-          '\nMakes changes to the config file at "${_customDevicesConfig.configPath}".\n';
+          '\nMakes changes to the config file at "${context.customDevicesConfig.configPath}".\n';
     } else {
       configFileLine = '';
     }
@@ -159,22 +81,18 @@ Requires the custom devices feature to be enabled. You can enable it using "flut
 /// This class is meant to provide some commonly used utility functions
 /// to the subcommands, like backing up the config file & checking if the
 /// feature is enabled.
-abstract class CustomDevicesCommandBase extends FlutterCommand {
-  CustomDevicesCommandBase({
-    required this.customDevicesConfig,
-    required this.featureFlags,
-    required this.fileSystem,
-    required this.logger,
-  });
+abstract class CustomDevicesCommandBase extends FlutterCommand<CustomDevicesCommandContext> {
+  CustomDevicesCommandBase({required super.context});
 
   @protected
-  final CustomDevicesConfig customDevicesConfig;
+  CustomDevicesConfig get customDevicesConfig => context.customDevicesConfig;
   @protected
-  final FeatureFlags featureFlags;
+  FeatureFlags get featureFlags => context.featureFlags;
+
   @protected
-  final FileSystem? fileSystem;
+  FileSystem get fileSystem => context.fs;
   @protected
-  final Logger logger;
+  Logger get logger => context.logger;
 
   /// The path to the (potentially non-existing) backup of the config file.
   @protected
@@ -185,7 +103,7 @@ abstract class CustomDevicesCommandBase extends FlutterCommand {
   /// doesn't exist. (True otherwise)
   @protected
   bool backup() {
-    final File configFile = fileSystem!.file(customDevicesConfig.configPath);
+    final File configFile = fileSystem.file(customDevicesConfig.configPath);
     if (configFile.existsSync()) {
       configFile.copySync(configBackupPath);
       return true;
@@ -208,11 +126,7 @@ abstract class CustomDevicesCommandBase extends FlutterCommand {
 }
 
 class CustomDevicesListCommand extends CustomDevicesCommandBase {
-  CustomDevicesListCommand({
-    required super.customDevicesConfig,
-    required super.featureFlags,
-    required super.logger,
-  }) : super(fileSystem: null);
+  CustomDevicesListCommand({required super.context});
 
   @override
   String get description => '''
@@ -233,11 +147,12 @@ List the currently configured custom devices, both enabled and disabled, reachab
       throwToolExit('Could not list custom devices.');
     }
 
+    final String configPath = customDevicesConfig.configPath;
     if (devices.isEmpty) {
-      logger.printStatus('No custom devices found in "${customDevicesConfig.configPath}"');
+      logger.printStatus('No custom devices found in "$configPath"');
     } else {
-      logger.printStatus('List of custom devices in "${customDevicesConfig.configPath}":');
-      for (final CustomDeviceConfig device in devices) {
+      logger.printStatus('List of custom devices in "$configPath":');
+      for (final device in devices) {
         logger.printStatus(
           'id: ${device.id}, label: ${device.label}, enabled: ${device.enabled}',
           indent: 2,
@@ -251,12 +166,7 @@ List the currently configured custom devices, both enabled and disabled, reachab
 }
 
 class CustomDevicesResetCommand extends CustomDevicesCommandBase {
-  CustomDevicesResetCommand({
-    required super.customDevicesConfig,
-    required super.featureFlags,
-    required FileSystem super.fileSystem,
-    required super.logger,
-  });
+  CustomDevicesResetCommand({required super.context});
 
   @override
   String get description => '''
@@ -275,13 +185,13 @@ If a file already exists at the backup location, it will be overwritten.
 
     final bool wasBackedUp = backup();
 
-    ErrorHandlingFileSystem.deleteIfExists(fileSystem!.file(customDevicesConfig.configPath));
+    ErrorHandlingFileSystem.deleteIfExists(fileSystem.file(customDevicesConfig.configPath));
     customDevicesConfig.ensureFileExists();
 
     logger.printStatus(
       wasBackedUp
           ? 'Successfully reset the custom devices config file and created a '
-              'backup at "$configBackupPath".'
+                'backup at "$configBackupPath".'
           : 'Successfully reset the custom devices config file.',
     );
     return FlutterCommandResult.success();
@@ -289,19 +199,7 @@ If a file already exists at the backup location, it will be overwritten.
 }
 
 class CustomDevicesAddCommand extends CustomDevicesCommandBase {
-  CustomDevicesAddCommand({
-    required super.customDevicesConfig,
-    required OperatingSystemUtils operatingSystemUtils,
-    required Terminal terminal,
-    required Platform platform,
-    required super.featureFlags,
-    required ProcessManager processManager,
-    required FileSystem super.fileSystem,
-    required super.logger,
-  }) : _operatingSystemUtils = operatingSystemUtils,
-       _terminal = terminal,
-       _platform = platform,
-       _processManager = processManager {
+  CustomDevicesAddCommand({required super.context}) {
     argParser.addFlag(
       _kCheck,
       help:
@@ -342,22 +240,18 @@ class CustomDevicesAddCommand extends CustomDevicesCommandBase {
     );
   }
 
-  static const String _kJson = 'json';
-  static const List<String> _kJsonAliases = <String>['js'];
-  static const String _kCheck = 'check';
-  static const String _kSsh = 'ssh';
+  static const _kJson = 'json';
+  static const _kJsonAliases = <String>['js'];
+  static const _kCheck = 'check';
+  static const _kSsh = 'ssh';
 
   // A hostname consists of one or more "names", separated by a dot.
   // A name may consist of alpha-numeric characters. Hyphens are also allowed,
   // but not as the first or last character of the name.
-  static final RegExp _hostnameRegex = RegExp(
+  static final _hostnameRegex = RegExp(
     r'^(([a-zA-Z0-9]|[a-zA-Z0-9][a-zA-Z0-9\-]*[a-zA-Z0-9])\.)*([A-Za-z0-9]|[A-Za-z0-9][A-Za-z0-9\-]*[A-Za-z0-9])$',
   );
 
-  final OperatingSystemUtils _operatingSystemUtils;
-  final Terminal _terminal;
-  final Platform _platform;
-  final ProcessManager _processManager;
   late StreamQueue<String> inputs;
 
   @override
@@ -372,14 +266,21 @@ class CustomDevicesAddCommand extends CustomDevicesCommandBase {
 
   /// Check this config by executing some of the commands, see if they run
   /// fine.
-  Future<bool> _checkConfigWithLogging(final CustomDeviceConfig config) async {
-    final CustomDevice device = CustomDevice(
+  Future<bool> _checkConfigWithLogging(CustomDeviceConfig config) async {
+    final device = CustomDevice(
       config: config,
-      logger: logger,
-      processManager: _processManager,
+      analytics: analytics,
+      buildSystem: FlutterBuildSystem(
+        fileSystem: fileSystem,
+        logger: logger,
+        platform: context.platform,
+      ),
+      buildTargets: const NoOpBuildTargets(),
+      featureFlags: featureFlags,
+      toolContext: context.toolContext,
     );
 
-    bool result = true;
+    var result = true;
 
     try {
       final bool reachable = await device.tryPing();
@@ -392,7 +293,7 @@ class CustomDevicesAddCommand extends CustomDevicesCommandBase {
       result = false;
     }
 
-    final Directory temp = await fileSystem!.systemTempDirectory.createTemp();
+    final Directory temp = await fileSystem.systemTempDirectory.createTemp();
 
     try {
       final bool ok = await device.tryInstall(localPath: temp.path, appName: temp.basename);
@@ -419,17 +320,22 @@ class CustomDevicesAddCommand extends CustomDevicesCommandBase {
     }
 
     if (config.usesPortForwarding) {
-      final CustomDevicePortForwarder portForwarder = CustomDevicePortForwarder(
+      final CustomDevicesCommandContext(
+        :Logger logger,
+        :OperatingSystemUtils os,
+        :ProcessManager processManager,
+      ) = context;
+      final portForwarder = CustomDevicePortForwarder(
         deviceName: device.displayName,
         forwardPortCommand: config.forwardPortCommand!,
         forwardPortSuccessRegex: config.forwardPortSuccessRegex!,
-        processManager: _processManager,
+        processManager: processManager,
         logger: logger,
       );
 
       try {
         // find a random port we can forward
-        final int port = await _operatingSystemUtils.findFreePort();
+        final int port = await os.findFreePort();
 
         final ForwardedPort? forwardedPort = await portForwarder.tryForward(port, port);
         if (forwardedPort == null) {
@@ -530,7 +436,7 @@ class CustomDevicesAddCommand extends CustomDevicesCommandBase {
 
   /// Ask the user for a y(es) / n(o) or empty input.
   Future<bool> askForBool(String name, {String? description, bool defaultsTo = true}) async {
-    final String defaultsToStr = defaultsTo ? '[Y/n]' : '[y/N]';
+    final defaultsToStr = defaultsTo ? '[Y/n]' : '[y/N]';
     logger.printStatus('$description $defaultsToStr (empty for default)');
     while (true) {
       final String input = await inputs.next;
@@ -554,11 +460,10 @@ class CustomDevicesAddCommand extends CustomDevicesCommandBase {
   Future<bool> askApplyConfig({bool hasErrorsOrWarnings = false}) {
     return askForBool(
       'apply',
-      description:
-          hasErrorsOrWarnings
-              ? 'Warnings or errors exist in custom device. '
-                  'Would you like to add the custom device to the config anyway?'
-              : 'Would you like to add the custom device to the config now?',
+      description: hasErrorsOrWarnings
+          ? 'Warnings or errors exist in custom device. '
+                'Would you like to add the custom device to the config anyway?'
+          : 'Would you like to add the custom device to the config now?',
       defaultsTo: !hasErrorsOrWarnings,
     );
   }
@@ -577,68 +482,67 @@ class CustomDevicesAddCommand extends CustomDevicesCommandBase {
     // custom-devices add command is waiting for user input.
     // So instead, we add the keystrokes stream events to a new single-subscription
     // stream and listen to that instead.
-    final StreamController<String> nonClosingKeystrokes = StreamController<String>();
-    final StreamSubscription<String> keystrokesSubscription = _terminal.keystrokes.listen(
+    final nonClosingKeystrokes = StreamController<String>();
+    final Terminal terminal = context.terminal;
+    final StreamSubscription<String> keystrokesSubscription = terminal.keystrokes.listen(
       (String s) => nonClosingKeystrokes.add(s.trim()),
       cancelOnError: true,
     );
 
     inputs = StreamQueue<String>(nonClosingKeystrokes.stream);
 
-    final String id =
-        (await askForString(
-          'id',
-          description:
-              'Please enter the id you want to device to have. Must contain only '
-              'alphanumeric or underscore characters.',
-          example: 'pi',
-          validator: (String s) async => RegExp(r'^\w+$').hasMatch(s),
-        ))!;
+    final String id = (await askForString(
+      'id',
+      description:
+          'Please enter the id you want to device to have. Must contain only '
+          'alphanumeric or underscore characters.',
+      example: 'pi',
+      validator: (String s) async => RegExp(r'^\w+$').hasMatch(s),
+    ))!;
 
-    final String label =
-        (await askForString(
-          'label',
-          description:
-              'Please enter the label of the device, which is a slightly more verbose '
-              'name for the device.',
-          example: 'Raspberry Pi',
-        ))!;
+    final String label = (await askForString(
+      'label',
+      description:
+          'Please enter the label of the device, which is a slightly more verbose '
+          'name for the device.',
+      example: 'Raspberry Pi',
+    ))!;
 
-    final String sdkNameAndVersion =
-        (await askForString('SDK name and version', example: 'Raspberry Pi 4 Model B+'))!;
+    final String sdkNameAndVersion = (await askForString(
+      'SDK name and version',
+      example: 'Raspberry Pi 4 Model B+',
+    ))!;
 
     final bool enabled = await askForBool('enabled', description: 'Should the device be enabled?');
 
-    final String targetStr =
-        (await askForString(
-          'target',
-          description: 'Please enter the hostname or IPv4/v6 address of the device.',
-          example: 'raspberrypi',
-          validator: (String s) async => _isValidHostname(s) || _isValidIpAddr(s),
-        ))!;
+    final String targetStr = (await askForString(
+      'target',
+      description: 'Please enter the hostname or IPv4/v6 address of the device.',
+      example: 'raspberrypi',
+      validator: (String s) async => _isValidHostname(s) || _isValidIpAddr(s),
+    ))!;
 
     final InternetAddress? targetIp = InternetAddress.tryParse(targetStr);
-    final bool useIp = targetIp != null;
+    final useIp = targetIp != null;
     final bool ipv6 = useIp && targetIp.type == InternetAddressType.IPv6;
-    final InternetAddress loopbackIp =
-        ipv6 ? InternetAddress.loopbackIPv6 : InternetAddress.loopbackIPv4;
+    final InternetAddress loopbackIp = ipv6
+        ? InternetAddress.loopbackIPv6
+        : InternetAddress.loopbackIPv4;
 
-    final String username =
-        (await askForString(
-          'username',
-          description: 'Please enter the username used for ssh-ing into the remote device.',
-          example: 'pi',
-          defaultsTo: 'no username',
-        ))!;
+    final String username = (await askForString(
+      'username',
+      description: 'Please enter the username used for ssh-ing into the remote device.',
+      example: 'pi',
+      defaultsTo: 'no username',
+    ))!;
 
-    final String remoteRunDebugCommand =
-        (await askForString(
-          'run command',
-          description:
-              'Please enter the command executed on the remote device for starting '
-              r'the app. "/tmp/${appName}" is the path to the asset bundle.',
-          example: r'flutter-pi /tmp/${appName}',
-        ))!;
+    final String remoteRunDebugCommand = (await askForString(
+      'run command',
+      description:
+          'Please enter the command executed on the remote device for starting '
+          r'the app. "/tmp/${appName}" is the path to the asset bundle.',
+      example: r'flutter-pi /tmp/${appName}',
+    ))!;
 
     final bool usePortForwarding = await askForBool(
       'use port forwarding',
@@ -650,14 +554,12 @@ class CustomDevicesAddCommand extends CustomDevicesCommandBase {
           'not using port forwarding.',
     );
 
-    final String screenshotCommand =
-        (await askForString(
-          'screenshot command',
-          description: 'Enter the command executed on the remote device for taking a screenshot.',
-          example:
-              r"fbgrab /tmp/screenshot.png && cat /tmp/screenshot.png | base64 | tr -d ' \n\t'",
-          defaultsTo: 'no screenshotting support',
-        ))!;
+    final String screenshotCommand = (await askForString(
+      'screenshot command',
+      description: 'Enter the command executed on the remote device for taking a screenshot.',
+      example: r"fbgrab /tmp/screenshot.png && cat /tmp/screenshot.png | base64 | tr -d ' \n\t'",
+      defaultsTo: 'no screenshotting support',
+    ))!;
 
     // SSH expects IPv6 addresses to use the bracket syntax like URIs do too,
     // but the IPv6 the user enters is a raw IPv6 address, so we need to wrap it.
@@ -666,7 +568,7 @@ class CustomDevicesAddCommand extends CustomDevicesCommandBase {
 
     final String formattedLoopbackIp = ipv6 ? '[${loopbackIp.address}]' : loopbackIp.address;
 
-    CustomDeviceConfig config = CustomDeviceConfig(
+    var config = CustomDeviceConfig(
       id: id,
       label: label,
       sdkNameAndVersion: sdkNameAndVersion,
@@ -706,36 +608,35 @@ class CustomDevicesAddCommand extends CustomDevicesCommandBase {
         remoteRunDebugCommand,
       ],
 
-      forwardPortCommand:
-          usePortForwarding
-              ? <String>[
-                'ssh',
-                '-o',
-                'BatchMode=yes',
-                '-o',
-                'ExitOnForwardFailure=yes',
-                if (ipv6) '-6',
-                '-L',
-                '$formattedLoopbackIp:\${hostPort}:$formattedLoopbackIp:\${devicePort}',
-                sshTarget,
-                "echo 'Port forwarding success'; read",
-              ]
-              : null,
+      forwardPortCommand: usePortForwarding
+          ? <String>[
+              'ssh',
+              '-o',
+              'BatchMode=yes',
+              '-o',
+              'ExitOnForwardFailure=yes',
+              if (ipv6) '-6',
+              '-L',
+              '$formattedLoopbackIp:\${hostPort}:$formattedLoopbackIp:\${devicePort}',
+              sshTarget,
+              "echo 'Port forwarding success'; read",
+            ]
+          : null,
       forwardPortSuccessRegex: usePortForwarding ? RegExp('Port forwarding success') : null,
 
-      screenshotCommand:
-          screenshotCommand.isNotEmpty
-              ? <String>['ssh', '-o', 'BatchMode=yes', if (ipv6) '-6', sshTarget, screenshotCommand]
-              : null,
+      screenshotCommand: screenshotCommand.isNotEmpty
+          ? <String>['ssh', '-o', 'BatchMode=yes', if (ipv6) '-6', sshTarget, screenshotCommand]
+          : null,
     );
 
-    if (_platform.isWindows) {
+    final Platform platform = context.platform;
+    if (platform.isWindows) {
       config = config.copyWith(
         pingCommand: <String>['ping', if (ipv6) '-6', '-n', '1', '-w', '500', targetStr],
         explicitPingSuccessRegex: true,
         pingSuccessRegex: RegExp(r'[<=]\d+ms'),
       );
-    } else if (_platform.isLinux || _platform.isMacOS) {
+    } else if (platform.isLinux || platform.isMacOS) {
       config = config.copyWith(
         pingCommand: <String>['ping', if (ipv6) '-6', '-c', '1', '-w', '1', targetStr],
         explicitPingSuccessRegex: true,
@@ -774,12 +675,7 @@ class CustomDevicesAddCommand extends CustomDevicesCommandBase {
 }
 
 class CustomDevicesDeleteCommand extends CustomDevicesCommandBase {
-  CustomDevicesDeleteCommand({
-    required super.customDevicesConfig,
-    required super.featureFlags,
-    required FileSystem super.fileSystem,
-    required super.logger,
-  });
+  CustomDevicesDeleteCommand({required super.context});
 
   @override
   String get description => '''
@@ -793,18 +689,15 @@ Delete a device from the config file.
   Future<FlutterCommandResult> runCommand() async {
     checkFeatureEnabled();
 
-    final String? id = globalResults![FlutterGlobalOptions.kDeviceIdOption] as String?;
+    final id = globalResults![FlutterGlobalOptions.kDeviceIdOption] as String?;
+    final String configPath = customDevicesConfig.configPath;
     if (id == null || !customDevicesConfig.contains(id)) {
-      throwToolExit(
-        'Couldn\'t find device with id "$id" in config at "${customDevicesConfig.configPath}"',
-      );
+      throwToolExit('Couldn\'t find device with id "$id" in config at "$configPath"');
     }
 
     backup();
     customDevicesConfig.remove(id);
-    logger.printStatus(
-      'Successfully removed device with id "$id" from config at "${customDevicesConfig.configPath}"',
-    );
+    logger.printStatus('Successfully removed device with id "$id" from config at "$configPath"');
     return FlutterCommandResult.success();
   }
 }

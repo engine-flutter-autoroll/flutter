@@ -12,7 +12,7 @@ import 'test_utils.dart';
 
 final class _AssetTransformationTestProject extends Project {
   @override
-  final String pubspec = '''
+  final pubspec = '''
 name: test
 environment:
   sdk: ^3.7.0-0
@@ -30,7 +30,7 @@ flutter:
 ''';
 
   @override
-  final String main = '''
+  final main = '''
 import 'package:flutter/material.dart';
 
 void main() {
@@ -55,7 +55,7 @@ class MyApp extends StatelessWidget {
 }
 
 Future<void> main() async {
-  testWithoutContext('asset is transformed when declared with a transformation', () async {
+  test('asset is transformed when declared with a transformation', () async {
     final Directory tempProjectDirectory = createResolvedTempDirectorySync(
       'asset_transformation_test.',
     );

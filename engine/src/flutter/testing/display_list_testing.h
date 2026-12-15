@@ -35,6 +35,12 @@ namespace flutter::testing {
     const sk_sp<const DisplayList>& b) {
   return DisplayListsNE_Verbose(a.get(), b.get());
 }
+class DlVerbosePath {
+ public:
+  explicit DlVerbosePath(const DlPath& path) : path(path) {}
+
+  const DlPath& path;
+};
 
 }  // namespace flutter::testing
 
@@ -44,8 +50,6 @@ extern std::ostream& operator<<(std::ostream& os,
                                 const flutter::DisplayList& display_list);
 extern std::ostream& operator<<(std::ostream& os,
                                 const flutter::DlPaint& paint);
-extern std::ostream& operator<<(std::ostream& os,
-                                const flutter::DlBlendMode& mode);
 extern std::ostream& operator<<(std::ostream& os, const flutter::DlClipOp& op);
 extern std::ostream& operator<<(std::ostream& os,
                                 const flutter::DlPointMode& op);
@@ -78,6 +82,10 @@ extern std::ostream& operator<<(std::ostream& os,
 extern std::ostream& operator<<(std::ostream& os,
                                 const flutter::DisplayListOpCategory& category);
 extern std::ostream& operator<<(std::ostream& os, const flutter::DlPath& path);
+extern std::ostream& operator<<(std::ostream& os,
+                                const flutter::testing::DlVerbosePath& path);
+extern std::ostream& operator<<(std::ostream& os,
+                                const flutter::DlPathFillType& type);
 extern std::ostream& operator<<(std::ostream& os,
                                 const flutter::DlImageFilter& type);
 extern std::ostream& operator<<(std::ostream& os,
@@ -135,6 +143,9 @@ class DisplayListStreamDispatcher final : public DlOpReceiver {
   void clipRoundRect(const DlRoundRect& rrect,
                      DlClipOp clip_op,
                      bool is_aa) override;
+  void clipRoundSuperellipse(const DlRoundSuperellipse& rse,
+                             DlClipOp clip_op,
+                             bool is_aa) override;
   void clipPath(const DlPath& path, DlClipOp clip_op, bool is_aa) override;
 
   void drawColor(DlColor color, DlBlendMode mode) override;
@@ -150,6 +161,7 @@ class DisplayListStreamDispatcher final : public DlOpReceiver {
   void drawRoundRect(const DlRoundRect& rrect) override;
   void drawDiffRoundRect(const DlRoundRect& outer,
                          const DlRoundRect& inner) override;
+  void drawRoundSuperellipse(const DlRoundSuperellipse& rse) override;
   void drawPath(const DlPath& path) override;
   void drawArc(const DlRect& oval_bounds,
                DlScalar start_degrees,
@@ -186,12 +198,9 @@ class DisplayListStreamDispatcher final : public DlOpReceiver {
                  bool render_with_attributes) override;
   void drawDisplayList(const sk_sp<DisplayList> display_list,
                        DlScalar opacity) override;
-  void drawTextBlob(const sk_sp<SkTextBlob> blob,
-                    DlScalar x,
-                    DlScalar y) override;
-  void drawTextFrame(const std::shared_ptr<impeller::TextFrame>& text_frame,
-                     DlScalar x,
-                     DlScalar y) override;
+  void drawText(const std::shared_ptr<DlText>& text,
+                DlScalar x,
+                DlScalar y) override;
   void drawShadow(const DlPath& path,
                   const DlColor color,
                   const DlScalar elevation,
@@ -202,6 +211,7 @@ class DisplayListStreamDispatcher final : public DlOpReceiver {
   void out(const DlColorFilter* filter);
   void out(const DlImageFilter& filter);
   void out(const DlImageFilter* filter);
+  void out(const DlVerbosePath& path);
 
  private:
   std::ostream& os_;
@@ -217,6 +227,30 @@ class DisplayListStreamDispatcher final : public DlOpReceiver {
   std::ostream& out_array(std::string name, int count, const T array[]);
 
   std::ostream& startl();
+
+  class DlPathStreamer : public DlPathReceiver {
+   public:
+    ~DlPathStreamer();
+
+    explicit DlPathStreamer(DisplayListStreamDispatcher& dispatcher)
+        : dispatcher_(dispatcher) {}
+
+    void MoveTo(const DlPoint& p2, bool will_be_closed) override;
+    void LineTo(const DlPoint& p2) override;
+    void QuadTo(const DlPoint& cp, const DlPoint& p2) override;
+    bool ConicTo(const DlPoint& cp,
+                 const DlPoint& p2,
+                 DlScalar weight) override;
+    void CubicTo(const DlPoint& cp1,
+                 const DlPoint& cp2,
+                 const DlPoint& p2) override;
+    void Close() override;
+
+   private:
+    DisplayListStreamDispatcher& dispatcher_;
+    bool done_with_info_ = false;
+  };
+  friend class DlPathStreamer;
 };
 
 class DisplayListGeneralReceiver : public DlOpReceiver {
@@ -382,6 +416,18 @@ class DisplayListGeneralReceiver : public DlOpReceiver {
         break;
     }
   }
+  void clipRoundSuperellipse(const DlRoundSuperellipse& rse,
+                             DlClipOp clip_op,
+                             bool is_aa) override {
+    switch (clip_op) {
+      case DlClipOp::kIntersect:
+        RecordByType(DisplayListOpType::kClipIntersectRoundSuperellipse);
+        break;
+      case DlClipOp::kDifference:
+        RecordByType(DisplayListOpType::kClipDifferenceRoundSuperellipse);
+        break;
+    }
+  }
   void clipPath(const DlPath& path, DlClipOp clip_op, bool is_aa) override {
     switch (clip_op) {
       case DlClipOp::kIntersect:
@@ -434,6 +480,9 @@ class DisplayListGeneralReceiver : public DlOpReceiver {
   void drawDiffRoundRect(const DlRoundRect& outer,
                          const DlRoundRect& inner) override {
     RecordByType(DisplayListOpType::kDrawDiffRoundRect);
+  }
+  void drawRoundSuperellipse(const DlRoundSuperellipse& rse) override {
+    RecordByType(DisplayListOpType::kDrawRoundSuperellipse);
   }
   void drawPath(const DlPath& path) override {
     RecordByType(DisplayListOpType::kDrawPath);
@@ -511,15 +560,10 @@ class DisplayListGeneralReceiver : public DlOpReceiver {
                        DlScalar opacity) override {
     RecordByType(DisplayListOpType::kDrawDisplayList);
   }
-  void drawTextBlob(const sk_sp<SkTextBlob> blob,
-                    DlScalar x,
-                    DlScalar y) override {
-    RecordByType(DisplayListOpType::kDrawTextBlob);
-  }
-  void drawTextFrame(const std::shared_ptr<impeller::TextFrame>& text_frame,
-                     DlScalar x,
-                     DlScalar y) override {
-    RecordByType(DisplayListOpType::kDrawTextFrame);
+  void drawText(const std::shared_ptr<DlText>& text,
+                DlScalar x,
+                DlScalar y) override {
+    RecordByType(DisplayListOpType::kDrawText);
   }
   void drawShadow(const DlPath& path,
                   const DlColor color,
@@ -597,8 +641,8 @@ class DisplayListGeneralReceiver : public DlOpReceiver {
   static constexpr size_t kCategoryCount =
       static_cast<size_t>(DisplayListOpCategory::kMaxCategory) + 1;
 
-  std::array<uint32_t, kTypeCount> type_counts_;
-  std::array<uint32_t, kCategoryCount> category_counts_;
+  std::array<uint32_t, kTypeCount> type_counts_{};
+  std::array<uint32_t, kCategoryCount> category_counts_{};
   uint32_t op_count_ = 0u;
 };
 

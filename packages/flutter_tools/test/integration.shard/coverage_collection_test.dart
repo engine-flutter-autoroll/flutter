@@ -25,10 +25,10 @@ void main() {
     tryToDelete(tempDir);
   });
 
-  testWithoutContext('Can collect coverage in machine mode', () async {
-    final TestProject project = TestProject();
+  test('Can collect coverage in machine mode', () async {
+    final project = TestProject();
     await project.setUpIn(tempDir);
-    final FlutterTestTestDriver flutter = FlutterTestTestDriver(tempDir);
+    final flutter = FlutterTestTestDriver(tempDir);
     await flutter.test(coverage: true);
     await flutter.done;
 

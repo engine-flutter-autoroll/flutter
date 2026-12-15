@@ -71,6 +71,11 @@ FlutterEngineResult FlutterEngineDeinitialize(FLUTTER_API_SYMBOL(FlutterEngine)
   return kSuccess;
 }
 
+FlutterEngineResult FlutterEngineScheduleFrame(FLUTTER_API_SYMBOL(FlutterEngine)
+                                                   engine) {
+  return kSuccess;
+}
+
 FlutterEngineResult FlutterEngineSendWindowMetricsEvent(
     FLUTTER_API_SYMBOL(FlutterEngine) engine,
     const FlutterWindowMetricsEvent* event) {
@@ -150,12 +155,9 @@ FlutterEngineResult FlutterEngineUpdateAccessibilityFeatures(
   return kSuccess;
 }
 
-FlutterEngineResult FlutterEngineDispatchSemanticsAction(
+FlutterEngineResult FlutterEngineSendSemanticsAction(
     FLUTTER_API_SYMBOL(FlutterEngine) engine,
-    uint64_t id,
-    FlutterSemanticsAction action,
-    const uint8_t* data,
-    size_t data_length) {
+    const FlutterSendSemanticsActionInfo* info) {
   return kSuccess;
 }
 
@@ -215,6 +217,7 @@ FlutterEngineResult FlutterEngineGetProcAddresses(
   table->Initialize = &FlutterEngineInitialize;
   table->Deinitialize = &FlutterEngineDeinitialize;
   table->RunInitialized = &FlutterEngineRunInitialized;
+  table->ScheduleFrame = &FlutterEngineScheduleFrame;
   table->SendWindowMetricsEvent = &FlutterEngineSendWindowMetricsEvent;
   table->SendPointerEvent = &FlutterEngineSendPointerEvent;
   table->SendKeyEvent = &FlutterEngineSendKeyEvent;
@@ -228,7 +231,7 @@ FlutterEngineResult FlutterEngineGetProcAddresses(
   table->RunTask = &FlutterEngineRunTask;
   table->UpdateLocales = &FlutterEngineUpdateLocales;
   table->UpdateSemanticsEnabled = &FlutterEngineUpdateSemanticsEnabled;
-  table->DispatchSemanticsAction = &FlutterEngineDispatchSemanticsAction;
+  table->SendSemanticsAction = &FlutterEngineSendSemanticsAction;
   table->RunsAOTCompiledDartCode = &FlutterEngineRunsAOTCompiledDartCode;
   table->RegisterExternalTexture = &FlutterEngineRegisterExternalTexture;
   table->MarkExternalTextureFrameAvailable =

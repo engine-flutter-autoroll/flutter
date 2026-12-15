@@ -31,7 +31,7 @@ void main() {
       work: () => project.setUpIn(tempDir),
     );
 
-    final FlutterTestTestDriver flutter = FlutterTestTestDriver(tempDir);
+    final flutter = FlutterTestTestDriver(tempDir);
 
     try {
       await _timeoutAfter(
@@ -58,8 +58,8 @@ void main() {
     }
   }
 
-  testWithoutContext('breaks when AnimationController listener throws', () async {
-    final TestProject project = TestProject(r'''
+  test('breaks when AnimationController listener throws', () async {
+    final project = TestProject(r'''
       AnimationController(vsync: TestVSync(), duration: Duration.zero)
         ..addListener(() {
           throw 'AnimationController listener';
@@ -70,8 +70,8 @@ void main() {
     await expectException(project, "throw 'AnimationController listener';");
   });
 
-  testWithoutContext('breaks when AnimationController status listener throws', () async {
-    final TestProject project = TestProject(r'''
+  test('breaks when AnimationController status listener throws', () async {
+    final project = TestProject(r'''
       AnimationController(vsync: TestVSync(), duration: Duration.zero)
         ..addStatusListener((AnimationStatus _) {
           throw 'AnimationController status listener';
@@ -82,8 +82,8 @@ void main() {
     await expectException(project, "throw 'AnimationController status listener';");
   });
 
-  testWithoutContext('breaks when ChangeNotifier listener throws', () async {
-    final TestProject project = TestProject(r'''
+  test('breaks when ChangeNotifier listener throws', () async {
+    final project = TestProject(r'''
        ValueNotifier<int>(0)
          ..addListener(() {
            throw 'ValueNotifier listener';
@@ -94,8 +94,8 @@ void main() {
     await expectException(project, "throw 'ValueNotifier listener';");
   });
 
-  testWithoutContext('breaks when handling a gesture throws', () async {
-    final TestProject project = TestProject(r'''
+  test('breaks when handling a gesture throws', () async {
+    final project = TestProject(r'''
       await tester.pumpWidget(
         MaterialApp(
           home: Center(
@@ -114,8 +114,8 @@ void main() {
     await expectException(project, "throw 'while handling a gesture';");
   });
 
-  testWithoutContext('breaks when platform message callback throws', () async {
-    final TestProject project = TestProject(r'''
+  test('breaks when platform message callback throws', () async {
+    final project = TestProject(r'''
       BasicMessageChannel<String>('foo', const StringCodec()).setMessageHandler((_) {
         throw 'platform message callback';
       });
@@ -125,8 +125,8 @@ void main() {
     await expectException(project, "throw 'platform message callback';");
   });
 
-  testWithoutContext('breaks when SliverChildBuilderDelegate.builder throws', () async {
-    final TestProject project = TestProject(r'''
+  test('breaks when SliverChildBuilderDelegate.builder throws', () async {
+    final project = TestProject(r'''
       await tester.pumpWidget(MaterialApp(
         home: ListView.builder(
           itemBuilder: (BuildContext context, int index) {
@@ -139,8 +139,8 @@ void main() {
     await expectException(project, "throw 'cannot build child';");
   });
 
-  testWithoutContext('breaks when EditableText.onChanged throws', () async {
-    final TestProject project = TestProject(r'''
+  test('breaks when EditableText.onChanged throws', () async {
+    final project = TestProject(r'''
       await tester.pumpWidget(MaterialApp(
         home: Material(
           child: TextField(
@@ -156,8 +156,8 @@ void main() {
     await expectException(project, "throw 'onChanged';");
   });
 
-  testWithoutContext('breaks when EditableText.onEditingComplete throws', () async {
-    final TestProject project = TestProject(r'''
+  test('breaks when EditableText.onEditingComplete throws', () async {
+    final project = TestProject(r'''
       await tester.pumpWidget(MaterialApp(
         home: Material(
           child: TextField(
@@ -175,8 +175,8 @@ void main() {
     await expectException(project, "throw 'onEditingComplete';");
   });
 
-  testWithoutContext('breaks when EditableText.onSelectionChanged throws', () async {
-    final TestProject project = TestProject(r'''
+  test('breaks when EditableText.onSelectionChanged throws', () async {
+    final project = TestProject(r'''
       await tester.pumpWidget(MaterialApp(
         home: SelectableText('hello',
           onSelectionChanged: (TextSelection selection, SelectionChangedCause? cause) {
@@ -190,8 +190,8 @@ void main() {
     await expectException(project, "throw 'onSelectionChanged';");
   });
 
-  testWithoutContext('breaks when Action listener throws', () async {
-    final TestProject project = TestProject(r'''
+  test('breaks when Action listener throws', () async {
+    final project = TestProject(r'''
       CallbackAction<Intent>(onInvoke: (Intent _) { })
         ..addActionListener((_) {
           throw 'action listener';
@@ -202,8 +202,8 @@ void main() {
     await expectException(project, "throw 'action listener';");
   });
 
-  testWithoutContext('breaks when pointer route throws', () async {
-    final TestProject project = TestProject(r'''
+  test('breaks when pointer route throws', () async {
+    final project = TestProject(r'''
       PointerRouter()
         ..addRoute(2, (PointerEvent event) {
           throw 'pointer route';
@@ -214,8 +214,8 @@ void main() {
     await expectException(project, "throw 'pointer route';");
   });
 
-  testWithoutContext('breaks when PointerSignalResolver callback throws', () async {
-    final TestProject project = TestProject(r'''
+  test('breaks when PointerSignalResolver callback throws', () async {
+    final project = TestProject(r'''
       const PointerScrollEvent originalEvent = PointerScrollEvent();
       PointerSignalResolver()
         ..register(originalEvent, (PointerSignalEvent event) {
@@ -227,8 +227,8 @@ void main() {
     await expectException(project, "throw 'PointerSignalResolver callback';");
   });
 
-  testWithoutContext('breaks when PointerSignalResolver callback throws', () async {
-    final TestProject project = TestProject(r'''
+  test('breaks when PointerSignalResolver callback throws', () async {
+    final project = TestProject(r'''
       FocusManager.instance
         ..addHighlightModeListener((_) {
           throw 'highlight mode listener';
@@ -240,8 +240,8 @@ void main() {
     await expectException(project, "throw 'highlight mode listener';");
   });
 
-  testWithoutContext('breaks when GestureBinding.dispatchEvent throws', () async {
-    final TestProject project = TestProject(r'''
+  test('breaks when GestureBinding.dispatchEvent throws', () async {
+    final project = TestProject(r'''
       await tester.pumpWidget(
         MouseRegion(
           onHover: (_) {
@@ -260,8 +260,8 @@ void main() {
     await expectException(project, "throw 'onHover';");
   });
 
-  testWithoutContext('breaks when ImageStreamListener.onImage throws', () async {
-    final TestProject project = TestProject(
+  test('breaks when ImageStreamListener.onImage throws', () async {
+    final project = TestProject(
       r'''
       final Completer<ImageInfo> completer = Completer<ImageInfo>();
       OneFrameImageStreamCompleter(completer.future)
@@ -281,8 +281,8 @@ void main() {
     await expectException(project, "throw 'setImage';");
   });
 
-  testWithoutContext('breaks when ImageStreamListener.onError throws', () async {
-    final TestProject project = TestProject(r'''
+  test('breaks when ImageStreamListener.onError throws', () async {
+    final project = TestProject(r'''
       final Completer<ImageInfo> completer = Completer<ImageInfo>();
       OneFrameImageStreamCompleter(completer.future)
         ..addListener(ImageStreamListener(
@@ -297,8 +297,8 @@ void main() {
     await expectException(project, "throw 'onError';");
   });
 
-  testWithoutContext('breaks when LayoutBuilder.builder throws', () async {
-    final TestProject project = TestProject(r'''
+  test('breaks when LayoutBuilder.builder throws', () async {
+    final project = TestProject(r'''
       await tester.pumpWidget(LayoutBuilder(
         builder: (_, __) {
           throw 'LayoutBuilder.builder';
@@ -309,8 +309,8 @@ void main() {
     await expectException(project, "throw 'LayoutBuilder.builder';");
   });
 
-  testWithoutContext('breaks when _CallbackHookProvider callback throws', () async {
-    final TestProject project = TestProject(r'''
+  test('breaks when _CallbackHookProvider callback throws', () async {
+    final project = TestProject(r'''
       RootBackButtonDispatcher()
         ..addCallback(() {
           throw '_CallbackHookProvider.callback';
@@ -321,8 +321,8 @@ void main() {
     await expectException(project, "throw '_CallbackHookProvider.callback';");
   });
 
-  testWithoutContext('breaks when TimingsCallback throws', () async {
-    final TestProject project = TestProject(r'''
+  test('breaks when TimingsCallback throws', () async {
+    final project = TestProject(r'''
       SchedulerBinding.instance!.addTimingsCallback((List<FrameTiming> timings) {
         throw 'TimingsCallback';
       });
@@ -332,8 +332,8 @@ void main() {
     await expectException(project, "throw 'TimingsCallback';");
   });
 
-  testWithoutContext('breaks when TimingsCallback throws', () async {
-    final TestProject project = TestProject(r'''
+  test('breaks when TimingsCallback throws', () async {
+    final project = TestProject(r'''
       SchedulerBinding.instance!.scheduleTask(
         () {
           throw 'scheduled task';
@@ -346,8 +346,8 @@ void main() {
     await expectException(project, "throw 'scheduled task';");
   });
 
-  testWithoutContext('breaks when FrameCallback throws', () async {
-    final TestProject project = TestProject(r'''
+  test('breaks when FrameCallback throws', () async {
+    final project = TestProject(r'''
       SchedulerBinding.instance!.addPostFrameCallback((_) {
         throw 'FrameCallback';
       });
@@ -357,8 +357,8 @@ void main() {
     await expectException(project, "throw 'FrameCallback';");
   });
 
-  testWithoutContext('breaks when attaching to render tree throws', () async {
-    final TestProject project = TestProject(
+  test('breaks when attaching to render tree throws', () async {
+    final project = TestProject(
       r'''
       await tester.pumpWidget(TestWidget());
       ''',
@@ -378,8 +378,8 @@ void main() {
     await expectException(project, "throw 'create element';");
   });
 
-  testWithoutContext('breaks when RenderObject.performLayout throws', () async {
-    final TestProject project = TestProject(
+  test('breaks when RenderObject.performLayout throws', () async {
+    final project = TestProject(
       r'''
       TestRender().layout(BoxConstraints());
       ''',
@@ -396,8 +396,8 @@ void main() {
     await expectException(project, "throw 'performLayout';");
   });
 
-  testWithoutContext('breaks when RenderObject.performResize throws', () async {
-    final TestProject project = TestProject(
+  test('breaks when RenderObject.performResize throws', () async {
+    final project = TestProject(
       r'''
       TestRender().layout(BoxConstraints());
       ''',
@@ -417,8 +417,8 @@ void main() {
     await expectException(project, "throw 'performResize';");
   });
 
-  testWithoutContext('breaks when RenderObject.performLayout (without resize) throws', () async {
-    final TestProject project = TestProject(
+  test('breaks when RenderObject.performLayout (without resize) throws', () async {
+    final project = TestProject(
       r'''
       await tester.pumpWidget(TestWidget());
       tester.renderObject<TestRender>(find.byType(TestWidget)).layoutThrows = true;
@@ -455,8 +455,8 @@ void main() {
     await expectException(project, "throw 'performLayout without resize';");
   });
 
-  testWithoutContext('breaks when StatelessWidget.build throws', () async {
-    final TestProject project = TestProject(
+  test('breaks when StatelessWidget.build throws', () async {
+    final project = TestProject(
       r'''
       await tester.pumpWidget(TestWidget());
       ''',
@@ -473,8 +473,8 @@ void main() {
     await expectException(project, "throw 'StatelessWidget.build';");
   });
 
-  testWithoutContext('breaks when StatefulWidget.build throws', () async {
-    final TestProject project = TestProject(
+  test('breaks when StatefulWidget.build throws', () async {
+    final project = TestProject(
       r'''
       await tester.pumpWidget(TestWidget());
       ''',
@@ -496,8 +496,8 @@ void main() {
     await expectException(project, "throw 'StatefulWidget.build';");
   });
 
-  testWithoutContext('breaks when finalizing the tree throws', () async {
-    final TestProject project = TestProject(
+  test('breaks when finalizing the tree throws', () async {
+    final project = TestProject(
       r'''
       await tester.pumpWidget(TestWidget());
       ''',
@@ -523,8 +523,8 @@ void main() {
     await expectException(project, "throw 'dispose';");
   });
 
-  testWithoutContext('breaks when rebuilding dirty elements throws', () async {
-    final TestProject project = TestProject(
+  test('breaks when rebuilding dirty elements throws', () async {
+    final project = TestProject(
       r'''
       await tester.pumpWidget(TestWidget());
       tester.element<TestElement>(find.byType(TestWidget)).throwOnRebuild = true;
@@ -580,7 +580,7 @@ Future<void> _timeoutAfter({
   Duration duration = const Duration(minutes: 10),
   required Future<void> Function() work,
 }) async {
-  final Timer timer = Timer(duration, () => fail(message));
+  final timer = Timer(duration, () => fail(message));
   await work();
   timer.cancel();
 }
@@ -593,7 +593,7 @@ class TestProject extends Project {
   final String? classes;
 
   @override
-  final String pubspec = '''
+  final pubspec = '''
     name: test
     environment:
       sdk: ^3.7.0-0
@@ -607,7 +607,7 @@ class TestProject extends Project {
   ''';
 
   @override
-  final String main = '';
+  final main = '';
 
   @override
   String get test => _test
@@ -615,7 +615,7 @@ class TestProject extends Project {
       .replaceFirst('// TEST_BODY', testBody)
       .replaceFirst('// CLASSES', classes ?? '');
 
-  final String _test = r'''
+  final _test = r'''
     import 'dart:async';
     import 'dart:ui' as ui;
 

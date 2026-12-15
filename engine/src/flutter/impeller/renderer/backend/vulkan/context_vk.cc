@@ -41,6 +41,7 @@
 #include "impeller/renderer/backend/vulkan/gpu_tracer_vk.h"
 #include "impeller/renderer/backend/vulkan/resource_manager_vk.h"
 #include "impeller/renderer/backend/vulkan/surface_context_vk.h"
+#include "impeller/renderer/backend/vulkan/swapchain/transients_cache_vk.h"
 #include "impeller/renderer/backend/vulkan/yuv_conversion_library_vk.h"
 #include "impeller/renderer/capabilities.h"
 
@@ -102,13 +103,24 @@ static std::optional<QueueIndexVK> PickQueue(const vk::PhysicalDevice& device,
   return std::nullopt;
 }
 
-std::shared_ptr<ContextVK> ContextVK::Create(Settings settings) {
-  auto context = std::shared_ptr<ContextVK>(new ContextVK());
-  context->Setup(std::move(settings));
+std::shared_ptr<ContextVK> ContextVK::DeviceSelection::CreateContext() {
+  if (!device_holder) {
+    return nullptr;
+  }
+  auto context = std::shared_ptr<ContextVK>(new ContextVK(settings.flags));
+  context->Setup(std::move(*this));
   if (!context->IsValid()) {
     return nullptr;
   }
   return context;
+}
+
+std::shared_ptr<ContextVK> ContextVK::Create(Settings settings) {
+  auto selection = SelectDevice(std::move(settings));
+  if (!selection.ok()) {
+    return nullptr;
+  }
+  return selection->CreateContext();
 }
 
 // static
@@ -119,46 +131,41 @@ size_t ContextVK::ChooseThreadCountForWorkers(size_t hardware_concurrency) {
 }
 
 namespace {
-thread_local uint64_t tls_context_count = 0;
+std::atomic_uint64_t context_count = 0;
 uint64_t CalculateHash(void* ptr) {
-  // You could make a context once per nanosecond for 584 years on one thread
-  // before this overflows.
-  return ++tls_context_count;
+  return context_count.fetch_add(1);
 }
 }  // namespace
 
-ContextVK::ContextVK() : hash_(CalculateHash(this)) {}
+ContextVK::ContextVK(const Flags& flags)
+    : Context(flags), hash_(CalculateHash(this)) {}
 
 ContextVK::~ContextVK() {
   if (device_holder_ && device_holder_->device) {
-    [[maybe_unused]] auto result = device_holder_->device->waitIdle();
+    [[maybe_unused]] auto result = WaitIdle();
   }
-  CommandPoolRecyclerVK::DestroyThreadLocalPools(this);
+  if (command_pool_recycler_) {
+    command_pool_recycler_->DestroyThreadLocalPools();
+  }
 }
 
 Context::BackendType ContextVK::GetBackendType() const {
   return Context::BackendType::kVulkan;
 }
 
-void ContextVK::Setup(Settings settings) {
-  TRACE_EVENT0("impeller", "ContextVK::Setup");
+/* version 2.0.0 */
+static constexpr uint32_t kImpellerEngineVersion =
+    VK_MAKE_API_VERSION(0, 2, 0, 0);
+static constexpr uint32_t kImpellerVulkanApiVersion = VK_API_VERSION_1_1;
+
+absl::StatusOr<ContextVK::DeviceSelection> ContextVK::SelectDevice(
+    Settings settings) {
+  TRACE_EVENT0("impeller", "ContextVK::SelectDevice");
 
   if (!settings.proc_address_callback) {
-    return;
+    VALIDATION_LOG << "Missing proc address callback.";
+    return absl::InvalidArgumentError("Missing proc address callback.");
   }
-
-  raster_message_loop_ = fml::ConcurrentMessageLoop::Create(
-      ChooseThreadCountForWorkers(std::thread::hardware_concurrency()));
-  raster_message_loop_->PostTaskToAllWorkers([]() {
-    // Currently we only use the worker task pool for small parts of a frame
-    // workload, if this changes this setting may need to be adjusted.
-    fml::RequestAffinity(fml::CpuAffinity::kNotPerformance);
-#ifdef FML_OS_ANDROID
-    if (::setpriority(PRIO_PROCESS, gettid(), -5) != 0) {
-      FML_LOG(ERROR) << "Failed to set Workers task runner priority";
-    }
-#endif  // FML_OS_ANDROID
-  });
 
   auto& dispatcher = VULKAN_HPP_DEFAULT_DISPATCHER;
   dispatcher.init(settings.proc_address_callback);
@@ -179,7 +186,7 @@ void ContextVK::Setup(Settings settings) {
 
   if (!caps->IsValid()) {
     VALIDATION_LOG << "Could not determine device capabilities.";
-    return;
+    return absl::InternalError("Could not determine device capabilities.");
   }
 
   gHasValidationLayers = caps->AreValidationsEnabled();
@@ -189,7 +196,7 @@ void ContextVK::Setup(Settings settings) {
 
   if (!enabled_layers.has_value() || !enabled_extensions.has_value()) {
     VALIDATION_LOG << "Device has insufficient capabilities.";
-    return;
+    return absl::InternalError("Device has insufficient capabilities.");
   }
 
   vk::InstanceCreateFlags instance_flags = {};
@@ -213,27 +220,41 @@ void ContextVK::Setup(Settings settings) {
   }
 
   vk::ApplicationInfo application_info;
+
+  // Use the same encoding macro as vulkan versions, but otherwise engine
+  // version is intended to be the version of the Impeller engine. This version
+  // information, along with the application name below is provided to allow
+  // IHVs to make optimizations and/or disable functionality based on knowledge
+  // of the engine version (for example, to work around bugs). We don't tie this
+  // to the overall Flutter version as that version is not yet defined when the
+  // engine is compiled. Instead we can manually bump it occasionally.
+  //
+  // variant, major, minor, patch
   application_info.setApplicationVersion(VK_API_VERSION_1_0);
-  application_info.setApiVersion(VK_API_VERSION_1_1);
-  application_info.setEngineVersion(VK_API_VERSION_1_0);
+  application_info.setApiVersion(kImpellerVulkanApiVersion);
+  application_info.setEngineVersion(kImpellerEngineVersion);
   application_info.setPEngineName("Impeller");
   application_info.setPApplicationName("Impeller");
 
   vk::StructureChain<vk::InstanceCreateInfo, vk::ValidationFeaturesEXT>
       instance_chain;
 
-  if (!caps->AreValidationsEnabled()) {
-    instance_chain.unlink<vk::ValidationFeaturesEXT>();
+  // Synchronization validation adds significant CPU overhead so it is only
+  // enabled when explicitly requested.
+  std::vector<vk::ValidationFeatureEnableEXT> enabled_validations;
+  if (caps->AreValidationsEnabled() && settings.enable_sync_validation) {
+    enabled_validations.push_back(
+        vk::ValidationFeatureEnableEXT::eSynchronizationValidation);
   }
 
-  std::vector<vk::ValidationFeatureEnableEXT> enabled_validations = {
-      vk::ValidationFeatureEnableEXT::eSynchronizationValidation,
-  };
+  if (enabled_validations.empty()) {
+    instance_chain.unlink<vk::ValidationFeaturesEXT>();
+  } else {
+    auto& validation = instance_chain.get<vk::ValidationFeaturesEXT>();
+    validation.setEnabledValidationFeatures(enabled_validations);
+  }
 
-  auto validation = instance_chain.get<vk::ValidationFeaturesEXT>();
-  validation.setEnabledValidationFeatures(enabled_validations);
-
-  auto instance_info = instance_chain.get<vk::InstanceCreateInfo>();
+  auto& instance_info = instance_chain.get<vk::InstanceCreateInfo>();
   instance_info.setPEnabledLayerNames(enabled_layers_c);
   instance_info.setPEnabledExtensionNames(enabled_extensions_c);
   instance_info.setPApplicationInfo(&application_info);
@@ -245,7 +266,7 @@ void ContextVK::Setup(Settings settings) {
     if (instance.result != vk::Result::eSuccess) {
       VALIDATION_LOG << "Could not create Vulkan instance: "
                      << vk::to_string(instance.result);
-      return;
+      return absl::InternalError("Could not create Vulkan instance.");
     }
     device_holder->instance = std::move(instance.value);
   } else {
@@ -265,7 +286,7 @@ void ContextVK::Setup(Settings settings) {
 
   if (!debug_report->IsValid()) {
     VALIDATION_LOG << "Could not set up debug report.";
-    return;
+    return absl::InternalError("Could not set up debug report.");
   }
 
   //----------------------------------------------------------------------------
@@ -276,12 +297,33 @@ void ContextVK::Setup(Settings settings) {
         PickPhysicalDevice(*caps, device_holder->instance.get());
     if (!physical_device.has_value()) {
       VALIDATION_LOG << "No valid Vulkan device found.";
-      return;
+      return absl::NotFoundError("No valid Vulkan device found.");
     }
     device_holder->physical_device = physical_device.value();
   } else {
     device_holder->physical_device = settings.embedder_data->physical_device;
   }
+
+  auto driver_info =
+      std::make_unique<DriverInfoVK>(device_holder->physical_device);
+
+  return DeviceSelection{
+      .settings = std::move(settings),
+      .caps = std::move(caps),
+      .device_holder = std::move(device_holder),
+      .debug_report = std::move(debug_report),
+      .driver_info = std::move(driver_info),
+  };
+}
+
+void ContextVK::Setup(DeviceSelection selection) {
+  TRACE_EVENT0("impeller", "ContextVK::Setup");
+
+  Settings settings = std::move(selection.settings);
+  auto caps = std::move(selection.caps);
+  auto device_holder = std::move(selection.device_holder);
+  auto debug_report = std::move(selection.debug_report);
+  auto driver_info = std::move(selection.driver_info);
 
   //----------------------------------------------------------------------------
   /// Pick device queues.
@@ -362,7 +404,7 @@ void ContextVK::Setup(Settings settings) {
   ///
   auto allocator = std::shared_ptr<AllocatorVK>(new AllocatorVK(
       weak_from_this(),                //
-      application_info.apiVersion,     //
+      kImpellerVulkanApiVersion,       //
       device_holder->physical_device,  //
       device_holder,                   //
       device_holder->instance.get(),   //
@@ -375,8 +417,11 @@ void ContextVK::Setup(Settings settings) {
   }
 
   //----------------------------------------------------------------------------
-  /// Setup the pipeline library.
+  /// Setup the worker threads and the pipeline library.
   ///
+  raster_message_loop_ = fml::ConcurrentMessageLoop::Create(
+      ChooseThreadCountForWorkers(std::thread::hardware_concurrency()));
+
   auto pipeline_library = std::shared_ptr<PipelineLibraryVK>(
       new PipelineLibraryVK(device_holder,                         //
                             caps,                                  //
@@ -389,8 +434,8 @@ void ContextVK::Setup(Settings settings) {
     return;
   }
 
-  auto sampler_library =
-      std::shared_ptr<SamplerLibraryVK>(new SamplerLibraryVK(device_holder));
+  auto sampler_library = std::shared_ptr<SamplerLibraryVK>(
+      new SamplerLibraryVK(device_holder, caps->GetMaxSamplerAnisotropy()));
 
   auto shader_library = std::shared_ptr<ShaderLibraryVK>(
       new ShaderLibraryVK(device_holder,                   //
@@ -418,7 +463,7 @@ void ContextVK::Setup(Settings settings) {
   }
 
   auto command_pool_recycler =
-      std::make_shared<CommandPoolRecyclerVK>(weak_from_this());
+      std::make_shared<CommandPoolRecyclerVK>(shared_from_this());
   if (!command_pool_recycler) {
     VALIDATION_LOG << "Could not create command pool recycler.";
     return;
@@ -439,35 +484,31 @@ void ContextVK::Setup(Settings settings) {
     queues = QueuesVK::FromQueueIndices(device_holder->device.get(),  //
                                         graphics_queue.value(),       //
                                         compute_queue.value(),        //
-                                        transfer_queue.value()        //
+                                        transfer_queue.value(),       //
+                                        queue_mutex_                  //
     );
   } else {
-    queues =
-        QueuesVK::FromEmbedderQueue(settings.embedder_data->queue,
-                                    settings.embedder_data->queue_family_index);
+    queues = QueuesVK::FromEmbedderQueue(
+        settings.embedder_data->queue,
+        settings.embedder_data->queue_family_index, queue_mutex_);
   }
   if (!queues.IsValid()) {
     VALIDATION_LOG << "Could not fetch device queues.";
     return;
   }
 
-  VkPhysicalDeviceProperties physical_device_properties;
-  dispatcher.vkGetPhysicalDeviceProperties(device_holder->physical_device,
-                                           &physical_device_properties);
-
   //----------------------------------------------------------------------------
   /// All done!
   ///
 
   // Apply workarounds for broken drivers.
-  auto driver_info =
-      std::make_unique<DriverInfoVK>(device_holder->physical_device);
   workarounds_ = GetWorkaroundsFromDriverInfo(*driver_info);
   caps->ApplyWorkarounds(workarounds_);
-  sampler_library->ApplyWorkarounds(workarounds_);
 
+  device_name_ = driver_info->GetDriverName();
   device_holder_ = std::move(device_holder);
-  idle_waiter_vk_ = std::make_shared<IdleWaiterVK>(device_holder_);
+  idle_waiter_vk_ =
+      std::make_shared<IdleWaiterVK>(device_holder_, queue_mutex_);
   driver_info_ = std::move(driver_info);
   debug_report_ = std::move(debug_report);
   allocator_ = std::move(allocator);
@@ -482,8 +523,8 @@ void ContextVK::Setup(Settings settings) {
   resource_manager_ = std::move(resource_manager);
   command_pool_recycler_ = std::move(command_pool_recycler);
   descriptor_pool_recycler_ = std::move(descriptor_pool_recycler);
-  device_name_ = std::string(physical_device_properties.deviceName);
   command_queue_vk_ = std::make_shared<CommandQueueVK>(weak_from_this());
+  transients_cache_ = std::make_unique<TransientsCacheVK>(weak_from_this());
   should_enable_surface_control_ = settings.enable_surface_control;
   should_batch_cmd_buffers_ = !workarounds_.batch_submit_command_buffer_timeout;
   is_valid_ = true;
@@ -518,6 +559,16 @@ std::shared_ptr<Allocator> ContextVK::GetResourceAllocator() const {
   return allocator_;
 }
 
+std::shared_ptr<const GpuSubmissionTracker> ContextVK::GetSubmissionTracker()
+    const {
+  return submission_tracker_;
+}
+
+const std::shared_ptr<GpuSubmissionTracker>&
+ContextVK::GetMutableSubmissionTracker() const {
+  return submission_tracker_;
+}
+
 std::shared_ptr<ShaderLibrary> ContextVK::GetShaderLibrary() const {
   return shader_library_;
 }
@@ -545,9 +596,8 @@ std::shared_ptr<CommandBuffer> ContextVK::CreateCommandBuffer() const {
     DescriptorPoolMap::iterator current_pool =
         cached_descriptor_pool_.find(std::this_thread::get_id());
     if (current_pool == cached_descriptor_pool_.end()) {
-      descriptor_pool =
-          (cached_descriptor_pool_[std::this_thread::get_id()] =
-               std::make_shared<DescriptorPoolVK>(weak_from_this()));
+      descriptor_pool = (cached_descriptor_pool_[std::this_thread::get_id()] =
+                             descriptor_pool_recycler_->GetDescriptorPool());
     } else {
       descriptor_pool = current_pool->second;
     }
@@ -575,7 +625,6 @@ std::shared_ptr<CommandBuffer> ContextVK::CreateCommandBuffer() const {
 
   return std::shared_ptr<CommandBufferVK>(new CommandBufferVK(
       shared_from_this(),         //
-      GetDeviceHolder(),          //
       std::move(tracked_objects)  //
       ));
 }
@@ -586,6 +635,11 @@ vk::Instance ContextVK::GetInstance() const {
 
 const vk::Device& ContextVK::GetDevice() const {
   return device_holder_->device.get();
+}
+
+vk::Result ContextVK::WaitIdle() const {
+  Lock lock(*queue_mutex_);
+  return device_holder_->device->waitIdle();
 }
 
 const std::shared_ptr<fml::ConcurrentTaskRunner>
@@ -599,10 +653,32 @@ void ContextVK::Shutdown() {
   // pointers ensures that cleanup happens in a correct order.
   //
   // tl;dr: Without it, we get thread::join failures on shutdown.
-  fence_waiter_.reset();
+  //
+  // The cached transients go first so their textures are released through
+  // the resource manager like any other. The cache stays, so a late request
+  // from another thread gets null rather than a dangling cache.
+  if (transients_cache_) {
+    transients_cache_->Shutdown();
+  }
+  fence_waiter_->Terminate();
   resource_manager_.reset();
 
   raster_message_loop_->Terminate();
+}
+
+std::shared_ptr<SwapchainTransientsVK> ContextVK::GetSwapchainTransients(
+    const TextureDescriptor& desc,
+    TransientsMSAA msaa) const {
+  if (!transients_cache_) {
+    return nullptr;
+  }
+  return transients_cache_->GetTransients(desc, msaa);
+}
+
+void ContextVK::ClearCachedTransients() {
+  if (transients_cache_) {
+    transients_cache_->Clear();
+  }
 }
 
 std::shared_ptr<SurfaceContextVK> ContextVK::CreateSurfaceContext() {
@@ -671,6 +747,11 @@ bool ContextVK::FlushCommandBuffers() {
   }
 }
 
+bool ContextVK::FinishQueue() {
+  GetIdleWaiter()->WaitIdle();
+  return true;
+}
+
 // Creating a render pass is observed to take an additional 6ms on a Pixel 7
 // device as the driver will lazily bootstrap and compile shaders to do so.
 // The render pass does not need to be begun or executed.
@@ -693,14 +774,15 @@ void ContextVK::InitializeCommonlyUsedShadersIfNeeded() const {
         return true;
       });
 
-  if (auto depth = render_target.GetDepthAttachment(); depth.has_value()) {
+  if (const auto& depth = render_target.GetDepthAttachment();
+      depth.has_value()) {
     builder.SetDepthStencilAttachment(
         depth->texture->GetTextureDescriptor().format,        //
         depth->texture->GetTextureDescriptor().sample_count,  //
         depth->load_action,                                   //
         depth->store_action                                   //
     );
-  } else if (auto stencil = render_target.GetStencilAttachment();
+  } else if (const auto& stencil = render_target.GetStencilAttachment();
              stencil.has_value()) {
     builder.SetStencilAttachment(
         stencil->texture->GetTextureDescriptor().format,        //

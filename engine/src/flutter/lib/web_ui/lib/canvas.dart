@@ -18,7 +18,7 @@ abstract class Vertices {
     List<Offset>? textureCoordinates,
     List<int>? indices,
   }) {
-    return engine.renderer.createVertices(
+    return engine.EngineVertices(
       mode,
       positions,
       textureCoordinates: textureCoordinates,
@@ -33,7 +33,7 @@ abstract class Vertices {
     Float32List? textureCoordinates,
     Uint16List? indices,
   }) {
-    return engine.renderer.createVerticesRaw(
+    return engine.EngineVertices.raw(
       mode,
       positions,
       textureCoordinates: textureCoordinates,
@@ -47,14 +47,14 @@ abstract class Vertices {
 }
 
 abstract class PictureRecorder {
-  factory PictureRecorder() => engine.renderer.createPictureRecorder();
+  factory PictureRecorder() => engine.EnginePictureRecorder();
   bool get isRecording;
   Picture endRecording();
 }
 
 abstract class Canvas {
   factory Canvas(PictureRecorder recorder, [Rect? cullRect]) =>
-      engine.renderer.createCanvas(recorder, cullRect);
+      engine.EngineCanvas.fromRecorder(recorder, cullRect);
   void save();
   void saveLayer(Rect? bounds, Paint paint);
   void restore();
@@ -68,6 +68,7 @@ abstract class Canvas {
   Float64List getTransform();
   void clipRect(Rect rect, {ClipOp clipOp = ClipOp.intersect, bool doAntiAlias = true});
   void clipRRect(RRect rrect, {bool doAntiAlias = true});
+  void clipRSuperellipse(RSuperellipse rsuperellipse, {bool doAntiAlias = true});
   void clipPath(Path path, {bool doAntiAlias = true});
   Rect getLocalClipBounds();
   Rect getDestinationClipBounds();
@@ -76,6 +77,7 @@ abstract class Canvas {
   void drawPaint(Paint paint);
   void drawRect(Rect rect, Paint paint);
   void drawRRect(RRect rrect, Paint paint);
+  void drawRSuperellipse(RSuperellipse rsuperellipse, Paint paint);
   void drawDRRect(RRect outer, RRect inner, Paint paint);
   void drawOval(Rect rect, Paint paint);
   void drawCircle(Offset c, double radius, Paint paint);
@@ -117,13 +119,18 @@ abstract class Picture {
   static PictureEventCallback? onCreate;
   static PictureEventCallback? onDispose;
   Future<Image> toImage(int width, int height);
-  Image toImageSync(int width, int height);
+  Image toImageSync(
+    int width,
+    int height, {
+    TargetPixelFormat targetFormat = TargetPixelFormat.dontCare,
+  });
   void dispose();
   bool get debugDisposed;
   int get approximateBytesUsed;
 }
 
 enum PathFillType { nonZero, evenOdd }
+
 // Must be kept in sync with SkPathOp
 
 enum PathOperation { difference, intersect, union, xor, reverseDifference }

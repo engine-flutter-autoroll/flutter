@@ -9,10 +9,12 @@ import 'package:flutter_tools/src/cache.dart';
 import 'package:flutter_tools/src/commands/analyze.dart';
 import 'package:flutter_tools/src/runner/flutter_command.dart';
 import 'package:flutter_tools/src/runner/flutter_command_runner.dart';
+import 'package:test/fake.dart';
+import 'package:unified_analytics/unified_analytics.dart';
 
 import '../src/common.dart';
-import '../src/context.dart';
-import '../src/testbed.dart';
+import '../src/fakes.dart';
+import '../src/test_flutter_command_runner.dart';
 import 'runner/utils.dart';
 
 void main() {
@@ -24,29 +26,49 @@ void main() {
     Cache.enableLocking();
   });
 
-  test(
-    'Help for command line arguments is consistently styled and complete',
-    () => Testbed().run(() {
-      final FlutterCommandRunner runner = FlutterCommandRunner(verboseHelp: true);
-      executable.generateCommands(verboseHelp: true, verbose: true).forEach(runner.addCommand);
-      verifyCommandRunner(runner);
-      for (final Command<void> command in runner.commands.values) {
-        if (command.name == 'analyze') {
-          final AnalyzeCommand analyze = command as AnalyzeCommand;
-          expect(analyze.allProjectValidators().length, 2);
-        }
+  test('Help for command line arguments is consistently styled and complete', () {
+    final fakeAndroidContext = FakeAndroidContext(
+      androidSdk: FakeAndroidSdk(),
+      androidStudio: FakeAndroidStudio(),
+    );
+    final fakeAppleContext = FakeAppleContext();
+    final fakeToolContext = FakeToolContext();
+    final fakeToolDependencies = _TestGenerateCommandsContext(
+      androidContext: fakeAndroidContext,
+      appleContext: fakeAppleContext,
+      toolContext: fakeToolContext,
+    );
+    final runner = TestFlutterCommandRunner(
+      analytics: fakeToolDependencies.analytics,
+      toolContext: fakeToolContext,
+      verboseHelp: true,
+    );
+    executable
+        .generateCommands(context: fakeToolDependencies, verbose: true, verboseHelp: true)
+        .forEach(runner.addCommand);
+    verifyCommandRunner(runner);
+    for (final Command<void> command in runner.commands.values) {
+      if (command.name == 'analyze') {
+        final analyze = command as AnalyzeCommand;
+        expect(analyze.allProjectValidators().length, 2);
       }
-    }),
-  );
+    }
+  });
 
-  testUsingContext('Global arg results are available in FlutterCommands', () async {
-    final DummyFlutterCommand command = DummyFlutterCommand(
+  test('Global arg results are available in FlutterCommands', () async {
+    final toolContext = FakeToolContext();
+    final command = DummyFlutterCommand(
+      toolContext: toolContext,
       commandFunction: () async {
         return const FlutterCommandResult(ExitStatus.success);
       },
     );
 
-    final FlutterCommandRunner runner = FlutterCommandRunner(verboseHelp: true);
+    final runner = TestFlutterCommandRunner(
+      analytics: FakeAnalytics(),
+      toolContext: toolContext,
+      verboseHelp: true,
+    );
 
     runner.addCommand(command);
     await runner.run(<String>['dummy', '--${FlutterGlobalOptions.kContinuousIntegrationFlag}']);
@@ -55,15 +77,18 @@ void main() {
     expect(command.boolArg(FlutterGlobalOptions.kContinuousIntegrationFlag, global: true), true);
   });
 
-  testUsingContext('Global arg results are available in FlutterCommands sub commands', () async {
-    final DummyFlutterCommand command = DummyFlutterCommand(
+  test('Global arg results are available in FlutterCommands sub commands', () async {
+    final toolContext = FakeToolContext();
+    final command = DummyFlutterCommand(
+      toolContext: toolContext,
       commandFunction: () async {
         return const FlutterCommandResult(ExitStatus.success);
       },
     );
 
-    final DummyFlutterCommand subcommand = DummyFlutterCommand(
+    final subcommand = DummyFlutterCommand(
       name: 'sub',
+      toolContext: toolContext,
       commandFunction: () async {
         return const FlutterCommandResult(ExitStatus.success);
       },
@@ -71,7 +96,11 @@ void main() {
 
     command.addSubcommand(subcommand);
 
-    final FlutterCommandRunner runner = FlutterCommandRunner(verboseHelp: true);
+    final runner = TestFlutterCommandRunner(
+      analytics: FakeAnalytics(),
+      toolContext: toolContext,
+      verboseHelp: true,
+    );
 
     runner.addCommand(command);
     runner.addCommand(subcommand);
@@ -85,13 +114,19 @@ void main() {
     expect(subcommand.boolArg(FlutterGlobalOptions.kContinuousIntegrationFlag, global: true), true);
   });
 
-  testUsingContext('bool? safe argResults', () async {
-    final DummyFlutterCommand command = DummyFlutterCommand(
+  test('bool? safe argResults', () async {
+    final toolContext = FakeToolContext();
+    final command = DummyFlutterCommand(
+      toolContext: toolContext,
       commandFunction: () async {
         return const FlutterCommandResult(ExitStatus.success);
       },
     );
-    final FlutterCommandRunner runner = FlutterCommandRunner(verboseHelp: true);
+    final runner = TestFlutterCommandRunner(
+      analytics: FakeAnalytics(),
+      toolContext: toolContext,
+      verboseHelp: true,
+    );
     command.argParser.addFlag('key');
     command.argParser.addFlag('key-false');
     // argResults will be null at this point, if attempt to read them is made,
@@ -111,13 +146,19 @@ void main() {
     expect(command.boolArg('key-false'), false);
   });
 
-  testUsingContext('String? safe argResults', () async {
-    final DummyFlutterCommand command = DummyFlutterCommand(
+  test('String? safe argResults', () async {
+    final toolContext = FakeToolContext();
+    final command = DummyFlutterCommand(
+      toolContext: toolContext,
       commandFunction: () async {
         return const FlutterCommandResult(ExitStatus.success);
       },
     );
-    final FlutterCommandRunner runner = FlutterCommandRunner(verboseHelp: true);
+    final runner = TestFlutterCommandRunner(
+      analytics: FakeAnalytics(),
+      toolContext: toolContext,
+      verboseHelp: true,
+    );
     command.argParser.addOption('key');
     // argResults will be null at this point, if attempt to read them is made,
     // exception `Null check operator used on a null value` would be thrown
@@ -133,13 +174,19 @@ void main() {
     expect(() => command.stringArg('non-existent'), throwsA(const TypeMatcher<ArgumentError>()));
   });
 
-  testUsingContext('List<String> safe argResults', () async {
-    final DummyFlutterCommand command = DummyFlutterCommand(
+  test('List<String> safe argResults', () async {
+    final toolContext = FakeToolContext();
+    final command = DummyFlutterCommand(
+      toolContext: toolContext,
       commandFunction: () async {
         return const FlutterCommandResult(ExitStatus.success);
       },
     );
-    final FlutterCommandRunner runner = FlutterCommandRunner(verboseHelp: true);
+    final runner = TestFlutterCommandRunner(
+      analytics: FakeAnalytics(),
+      toolContext: toolContext,
+      verboseHelp: true,
+    );
     command.argParser.addMultiOption('key', allowed: <String>['a', 'b', 'c']);
     // argResults will be null at this point, if attempt to read them is made,
     // exception `Null check operator used on a null value` would be thrown.
@@ -158,6 +205,26 @@ void main() {
 
     await runner.run(<String>['dummy']);
     expect(command.stringsArg('key'), <String>[]);
+  });
+
+  test('wrap-column option updates argParser usageLineLength', () async {
+    final toolContext = FakeToolContext();
+    final command = DummyFlutterCommand(
+      toolContext: toolContext,
+      commandFunction: () async {
+        return const FlutterCommandResult(ExitStatus.success);
+      },
+    );
+    final runner = TestFlutterCommandRunner(
+      analytics: FakeAnalytics(),
+      toolContext: toolContext,
+      verboseHelp: true,
+    );
+    runner.addCommand(command);
+
+    await runner.run(<String>['--wrap', '--wrap-column=50', 'dummy']);
+
+    expect(runner.argParser.usageLineLength, 50);
   });
 }
 
@@ -201,29 +268,29 @@ void verifyCommand(Command<Object?> runner) {
 }
 
 // Patterns for arguments names.
-final RegExp _allowedArgumentNamePattern = RegExp(r'^([-a-z0-9]+)$');
-final RegExp _allowedArgumentNamePatternForPrecache = RegExp(r'^([-a-z0-9_]+)$');
-final RegExp _bannedArgumentNamePattern = RegExp(r'-uri$');
+final _allowedArgumentNamePattern = RegExp(r'^([-a-z0-9]+)$');
+final _allowedArgumentNamePatternForPrecache = RegExp(r'^([-a-z0-9_]+)$');
+final _bannedArgumentNamePattern = RegExp(r'-uri$');
 
 // Patterns for help messages.
-final RegExp _bannedLeadingPatterns = RegExp(r'^[-a-z]', multiLine: true);
-final RegExp _allowedTrailingPatterns = RegExp(r'([^ ]([^.^!^:][.!:])\)?|: https?://[^ ]+[^.]|^)$');
-final RegExp _bannedQuotePatterns = RegExp(r" '|' |'\.|\('|'\)|`");
-final RegExp _bannedArgumentReferencePatterns = RegExp(r'[^"=]--[^ ]');
-final RegExp _questionablePatterns = RegExp(r'[a-z]\.[A-Z]');
-final RegExp _bannedUri = RegExp(r'\b[Uu][Rr][Ii]\b');
-final RegExp _nonSecureFlutterDartUrl = RegExp(
+final _bannedLeadingPatterns = RegExp(r'^[-a-z]', multiLine: true);
+final _allowedTrailingPatterns = RegExp(r'([^ ]([^.^!^:][.!:])\)?|: https?://[^ ]+[^.]|^)$');
+final _bannedQuotePatterns = RegExp(r" '|' |'\.|\('|'\)|`");
+final _bannedArgumentReferencePatterns = RegExp(r'[^"=]--[^ ]');
+final _questionablePatterns = RegExp(r'[a-z]\.[A-Z]');
+final _bannedUri = RegExp(r'\b[Uu][Rr][Ii]\b');
+final _nonSecureFlutterDartUrl = RegExp(
   r'http://([a-z0-9-]+\.)*(flutter|dart)\.dev',
   caseSensitive: false,
 );
-const String _needHelp =
+const _needHelp =
     "Every option must have help explaining what it does, even if it's "
     'for testing purposes, because this is the bare minimum of '
     'documentation we can add just for ourselves. If it is not intended '
     'for developers, then use "hide: !verboseHelp" to only show the '
     'help when people run with "--help --verbose".';
 
-const String _header = ' Comment: ';
+const _header = ' Comment: ';
 
 void verifyOptions(String? command, Iterable<Option> options) {
   String target;
@@ -233,7 +300,7 @@ void verifyOptions(String? command, Iterable<Option> options) {
     target = '"flutter $command ';
   }
   assert(target.contains('"'));
-  for (final Option option in options) {
+  for (final option in options) {
     // If you think you need to add an exception here, please ask Hixie (but he'll say no).
     if (command == 'precache') {
       expect(
@@ -257,13 +324,10 @@ void verifyOptions(String? command, Iterable<Option> options) {
           '$_header$target--${option.name}" is not a valid name for a command line argument. (We use "--foo-url", not "--foo-uri", for example.)',
     );
 
-    // Deprecated options and flags should be hidden but still have help text.
-    const List<String> deprecatedOptions = <String>[
-      FlutterOptions.kNullSafety,
-      FlutterOptions.kNullAssertions,
-    ];
-    final bool isOptionDeprecated = deprecatedOptions.contains(option.name);
-    if (!isOptionDeprecated) {
+    // Fully hidden options and flags should still have help text.
+    const hiddenOptions = <String>['pwa-strategy'];
+    final bool isHiddenOption = hiddenOptions.contains(option.name);
+    if (!isHiddenOption) {
       expect(
         option.hide,
         isFalse,
@@ -275,7 +339,7 @@ void verifyOptions(String? command, Iterable<Option> options) {
         option.hide,
         isTrue,
         reason:
-            '${_header}Deprecated option "--${option.name}" for "flutter $command" should be hidden. $_needHelp',
+            '${_header}Hidden option "--${option.name}" for "flutter $command" should be hidden. $_needHelp',
       );
     }
 
@@ -399,4 +463,22 @@ void verifyOptions(String? command, Iterable<Option> options) {
     // TODO(ianh): add some checking for embedded URLs to make sure we're consistent on how we format those.
     // TODO(ianh): arguably we should ban help text that starts with "Whether to..." since by definition a flag is to enable a feature, so the "whether to" is redundant.
   }
+}
+
+class FakeAnalytics extends Fake implements Analytics {
+  final sentEvents = <Event>[];
+
+  @override
+  void send(Event event) => sentEvents.add(event);
+
+  @override
+  bool get telemetryEnabled => false;
+
+  @override
+  bool get okToSend => false;
+}
+
+class _TestGenerateCommandsContext extends FakeToolDependencies
+    implements executable.GenerateCommandsContext {
+  _TestGenerateCommandsContext({super.androidContext, super.appleContext, super.toolContext});
 }

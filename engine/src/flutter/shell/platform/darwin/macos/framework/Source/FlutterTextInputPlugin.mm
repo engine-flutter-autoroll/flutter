@@ -9,14 +9,19 @@
 
 #include <algorithm>
 #include <memory>
+#include <string>
 
+#include "flutter/common/constants.h"
 #include "flutter/fml/platform/darwin/string_range_sanitization.h"
 #include "flutter/shell/platform/common/text_editing_delta.h"
 #include "flutter/shell/platform/common/text_input_model.h"
 #import "flutter/shell/platform/darwin/common/framework/Headers/FlutterCodecs.h"
+#import "flutter/shell/platform/darwin/common/framework/Headers/FlutterMacros.h"
 #import "flutter/shell/platform/darwin/macos/framework/Source/FlutterTextInputSemanticsObject.h"
 #import "flutter/shell/platform/darwin/macos/framework/Source/FlutterViewController_Internal.h"
 #import "flutter/shell/platform/darwin/macos/framework/Source/NSView+ClipsToBounds.h"
+
+FLUTTER_ASSERT_ARC
 
 static NSString* const kTextInputChannel = @"flutter/textinput";
 
@@ -37,6 +42,7 @@ static NSString* const kPerformSelectors = @"TextInputClient.performSelectors";
 static NSString* const kMultilineInputType = @"TextInputType.multiline";
 
 #pragma mark - TextInputConfiguration field names
+static NSString* const kViewId = @"viewId";
 static NSString* const kSecureTextEntry = @"obscureText";
 static NSString* const kTextInputAction = @"inputAction";
 static NSString* const kEnableDeltaModel = @"enableDeltaModel";
@@ -91,6 +97,19 @@ static flutter::TextRange RangeFromBaseExtent(NSNumber* base,
     return flutter::TextRange(0, 0);
   }
   return flutter::TextRange([base unsignedLongValue], [extent unsignedLongValue]);
+}
+
+// Returns |range| as a TextRange clamped to |length|.
+//
+// A selection made backwards is reported as a range whose length is negative
+// when read as a signed value, so the length is interpreted signed and the
+// direction of the range is preserved. A location of NSNotFound clamps to
+// |length|.
+static flutter::TextRange ClampNSRange(NSRange range, size_t length) {
+  const long text_length = static_cast<long>(length);
+  const long signed_length = std::clamp(static_cast<long>(range.length), -text_length, text_length);
+  const long base = std::clamp(static_cast<long>(range.location), 0L, text_length);
+  return flutter::TextRange(base, std::clamp(base + signed_length, 0L, text_length));
 }
 
 // Returns the autofill hint content type, if specified; otherwise nil.
@@ -202,78 +221,105 @@ static char markerKey;
 /**
  * Private properties of FlutterTextInputPlugin.
  */
-@interface FlutterTextInputPlugin ()
+@interface FlutterTextInputPlugin () {
+  /**
+   * A text input context, representing a connection to the Cocoa text input system.
+   */
+  NSTextInputContext* _textInputContext;
 
-/**
- * A text input context, representing a connection to the Cocoa text input system.
- */
-@property(nonatomic) NSTextInputContext* textInputContext;
+  /**
+   * The channel used to communicate with Flutter.
+   */
+  FlutterMethodChannel* _channel;
 
-/**
- * The channel used to communicate with Flutter.
- */
-@property(nonatomic) FlutterMethodChannel* channel;
+  /**
+   * The FlutterViewController to manage input for.
+   */
+  __weak FlutterViewController* _currentViewController;
 
-/**
- * The FlutterViewController to manage input for.
- */
-@property(nonatomic, weak) FlutterViewController* flutterViewController;
+  /**
+   * The originally requested view controller. This may be attached to a window
+   * that is a descendant of _currentViewController window in case the window
+   * can not become a key window (i.e. popup window).
+   */
+  __weak FlutterViewController* _originalViewController;
 
-/**
- * Whether the text input is shown in the view.
- *
- * Defaults to TRUE on startup.
- */
-@property(nonatomic) BOOL shown;
+  /**
+   * Used to obtain view controller on client creation
+   */
+  __weak id<FlutterTextInputPluginDelegate> _delegate;
 
-/**
- * The current state of the keyboard and pressed keys.
- */
-@property(nonatomic) uint64_t previouslyPressedFlags;
+  /**
+   * Whether the text input is shown in the view.
+   *
+   * Defaults to TRUE on startup.
+   */
+  BOOL _shown;
 
-/**
- * The affinity for the current cursor position.
- */
-@property FlutterTextAffinity textAffinity;
+  /**
+   * The current state of the keyboard and pressed keys.
+   */
+  uint64_t _previouslyPressedFlags;
 
-/**
- * ID of the text input client.
- */
-@property(nonatomic, nonnull) NSNumber* clientID;
+  /**
+   * The affinity for the current cursor position.
+   */
+  FlutterTextAffinity _textAffinity;
 
-/**
- * Keyboard type of the client. See available options:
- * https://api.flutter.dev/flutter/services/TextInputType-class.html
- */
-@property(nonatomic, nonnull) NSString* inputType;
+  /**
+   * ID of the text input client.
+   */
+  NSNumber* _clientID;
 
-/**
- * An action requested by the user on the input client. See available options:
- * https://api.flutter.dev/flutter/services/TextInputAction-class.html
- */
-@property(nonatomic, nonnull) NSString* inputAction;
+  /**
+   * Keyboard type of the client. See available options:
+   * https://api.flutter.dev/flutter/services/TextInputType-class.html
+   */
+  NSString* _inputType;
 
-/**
- * Set to true if the last event fed to the input context produced a text editing command
- * or text output. It is reset to false at the beginning of every key event, and is only
- * used while processing this event.
- */
-@property(nonatomic) BOOL eventProducedOutput;
+  /**
+   * An action requested by the user on the input client. See available options:
+   * https://api.flutter.dev/flutter/services/TextInputAction-class.html
+   */
+  NSString* _inputAction;
 
-/**
- * Whether to enable the sending of text input updates from the engine to the
- * framework as TextEditingDeltas rather than as one TextEditingValue.
- * For more information on the delta model, see:
- * https://master-api.flutter.dev/flutter/services/TextInputConfiguration/enableDeltaModel.html
- */
-@property(nonatomic) BOOL enableDeltaModel;
+  /**
+   * Set to true if the last event fed to the input context produced a text editing command
+   * or text output. It is reset to false at the beginning of every key event, and is only
+   * used while processing this event.
+   */
+  BOOL _eventProducedOutput;
 
-/**
- * Used to gather multiple selectors performed in one run loop turn. These
- * will be all sent in one platform channel call so that the framework can process
- * them in single microtask.
- */
-@property(nonatomic) NSMutableArray* pendingSelectors;
+  /**
+   * Whether to enable the sending of text input updates from the engine to the
+   * framework as TextEditingDeltas rather than as one TextEditingValue.
+   * For more information on the delta model, see:
+   * https://master-api.flutter.dev/flutter/services/TextInputConfiguration/enableDeltaModel.html
+   */
+  BOOL _enableDeltaModel;
+
+  /**
+   * Used to gather multiple selectors performed in one run loop turn. These
+   * will be all sent in one platform channel call so that the framework can process
+   * them in single microtask.
+   */
+  NSMutableArray* _pendingSelectors;
+
+  /**
+   * The currently active text input model.
+   */
+  std::unique_ptr<flutter::TextInputModel> _activeModel;
+
+  /**
+   * Transform for current the editable. Used to determine position of accent selection menu.
+   */
+  CATransform3D _editableTransform;
+
+  /**
+   * Current position of caret in local (editable) coordinates.
+   */
+  CGRect _caretRect;
+}
 
 /**
  * Handles a Flutter system message on the text input channel.
@@ -317,37 +363,23 @@ static char markerKey;
  * Allow overriding run loop mode for test.
  */
 @property(readwrite, nonatomic) NSString* customRunLoopMode;
+@property(nonatomic) NSTextInputContext* textInputContext;
 
 @end
 
 #pragma mark - FlutterTextInputPlugin
 
-@implementation FlutterTextInputPlugin {
-  /**
-   * The currently active text input model.
-   */
-  std::unique_ptr<flutter::TextInputModel> _activeModel;
+@implementation FlutterTextInputPlugin
 
-  /**
-   * Transform for current the editable. Used to determine position of accent selection menu.
-   */
-  CATransform3D _editableTransform;
-
-  /**
-   * Current position of caret in local (editable) coordinates.
-   */
-  CGRect _caretRect;
-}
-
-- (instancetype)initWithViewController:(FlutterViewController*)viewController {
+- (instancetype)initWithDelegate:(id<FlutterTextInputPluginDelegate>)delegate {
   // The view needs an empty frame otherwise it is visible on dark background.
   // https://github.com/flutter/flutter/issues/118504
   self = [super initWithFrame:NSZeroRect];
   self.clipsToBounds = YES;
   if (self != nil) {
-    _flutterViewController = viewController;
+    _delegate = delegate;
     _channel = [FlutterMethodChannel methodChannelWithName:kTextInputChannel
-                                           binaryMessenger:viewController.engine.binaryMessenger
+                                           binaryMessenger:_delegate.binaryMessenger
                                                      codec:[FlutterJSONMethodCodec sharedInstance]];
     _shown = FALSE;
     // NSTextView does not support _weak reference, so this class has to
@@ -371,10 +403,10 @@ static char markerKey;
 }
 
 - (BOOL)isFirstResponder {
-  if (!self.flutterViewController.viewLoaded) {
+  if (!_currentViewController.viewLoaded) {
     return false;
   }
-  return [self.flutterViewController.view.window firstResponder] == self;
+  return [_currentViewController.view.window firstResponder] == self;
 }
 
 - (void)dealloc {
@@ -385,7 +417,7 @@ static char markerKey;
 
 - (void)resignAndRemoveFromSuperview {
   if (self.superview != nil) {
-    [self.window makeFirstResponder:_flutterViewController.flutterView];
+    [self.window makeFirstResponder:_currentViewController.flutterView];
     [self removeFromSuperview];
   }
 }
@@ -394,6 +426,7 @@ static char markerKey;
   BOOL handled = YES;
   NSString* method = call.method;
   if ([method isEqualToString:kSetClientMethod]) {
+    FML_DCHECK(_currentViewController == nil);
     if (!call.arguments[0] || !call.arguments[1]) {
       result([FlutterError
           errorWithCode:@"error"
@@ -410,20 +443,41 @@ static char markerKey;
       _enableDeltaModel = [config[kEnableDeltaModel] boolValue];
       NSDictionary* inputTypeInfo = config[kTextInputType];
       _inputType = inputTypeInfo[kTextInputTypeName];
-      self.textAffinity = kFlutterTextAffinityUpstream;
+      _textAffinity = kFlutterTextAffinityUpstream;
       self.automaticTextCompletionEnabled = EnableAutocomplete(config);
       if (@available(macOS 11.0, *)) {
         self.contentType = GetTextContentType(config);
       }
 
       _activeModel = std::make_unique<flutter::TextInputModel>();
+      FlutterViewIdentifier viewId = flutter::kFlutterImplicitViewId;
+      NSObject* requestViewId = config[kViewId];
+      if ([requestViewId isKindOfClass:[NSNumber class]]) {
+        viewId = [(NSNumber*)requestViewId longLongValue];
+      }
+      _currentViewController = [_delegate viewControllerForIdentifier:viewId];
+      _originalViewController = _currentViewController;
+      while (!_currentViewController.view.window.canBecomeKeyWindow) {
+        NSWindow* parentWindow = [_currentViewController.view.window parentWindow];
+        if (parentWindow == nil) {
+          break;
+        }
+        NSViewController* controller = parentWindow.contentViewController;
+        if ([controller isKindOfClass:[FlutterViewController class]]) {
+          _currentViewController = (FlutterViewController*)controller;
+        } else {
+          break;
+        }
+      }
+      FML_DCHECK(_currentViewController != nil);
     }
   } else if ([method isEqualToString:kShowMethod]) {
+    FML_DCHECK(_currentViewController != nil);
     // Ensure the plugin is in hierarchy. Only do this with accessibility disabled.
     // When accessibility is enabled cocoa will reparent the plugin inside
     // FlutterTextField in [FlutterTextField startEditing].
     if (_client == nil) {
-      [_flutterViewController.view addSubview:self];
+      [_currentViewController.view addSubview:self];
     }
     [self.window makeFirstResponder:self];
     _shown = TRUE;
@@ -431,6 +485,7 @@ static char markerKey;
     [self resignAndRemoveFromSuperview];
     _shown = FALSE;
   } else if ([method isEqualToString:kClearClientMethod]) {
+    FML_DCHECK(_currentViewController != nil);
     [self resignAndRemoveFromSuperview];
     // If there's an active mark region, commit it, end composing, and clear the IME's mark text.
     if (_activeModel && _activeModel->composing()) {
@@ -444,13 +499,18 @@ static char markerKey;
     _enableDeltaModel = NO;
     _inputType = nil;
     _activeModel = nullptr;
+    _currentViewController = nil;
+    _originalViewController = nil;
   } else if ([method isEqualToString:kSetEditingStateMethod]) {
+    FML_DCHECK(_currentViewController != nil);
     NSDictionary* state = call.arguments;
     [self setEditingState:state];
   } else if ([method isEqualToString:kSetEditableSizeAndTransform]) {
+    FML_DCHECK(_currentViewController != nil);
     NSDictionary* state = call.arguments;
     [self setEditableTransform:state[kTransformKey]];
   } else if ([method isEqualToString:kSetCaretRect]) {
+    FML_DCHECK(_currentViewController != nil);
     NSDictionary* rect = call.arguments;
     [self updateCaretRect:rect];
   } else {
@@ -492,6 +552,9 @@ static char markerKey;
 }
 
 - (void)setEditingState:(NSDictionary*)state {
+  if (_activeModel == nullptr) {
+    return;
+  }
   NSString* selectionAffinity = state[kSelectionAffinityKey];
   if (selectionAffinity != nil) {
     _textAffinity = [selectionAffinity isEqualToString:kTextAffinityUpstream]
@@ -500,13 +563,25 @@ static char markerKey;
   }
 
   NSString* text = state[kTextKey];
+  if (![text isKindOfClass:[NSString class]]) {
+    text = @"";
+  }
 
-  flutter::TextRange selected_range = RangeFromBaseExtent(
-      state[kSelectionBaseKey], state[kSelectionExtentKey], _activeModel->selection());
-  _activeModel->SetSelection(selected_range);
-
-  flutter::TextRange composing_range = RangeFromBaseExtent(
-      state[kComposingBaseKey], state[kComposingExtentKey], _activeModel->composing_range());
+  // The framework computes these ranges against its own copy of the text, which may be a different
+  // revision than the text it sends here, and the ranges are dropped entirely by |SetText| if they
+  // don't fit.
+  //
+  // Clamp them to the incoming text so a stale offset degrades the caret position rather than
+  // discarding the text update.
+  size_t text_length = text.length;
+  flutter::TextRange selected_range =
+      RangeFromBaseExtent(state[kSelectionBaseKey], state[kSelectionExtentKey],
+                          _activeModel->selection())
+          .ClampedTo(text_length);
+  flutter::TextRange composing_range =
+      RangeFromBaseExtent(state[kComposingBaseKey], state[kComposingExtentKey],
+                          _activeModel->composing_range())
+          .ClampedTo(text_length);
 
   const bool wasComposing = _activeModel->composing();
   _activeModel->SetText([text UTF8String], selected_range, composing_range);
@@ -545,7 +620,7 @@ static char markerKey;
   }
 
   NSDictionary* state = [self editingState];
-  [_channel invokeMethod:kUpdateEditStateResponseMethod arguments:@[ self.clientID, state ]];
+  [_channel invokeMethod:kUpdateEditStateResponseMethod arguments:@[ _clientID, state ]];
   [self updateTextAndSelection];
 }
 
@@ -574,8 +649,7 @@ static char markerKey;
     @"deltas" : @[ deltaToFramework ],
   };
 
-  [_channel invokeMethod:kUpdateEditStateWithDeltasResponseMethod
-               arguments:@[ self.clientID, deltas ]];
+  [_channel invokeMethod:kUpdateEditStateWithDeltasResponseMethod arguments:@[ _clientID, deltas ]];
   [self updateTextAndSelection];
 }
 
@@ -598,8 +672,8 @@ static char markerKey;
 }
 
 - (NSString*)textAffinityString {
-  return (self.textAffinity == kFlutterTextAffinityUpstream) ? kTextAffinityUpstream
-                                                             : kTextAffinityDownstream;
+  return (_textAffinity == kFlutterTextAffinityUpstream) ? kTextAffinityUpstream
+                                                         : kTextAffinityDownstream;
 }
 
 - (BOOL)handleKeyEvent:(NSEvent*)event {
@@ -637,15 +711,15 @@ static char markerKey;
 #pragma mark NSResponder
 
 - (void)keyDown:(NSEvent*)event {
-  [self.flutterViewController keyDown:event];
+  [_currentViewController keyDown:event];
 }
 
 - (void)keyUp:(NSEvent*)event {
-  [self.flutterViewController keyUp:event];
+  [_currentViewController keyUp:event];
 }
 
 - (BOOL)performKeyEquivalent:(NSEvent*)event {
-  if ([_flutterViewController isDispatchingKeyEvent:event]) {
+  if ([_currentViewController isDispatchingKeyEvent:event]) {
     // When NSWindow is nextResponder, keyboard manager will send to it
     // unhandled events (through [NSWindow keyDown:]). If event has both
     // control and cmd modifiers set (i.e. cmd+control+space - emoji picker)
@@ -658,56 +732,56 @@ static char markerKey;
     return NO;
   }
   [event markAsKeyEquivalent];
-  [self.flutterViewController keyDown:event];
+  [_currentViewController keyDown:event];
   return YES;
 }
 
 - (void)flagsChanged:(NSEvent*)event {
-  [self.flutterViewController flagsChanged:event];
+  [_currentViewController flagsChanged:event];
 }
 
 - (void)mouseDown:(NSEvent*)event {
-  [self.flutterViewController mouseDown:event];
+  [_currentViewController mouseDown:event];
 }
 
 - (void)mouseUp:(NSEvent*)event {
-  [self.flutterViewController mouseUp:event];
+  [_currentViewController mouseUp:event];
 }
 
 - (void)mouseDragged:(NSEvent*)event {
-  [self.flutterViewController mouseDragged:event];
+  [_currentViewController mouseDragged:event];
 }
 
 - (void)rightMouseDown:(NSEvent*)event {
-  [self.flutterViewController rightMouseDown:event];
+  [_currentViewController rightMouseDown:event];
 }
 
 - (void)rightMouseUp:(NSEvent*)event {
-  [self.flutterViewController rightMouseUp:event];
+  [_currentViewController rightMouseUp:event];
 }
 
 - (void)rightMouseDragged:(NSEvent*)event {
-  [self.flutterViewController rightMouseDragged:event];
+  [_currentViewController rightMouseDragged:event];
 }
 
 - (void)otherMouseDown:(NSEvent*)event {
-  [self.flutterViewController otherMouseDown:event];
+  [_currentViewController otherMouseDown:event];
 }
 
 - (void)otherMouseUp:(NSEvent*)event {
-  [self.flutterViewController otherMouseUp:event];
+  [_currentViewController otherMouseUp:event];
 }
 
 - (void)otherMouseDragged:(NSEvent*)event {
-  [self.flutterViewController otherMouseDragged:event];
+  [_currentViewController otherMouseDragged:event];
 }
 
 - (void)mouseMoved:(NSEvent*)event {
-  [self.flutterViewController mouseMoved:event];
+  [_currentViewController mouseMoved:event];
 }
 
 - (void)scrollWheel:(NSEvent*)event {
-  [self.flutterViewController scrollWheel:event];
+  [_currentViewController scrollWheel:event];
 }
 
 - (NSTextInputContext*)inputContext {
@@ -730,17 +804,19 @@ static char markerKey;
   _eventProducedOutput |= true;
 
   if (range.location != NSNotFound) {
-    // The selected range can actually have negative numbers, since it can start
-    // at the end of the range if the user selected the text going backwards.
-    // Cast to a signed type to determine whether or not the selection is reversed.
-    long signedLength = static_cast<long>(range.length);
-    long location = range.location;
-    long textLength = _activeModel->text_range().end();
-
-    size_t base = std::clamp(location, 0L, textLength);
-    size_t extent = std::clamp(location + signedLength, 0L, textLength);
-
-    _activeModel->SetSelection(flutter::TextRange(base, extent));
+    _activeModel->SetSelection(ClampNSRange(range, _activeModel->text_range().end()));
+  } else if (_activeModel->composing() &&
+             !(_activeModel->composing_range() == _activeModel->selection())) {
+    // When confirmed by Japanese IME, string replaces range of composing_range.
+    // If selection == composing_range there is no problem.
+    // If selection ! = composing_range the range of selection is only a part of composing_range.
+    // Since _activeModel->AddText is processed first for selection, the finalization of the
+    // conversion cannot be processed correctly unless selection == composing_range or
+    // selection.collapsed(). Since _activeModel->SetSelection fails if (composing_ &&
+    // !range.collapsed()), selection == composing_range will failed. Therefore, the selection
+    // cursor should only be placed at the beginning of composing_range.
+    flutter::TextRange composing_range = _activeModel->composing_range();
+    _activeModel->SetSelection(flutter::TextRange(composing_range.start()));
   }
 
   flutter::TextRange oldSelection = _activeModel->selection();
@@ -748,7 +824,10 @@ static char markerKey;
   flutter::TextRange replacedRange(-1, -1);
 
   std::string textBeforeChange = _activeModel->GetText().c_str();
-  std::string utf8String = [string UTF8String];
+  // Input string may be NSString or NSAttributedString.
+  BOOL isAttributedString = [string isKindOfClass:[NSAttributedString class]];
+  const NSString* rawString = isAttributedString ? [string string] : string;
+  std::string utf8String = rawString ? [rawString UTF8String] : "";
   _activeModel->AddText(utf8String);
   if (_activeModel->composing()) {
     replacedRange = composingBeforeChange;
@@ -777,7 +856,7 @@ static char markerKey;
     void (*func)(id, SEL, id) = reinterpret_cast<void (*)(id, SEL, id)>(imp);
     func(self, selector, nil);
   }
-  if (self.clientID == nil) {
+  if (_clientID == nil) {
     // The macOS may still call selector even if it is no longer a first responder.
     return;
   }
@@ -798,7 +877,7 @@ static char markerKey;
   if (_pendingSelectors.count == 1) {
     __weak NSMutableArray* selectors = _pendingSelectors;
     __weak FlutterMethodChannel* channel = _channel;
-    __weak NSNumber* clientID = self.clientID;
+    __weak NSNumber* clientID = _clientID;
 
     CFStringRef runLoopMode = self.customRunLoopMode != nil
                                   ? (__bridge CFStringRef)self.customRunLoopMode
@@ -821,11 +900,11 @@ static char markerKey;
     _activeModel->CommitComposing();
     _activeModel->EndComposing();
   }
-  if ([self.inputType isEqualToString:kMultilineInputType] &&
-      [self.inputAction isEqualToString:kInputActionNewline]) {
+  if ([_inputType isEqualToString:kMultilineInputType] &&
+      [_inputAction isEqualToString:kInputActionNewline]) {
     [self insertText:@"\n" replacementRange:self.selectedRange];
   }
-  [_channel invokeMethod:kPerformAction arguments:@[ self.clientID, self.inputAction ]];
+  [_channel invokeMethod:kPerformAction arguments:@[ _clientID, _inputAction ]];
 }
 
 - (void)setMarkedText:(id)string
@@ -845,10 +924,11 @@ static char markerKey;
     // the case, because in situations where the replacementRange is actually
     // specified (i.e. when switching between characters equivalent after long
     // key press) the replacementRange is provided while there is no composition.
+    //
+    // The range is clamped to the text because SetComposingRange rejects ranges
+    // that don't fit.
     _activeModel->SetComposingRange(
-        flutter::TextRange(replacementRange.location,
-                           replacementRange.location + replacementRange.length),
-        0);
+        ClampNSRange(replacementRange, _activeModel->text_range().end()), 0);
   }
 
   flutter::TextRange composingBeforeChange = _activeModel->composing_range();
@@ -857,12 +937,20 @@ static char markerKey;
   // Input string may be NSString or NSAttributedString.
   BOOL isAttributedString = [string isKindOfClass:[NSAttributedString class]];
   const NSString* rawString = isAttributedString ? [string string] : string;
-  _activeModel->UpdateComposingText(
-      (const char16_t*)[rawString cStringUsingEncoding:NSUTF16StringEncoding],
-      flutter::TextRange(selectedRange.location, selectedRange.location + selectedRange.length));
+
+  // Copy the UTF-16 code units directly. The C string form truncates at an
+  // embedded NUL and returns NULL when the string cannot be converted.
+  std::u16string marked_text_utf16(rawString.length, u'\0');
+  [rawString getCharacters:reinterpret_cast<unichar*>(marked_text_utf16.data())
+                     range:NSMakeRange(0, marked_text_utf16.length())];
+
+  // selectedRange is provided by the IME. Re-clamp to the text.
+  // NSNotFound (no selection), clamps to end of the marked text.
+  _activeModel->UpdateComposingText(marked_text_utf16,
+                                    ClampNSRange(selectedRange, marked_text_utf16.length()));
 
   if (_enableDeltaModel) {
-    std::string marked_text = [rawString UTF8String];
+    std::string marked_text = rawString ? [rawString UTF8String] : "";
     [self updateEditStateWithDelta:flutter::TextEditingDelta(textBeforeChange,
                                                              selectionBeforeChange.collapsed()
                                                                  ? composingBeforeChange
@@ -957,7 +1045,7 @@ static char markerKey;
     farthest.y = MAX(farthest.y, y);
   }
 
-  const NSView* fromView = self.flutterViewController.flutterView;
+  const NSView* fromView = _originalViewController.flutterView;
   const CGRect rectInWindow = [fromView
       convertRect:CGRectMake(origin.x, origin.y, farthest.x - origin.x, farthest.y - origin.y)
            toView:nil];
@@ -968,7 +1056,7 @@ static char markerKey;
 - (NSRect)firstRectForCharacterRange:(NSRange)range actualRange:(NSRangePointer)actualRange {
   // This only determines position of caret instead of any arbitrary range, but it's enough
   // to properly position accent selection popup
-  return !self.flutterViewController.viewLoaded || CGRectEqualToRect(_caretRect, CGRectNull)
+  return !_originalViewController.viewLoaded || CGRectEqualToRect(_caretRect, CGRectNull)
              ? CGRectZero
              : [self screenRectFromFrameworkTransform:_caretRect];
 }

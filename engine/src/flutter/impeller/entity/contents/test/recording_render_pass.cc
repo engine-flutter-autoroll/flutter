@@ -56,7 +56,7 @@ void RecordingRenderPass::SetViewport(Viewport viewport) {
 }
 
 // |RenderPass|
-void RecordingRenderPass::SetScissor(IRect scissor) {
+void RecordingRenderPass::SetScissor(IRect32 scissor) {
   pending_.scissor = scissor;
   if (delegate_) {
     delegate_->SetScissor(scissor);
@@ -80,13 +80,13 @@ bool RecordingRenderPass::SetVertexBuffer(VertexBuffer buffer) {
 }
 
 // |RenderPass|
-fml::Status RecordingRenderPass::Draw() {
+absl::Status RecordingRenderPass::Draw() {
   commands_.emplace_back(std::move(pending_));
   pending_ = {};
   if (delegate_) {
     return delegate_->Draw();
   }
-  return fml::Status();
+  return absl::OkStatus();
 }
 
 // |RenderPass|

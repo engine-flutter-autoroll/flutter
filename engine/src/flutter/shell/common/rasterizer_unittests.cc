@@ -22,6 +22,9 @@
 #include "third_party/skia/include/gpu/ganesh/SkSurfaceGanesh.h"
 
 #include "gmock/gmock.h"
+#if IMPELLER_SUPPORTS_RENDERING
+#include "impeller/display_list/aiks_context.h"  // nogncheck
+#endif                                           // IMPELLER_SUPPORTS_RENDERING
 
 using testing::_;
 using testing::ByMove;
@@ -74,9 +77,9 @@ class MockSurface : public Surface {
   MOCK_METHOD(bool, IsValid, (), (override));
   MOCK_METHOD(std::unique_ptr<SurfaceFrame>,
               AcquireFrame,
-              (const SkISize& size),
+              (const DlISize& size),
               (override));
-  MOCK_METHOD(SkMatrix, GetRootTransformation, (), (const, override));
+  MOCK_METHOD(DlMatrix, GetRootTransformation, (), (const, override));
   MOCK_METHOD(GrDirectContext*, GetContext, (), (override));
   MOCK_METHOD(std::unique_ptr<GLContextResult>,
               MakeRenderContextCurrent,
@@ -84,6 +87,10 @@ class MockSurface : public Surface {
               (override));
   MOCK_METHOD(bool, ClearRenderContext, (), (override));
   MOCK_METHOD(bool, AllowsDrawingWhenGpuDisabled, (), (const, override));
+  MOCK_METHOD(std::shared_ptr<impeller::AiksContext>,
+              GetAiksContext,
+              (),
+              (const, override));
 };
 
 class MockExternalViewEmbedder : public ExternalViewEmbedder {
@@ -98,7 +105,7 @@ class MockExternalViewEmbedder : public ExternalViewEmbedder {
       (override));
   MOCK_METHOD(void,
               PrepareFlutterView,
-              (SkISize frame_size, double device_pixel_ratio),
+              (DlISize frame_size, double device_pixel_ratio),
               (override));
   MOCK_METHOD(void,
               PrerollCompositeEmbeddedView,
@@ -125,6 +132,15 @@ class MockExternalViewEmbedder : public ExternalViewEmbedder {
       (override));
   MOCK_METHOD(bool, SupportsDynamicThreadMerging, (), (override));
 };
+
+#if IMPELLER_SUPPORTS_RENDERING
+class MockAiksContext : public impeller::AiksContext {
+ public:
+  MockAiksContext() : impeller::AiksContext(nullptr, nullptr) {}
+  MOCK_METHOD(void, ClearRenderTargetCache, (), (const, override));
+  MOCK_METHOD(void, ClearCachedTextures, (), (const, override));
+};
+#endif  // IMPELLER_SUPPORTS_RENDERING
 }  // namespace
 
 TEST(RasterizerTest, create) {
@@ -134,6 +150,80 @@ TEST(RasterizerTest, create) {
   auto rasterizer = std::make_unique<Rasterizer>(delegate);
   EXPECT_TRUE(rasterizer != nullptr);
 }
+
+TEST(RasterizerTest, isAiksContextInitialized) {
+  NiceMock<MockDelegate> delegate;
+  Settings settings;
+  ON_CALL(delegate, GetSettings()).WillByDefault(ReturnRef(settings));
+  auto rasterizer = std::make_shared<Rasterizer>(delegate);
+
+  EXPECT_TRUE(rasterizer != nullptr);
+  std::shared_ptr<SnapshotController::Delegate> snapshot_delegate = rasterizer;
+
+  EXPECT_FALSE(snapshot_delegate->IsAiksContextInitialized());
+}
+
+#if IMPELLER_SUPPORTS_RENDERING
+TEST(RasterizerTest, NotifyLowMemoryWarningClearsImpellerCache) {
+  std::string test_name =
+      ::testing::UnitTest::GetInstance()->current_test_info()->name();
+  ThreadHost thread_host("io.flutter.test." + test_name + ".",
+                         ThreadHost::Type::kPlatform |
+                             ThreadHost::Type::kRaster | ThreadHost::Type::kIo |
+                             ThreadHost::Type::kUi);
+  TaskRunners task_runners("test", thread_host.platform_thread->GetTaskRunner(),
+                           thread_host.raster_thread->GetTaskRunner(),
+                           thread_host.ui_thread->GetTaskRunner(),
+                           thread_host.io_thread->GetTaskRunner());
+  NiceMock<MockDelegate> delegate;
+  Settings settings;
+  ON_CALL(delegate, GetSettings()).WillByDefault(ReturnRef(settings));
+  ON_CALL(delegate, GetTaskRunners()).WillByDefault(ReturnRef(task_runners));
+  auto rasterizer = std::make_unique<Rasterizer>(delegate);
+  auto surface = std::make_unique<NiceMock<MockSurface>>();
+
+  auto aiks_context = std::make_shared<NiceMock<MockAiksContext>>();
+  EXPECT_CALL(*surface, GetAiksContext()).WillRepeatedly(Return(aiks_context));
+  EXPECT_CALL(*surface, MakeRenderContextCurrent()).WillRepeatedly([] {
+    return std::make_unique<GLContextDefaultResult>(true);
+  });
+  EXPECT_CALL(*aiks_context, ClearRenderTargetCache()).Times(1);
+  EXPECT_CALL(*aiks_context, ClearCachedTextures()).Times(1);
+
+  rasterizer->Setup(std::move(surface));
+  rasterizer->NotifyLowMemoryWarning();
+}
+
+TEST(RasterizerTest, ClearRenderTargetCacheClearsImpellerCache) {
+  std::string test_name =
+      ::testing::UnitTest::GetInstance()->current_test_info()->name();
+  ThreadHost thread_host("io.flutter.test." + test_name + ".",
+                         ThreadHost::Type::kPlatform |
+                             ThreadHost::Type::kRaster | ThreadHost::Type::kIo |
+                             ThreadHost::Type::kUi);
+  TaskRunners task_runners("test", thread_host.platform_thread->GetTaskRunner(),
+                           thread_host.raster_thread->GetTaskRunner(),
+                           thread_host.ui_thread->GetTaskRunner(),
+                           thread_host.io_thread->GetTaskRunner());
+  NiceMock<MockDelegate> delegate;
+  Settings settings;
+  ON_CALL(delegate, GetSettings()).WillByDefault(ReturnRef(settings));
+  ON_CALL(delegate, GetTaskRunners()).WillByDefault(ReturnRef(task_runners));
+  auto rasterizer = std::make_unique<Rasterizer>(delegate);
+  auto surface = std::make_unique<NiceMock<MockSurface>>();
+
+  auto aiks_context = std::make_shared<NiceMock<MockAiksContext>>();
+  EXPECT_CALL(*surface, GetAiksContext()).WillRepeatedly(Return(aiks_context));
+  EXPECT_CALL(*surface, MakeRenderContextCurrent()).WillRepeatedly([] {
+    return std::make_unique<GLContextDefaultResult>(true);
+  });
+  EXPECT_CALL(*aiks_context, ClearRenderTargetCache()).Times(1);
+  EXPECT_CALL(*aiks_context, ClearCachedTextures()).Times(1);
+
+  rasterizer->Setup(std::move(surface));
+  rasterizer->ClearRenderTargetCache();
+}
+#endif  // IMPELLER_SUPPORTS_RENDERING
 
 static std::unique_ptr<FrameTimingsRecorder> CreateFinishedBuildRecorder(
     fml::TimePoint timestamp) {
@@ -212,9 +302,9 @@ TEST(RasterizerTest,
       nullptr, framebuffer_info,
       /*encode_callback=*/[](const SurfaceFrame&, DlCanvas*) { return true; },
       /*submit_callback=*/[](const SurfaceFrame&) { return true; },
-      /*frame_size=*/SkISize::Make(800, 600));
+      /*frame_size=*/DlISize(800, 600));
   EXPECT_CALL(*surface, AllowsDrawingWhenGpuDisabled()).WillOnce(Return(true));
-  EXPECT_CALL(*surface, AcquireFrame(SkISize()))
+  EXPECT_CALL(*surface, AcquireFrame(DlISize()))
       .WillOnce(Return(ByMove(std::move(surface_frame))));
   EXPECT_CALL(*surface, MakeRenderContextCurrent())
       .WillOnce(Return(ByMove(std::make_unique<GLContextDefaultResult>(true))));
@@ -225,7 +315,7 @@ TEST(RasterizerTest,
                          fml::RefPtr<fml::RasterThreadMerger>(nullptr)))
       .Times(1);
   EXPECT_CALL(*external_view_embedder, PrepareFlutterView(
-                                           /*frame_size=*/SkISize(),
+                                           /*frame_size=*/DlISize(),
                                            /*device_pixel_ratio=*/2.0))
       .Times(1);
   EXPECT_CALL(*external_view_embedder,
@@ -291,9 +381,9 @@ TEST(
       nullptr, framebuffer_info,
       /*encode_callback=*/[](const SurfaceFrame&, DlCanvas*) { return true; },
       /*submit_callback=*/[](const SurfaceFrame&) { return true; },
-      /*frame_size=*/SkISize::Make(800, 600));
+      /*frame_size=*/DlISize(800, 600));
   EXPECT_CALL(*surface, AllowsDrawingWhenGpuDisabled()).WillOnce(Return(true));
-  EXPECT_CALL(*surface, AcquireFrame(SkISize()))
+  EXPECT_CALL(*surface, AcquireFrame(DlISize()))
       .WillOnce(Return(ByMove(std::move(surface_frame))));
   EXPECT_CALL(*surface, MakeRenderContextCurrent())
       .WillOnce(Return(ByMove(std::make_unique<GLContextDefaultResult>(true))));
@@ -302,7 +392,7 @@ TEST(
                                                   /*raster_thread_merger=*/_))
       .Times(1);
   EXPECT_CALL(*external_view_embedder, PrepareFlutterView(
-                                           /*frame_size=*/SkISize(),
+                                           /*frame_size=*/DlISize(),
                                            /*device_pixel_ratio=*/2.0))
       .Times(1);
   EXPECT_CALL(*external_view_embedder,
@@ -370,9 +460,9 @@ TEST(
       nullptr, framebuffer_info,
       /*encode_callback=*/[](const SurfaceFrame&, DlCanvas*) { return true; },
       /*submit_callback=*/[](const SurfaceFrame&) { return true; },
-      /*frame_size=*/SkISize::Make(800, 600));
+      /*frame_size=*/DlISize(800, 600));
   EXPECT_CALL(*surface, AllowsDrawingWhenGpuDisabled()).WillOnce(Return(true));
-  EXPECT_CALL(*surface, AcquireFrame(SkISize()))
+  EXPECT_CALL(*surface, AcquireFrame(DlISize()))
       .WillOnce(Return(ByMove(std::move(surface_frame))));
   EXPECT_CALL(*surface, MakeRenderContextCurrent())
       .WillOnce(Return(ByMove(std::make_unique<GLContextDefaultResult>(true))));
@@ -383,7 +473,7 @@ TEST(
                                                   /*raster_thread_merger=*/_))
       .Times(1);
   EXPECT_CALL(*external_view_embedder, PrepareFlutterView(
-                                           /*frame_size=*/SkISize(),
+                                           /*frame_size=*/DlISize(),
                                            /*device_pixel_ratio=*/2.0))
       .Times(1);
   EXPECT_CALL(*external_view_embedder,
@@ -446,17 +536,17 @@ TEST(RasterizerTest,
       nullptr, framebuffer_info,
       /*encode_callback=*/[](const SurfaceFrame&, DlCanvas*) { return true; },
       /*submit_callback=*/[](const SurfaceFrame&) { return true; },
-      /*frame_size=*/SkISize::Make(800, 600));
+      /*frame_size=*/DlISize(800, 600));
   auto surface_frame2 = std::make_unique<SurfaceFrame>(
       /*surface=*/
       nullptr, framebuffer_info,
       /*encode_callback=*/[](const SurfaceFrame&, DlCanvas*) { return true; },
       /*submit_callback=*/[](const SurfaceFrame&) { return true; },
-      /*frame_size=*/SkISize::Make(800, 600));
+      /*frame_size=*/DlISize(800, 600));
   EXPECT_CALL(*surface, AllowsDrawingWhenGpuDisabled())
       .WillRepeatedly(Return(true));
   // Prepare two frames for Draw() and DrawLastLayerTrees().
-  EXPECT_CALL(*surface, AcquireFrame(SkISize()))
+  EXPECT_CALL(*surface, AcquireFrame(DlISize()))
       .WillOnce(Return(ByMove(std::move(surface_frame1))))
       .WillOnce(Return(ByMove(std::move(surface_frame2))));
   EXPECT_CALL(*surface, MakeRenderContextCurrent())
@@ -468,7 +558,7 @@ TEST(RasterizerTest,
                                                   /*raster_thread_merger=*/_))
       .Times(2);
   EXPECT_CALL(*external_view_embedder, PrepareFlutterView(
-                                           /*frame_size=*/SkISize(),
+                                           /*frame_size=*/DlISize(),
                                            /*device_pixel_ratio=*/2.0))
       .Times(2);
   EXPECT_CALL(*external_view_embedder,
@@ -584,7 +674,7 @@ TEST(RasterizerTest, externalViewEmbedderDoesntEndFrameWhenNotUsedThisFrame) {
                                                   /*raster_thread_merger=*/_))
       .Times(0);
   EXPECT_CALL(*external_view_embedder, PrepareFlutterView(
-                                           /*frame_size=*/SkISize(),
+                                           /*frame_size=*/DlISize(),
                                            /*device_pixel_ratio=*/2.0))
       .Times(0);
   EXPECT_CALL(
@@ -687,8 +777,8 @@ TEST(RasterizerTest, drawMultipleViewsWithExternalViewEmbedder) {
   EXPECT_CALL(*external_view_embedder, SupportsDynamicThreadMerging)
       .WillRepeatedly(Return(false));
   EXPECT_CALL(*surface, AllowsDrawingWhenGpuDisabled()).WillOnce(Return(true));
-  EXPECT_CALL(*surface, AcquireFrame(SkISize())).Times(2);
-  ON_CALL(*surface, AcquireFrame).WillByDefault([](const SkISize& size) {
+  EXPECT_CALL(*surface, AcquireFrame(DlISize())).Times(2);
+  ON_CALL(*surface, AcquireFrame).WillByDefault([](const DlISize& size) {
     SurfaceFrame::FramebufferInfo framebuffer_info;
     framebuffer_info.supports_readback = true;
     return std::make_unique<SurfaceFrame>(
@@ -696,7 +786,7 @@ TEST(RasterizerTest, drawMultipleViewsWithExternalViewEmbedder) {
         nullptr, framebuffer_info,
         /*encode_callback=*/[](const SurfaceFrame&, DlCanvas*) { return true; },
         /*submit_callback=*/[](const SurfaceFrame&) { return true; },
-        /*frame_size=*/SkISize::Make(800, 600));
+        /*frame_size=*/DlISize(800, 600));
   });
   EXPECT_CALL(*surface, MakeRenderContextCurrent())
       .WillOnce(Return(ByMove(std::make_unique<GLContextDefaultResult>(true))));
@@ -705,14 +795,14 @@ TEST(RasterizerTest, drawMultipleViewsWithExternalViewEmbedder) {
                                                   /*raster_thread_merger=*/_))
       .Times(1);
   EXPECT_CALL(*external_view_embedder,
-              PrepareFlutterView(/*frame_size=*/SkISize(),
+              PrepareFlutterView(/*frame_size=*/DlISize(),
                                  /*device_pixel_ratio=*/1.5))
       .Times(1);
   EXPECT_CALL(*external_view_embedder,
               SubmitFlutterView(/*flutter_view_id=*/0, _, _, _))
       .Times(1);
   EXPECT_CALL(*external_view_embedder,
-              PrepareFlutterView(/*frame_size=*/SkISize(),
+              PrepareFlutterView(/*frame_size=*/DlISize(),
                                  /*device_pixel_ratio=*/2.0))
       .Times(1);
   EXPECT_CALL(*external_view_embedder,
@@ -774,12 +864,12 @@ TEST(RasterizerTest,
       nullptr, /*framebuffer_info=*/framebuffer_info,
       /*encode_callback=*/[](const SurfaceFrame&, DlCanvas*) { return true; },
       /*submit_callback=*/[](const SurfaceFrame&) { return true; },
-      /*frame_size=*/SkISize::Make(800, 600));
+      /*frame_size=*/DlISize(800, 600));
   EXPECT_CALL(*surface, AllowsDrawingWhenGpuDisabled()).WillOnce(Return(true));
   ON_CALL(delegate, GetIsGpuDisabledSyncSwitch())
       .WillByDefault(Return(is_gpu_disabled_sync_switch));
   EXPECT_CALL(delegate, GetIsGpuDisabledSyncSwitch()).Times(0);
-  EXPECT_CALL(*surface, AcquireFrame(SkISize()))
+  EXPECT_CALL(*surface, AcquireFrame(DlISize()))
       .WillOnce(Return(ByMove(std::move(surface_frame))));
   EXPECT_CALL(*surface, MakeRenderContextCurrent())
       .WillOnce(Return(ByMove(std::make_unique<GLContextDefaultResult>(true))));
@@ -836,12 +926,12 @@ TEST(
       nullptr, /*framebuffer_info=*/framebuffer_info,
       /*encode_callback=*/[](const SurfaceFrame&, DlCanvas*) { return true; },
       /*submit_callback=*/[](const SurfaceFrame&) { return true; },
-      /*frame_size=*/SkISize::Make(800, 600));
+      /*frame_size=*/DlISize(800, 600));
   EXPECT_CALL(*surface, AllowsDrawingWhenGpuDisabled()).WillOnce(Return(true));
   ON_CALL(delegate, GetIsGpuDisabledSyncSwitch())
       .WillByDefault(Return(is_gpu_disabled_sync_switch));
   EXPECT_CALL(delegate, GetIsGpuDisabledSyncSwitch()).Times(0);
-  EXPECT_CALL(*surface, AcquireFrame(SkISize()))
+  EXPECT_CALL(*surface, AcquireFrame(DlISize()))
       .WillOnce(Return(ByMove(std::move(surface_frame))));
   EXPECT_CALL(*surface, MakeRenderContextCurrent())
       .WillOnce(Return(ByMove(std::make_unique<GLContextDefaultResult>(true))));
@@ -899,11 +989,11 @@ TEST(
       nullptr, /*framebuffer_info=*/framebuffer_info,
       /*encode_callback=*/[](const SurfaceFrame&, DlCanvas*) { return true; },
       /*submit_callback=*/[](const SurfaceFrame&) { return true; },
-      /*frame_size=*/SkISize::Make(800, 600));
+      /*frame_size=*/DlISize(800, 600));
   EXPECT_CALL(*surface, AllowsDrawingWhenGpuDisabled()).WillOnce(Return(false));
   EXPECT_CALL(delegate, GetIsGpuDisabledSyncSwitch())
       .WillOnce(Return(is_gpu_disabled_sync_switch));
-  EXPECT_CALL(*surface, AcquireFrame(SkISize()))
+  EXPECT_CALL(*surface, AcquireFrame(DlISize()))
       .WillOnce(Return(ByMove(std::move(surface_frame))));
   EXPECT_CALL(*surface, MakeRenderContextCurrent())
       .WillOnce(Return(ByMove(std::make_unique<GLContextDefaultResult>(true))));
@@ -961,11 +1051,11 @@ TEST(
       nullptr, /*framebuffer_info=*/framebuffer_info,
       /*encode_callback=*/[](const SurfaceFrame&, DlCanvas*) { return true; },
       /*submit_callback=*/[](const SurfaceFrame&) { return true; },
-      /*frame_size=*/SkISize::Make(800, 600));
+      /*frame_size=*/DlISize(800, 600));
   EXPECT_CALL(*surface, AllowsDrawingWhenGpuDisabled()).WillOnce(Return(false));
   EXPECT_CALL(delegate, GetIsGpuDisabledSyncSwitch())
       .WillOnce(Return(is_gpu_disabled_sync_switch));
-  EXPECT_CALL(*surface, AcquireFrame(SkISize())).Times(0);
+  EXPECT_CALL(*surface, AcquireFrame(DlISize())).Times(0);
   EXPECT_CALL(*surface, MakeRenderContextCurrent())
       .WillOnce(Return(ByMove(std::make_unique<GLContextDefaultResult>(true))));
 
@@ -1022,9 +1112,10 @@ TEST(
       std::make_shared<const fml::SyncSwitch>(false);
   ON_CALL(delegate, GetIsGpuDisabledSyncSwitch())
       .WillByDefault(Return(is_gpu_disabled_sync_switch));
-  ON_CALL(*surface, AcquireFrame(SkISize()))
-      .WillByDefault(::testing::Invoke([] { return nullptr; }));
-  EXPECT_CALL(*surface, AcquireFrame(SkISize()));
+  ON_CALL(*surface, AcquireFrame(DlISize())).WillByDefault([] {
+    return nullptr;
+  });
+  EXPECT_CALL(*surface, AcquireFrame(DlISize()));
   EXPECT_CALL(*surface, MakeRenderContextCurrent())
       .WillOnce(Return(ByMove(std::make_unique<GLContextDefaultResult>(true))));
   rasterizer->Setup(std::move(surface));
@@ -1078,21 +1169,20 @@ TEST(RasterizerTest,
   auto surface = std::make_unique<NiceMock<MockSurface>>();
   EXPECT_CALL(*surface, AllowsDrawingWhenGpuDisabled())
       .WillRepeatedly(Return(true));
-  ON_CALL(*surface, AcquireFrame(SkISize()))
-      .WillByDefault(::testing::Invoke([] {
-        SurfaceFrame::FramebufferInfo framebuffer_info;
-        framebuffer_info.supports_readback = true;
-        return std::make_unique<SurfaceFrame>(
-            /*surface=*/
-            nullptr, framebuffer_info,
-            /*encode_callback=*/
-            [](const SurfaceFrame&, DlCanvas*) { return true; },
-            /*submit_callback=*/[](const SurfaceFrame& frame) { return true; },
-            /*frame_size=*/SkISize::Make(800, 600));
-      }));
-  ON_CALL(*surface, MakeRenderContextCurrent())
-      .WillByDefault(::testing::Invoke(
-          [] { return std::make_unique<GLContextDefaultResult>(true); }));
+  ON_CALL(*surface, AcquireFrame(DlISize())).WillByDefault([] {
+    SurfaceFrame::FramebufferInfo framebuffer_info;
+    framebuffer_info.supports_readback = true;
+    return std::make_unique<SurfaceFrame>(
+        /*surface=*/
+        nullptr, framebuffer_info,
+        /*encode_callback=*/
+        [](const SurfaceFrame&, DlCanvas*) { return true; },
+        /*submit_callback=*/[](const SurfaceFrame& frame) { return true; },
+        /*frame_size=*/DlISize(800, 600));
+  });
+  ON_CALL(*surface, MakeRenderContextCurrent()).WillByDefault([] {
+    return std::make_unique<GLContextDefaultResult>(true);
+  });
 
   fml::CountDownLatch count_down_latch(2);
   auto first_timestamp = fml::TimePoint::Now();
@@ -1203,6 +1293,40 @@ TEST(RasterizerTest, TeardownFreesResourceCache) {
   EXPECT_EQ(context->getResourceCachePurgeableBytes(), 0ul);
 }
 
+TEST(RasterizerTest, TeardownClearsRenderContext) {
+  std::string test_name =
+      ::testing::UnitTest::GetInstance()->current_test_info()->name();
+  ThreadHost thread_host("io.flutter.test." + test_name + ".",
+                         ThreadHost::Type::kPlatform |
+                             ThreadHost::Type::kRaster | ThreadHost::Type::kIo |
+                             ThreadHost::Type::kUi);
+  TaskRunners task_runners("test", thread_host.platform_thread->GetTaskRunner(),
+                           thread_host.raster_thread->GetTaskRunner(),
+                           thread_host.ui_thread->GetTaskRunner(),
+                           thread_host.io_thread->GetTaskRunner());
+  NiceMock<MockDelegate> delegate;
+  Settings settings;
+  ON_CALL(delegate, GetSettings()).WillByDefault(ReturnRef(settings));
+  ON_CALL(delegate, GetTaskRunners()).WillByDefault(ReturnRef(task_runners));
+  auto rasterizer = std::make_unique<Rasterizer>(delegate);
+  auto surface = std::make_unique<NiceMock<MockSurface>>();
+  bool render_context_is_current = false;
+  EXPECT_CALL(*surface, MakeRenderContextCurrent()).WillRepeatedly([&]() {
+    render_context_is_current = true;
+    return std::make_unique<GLContextDefaultResult>(true);
+  });
+  EXPECT_CALL(*surface, ClearRenderContext()).WillRepeatedly([&]() {
+    render_context_is_current = false;
+    return true;
+  });
+
+  rasterizer->Setup(std::move(surface));
+  EXPECT_TRUE(render_context_is_current);
+
+  rasterizer->Teardown();
+  EXPECT_FALSE(render_context_is_current);
+}
+
 TEST(RasterizerTest, TeardownNoSurface) {
   std::string test_name =
       ::testing::UnitTest::GetInstance()->current_test_info()->name();
@@ -1263,8 +1387,8 @@ TEST(RasterizerTest, presentationTimeSetWhenVsyncTargetInFuture) {
   fml::CountDownLatch submit_latch(2);
   auto surface = std::make_unique<MockSurface>();
   ON_CALL(*surface, AllowsDrawingWhenGpuDisabled()).WillByDefault(Return(true));
-  ON_CALL(*surface, AcquireFrame(SkISize()))
-      .WillByDefault(::testing::Invoke([&] {
+  ON_CALL(*surface, AcquireFrame(DlISize()))
+      .WillByDefault([&] {
         SurfaceFrame::FramebufferInfo framebuffer_info;
         framebuffer_info.supports_readback = true;
         return std::make_unique<SurfaceFrame>(
@@ -1279,12 +1403,12 @@ TEST(RasterizerTest, presentationTimeSetWhenVsyncTargetInFuture) {
               submit_latch.CountDown();
               return true;
             },
-            /*frame_size=*/SkISize::Make(800, 600));
-      }));
+            /*frame_size=*/DlISize(800, 600));
+      });
 
   ON_CALL(*surface, MakeRenderContextCurrent())
-      .WillByDefault(::testing::Invoke(
-          [] { return std::make_unique<GLContextDefaultResult>(true); }));
+      .WillByDefault(
+          [] { return std::make_unique<GLContextDefaultResult>(true); });
 
   thread_host.raster_thread->GetTaskRunner()->PostTask([&] {
     rasterizer->Setup(std::move(surface));
@@ -1349,8 +1473,8 @@ TEST(RasterizerTest, presentationTimeNotSetWhenVsyncTargetInPast) {
   fml::CountDownLatch submit_latch(1);
   auto surface = std::make_unique<MockSurface>();
   ON_CALL(*surface, AllowsDrawingWhenGpuDisabled()).WillByDefault(Return(true));
-  ON_CALL(*surface, AcquireFrame(SkISize()))
-      .WillByDefault(::testing::Invoke([&] {
+  ON_CALL(*surface, AcquireFrame(DlISize()))
+      .WillByDefault([&] {
         SurfaceFrame::FramebufferInfo framebuffer_info;
         framebuffer_info.supports_readback = true;
         return std::make_unique<SurfaceFrame>(
@@ -1363,12 +1487,12 @@ TEST(RasterizerTest, presentationTimeNotSetWhenVsyncTargetInPast) {
               submit_latch.CountDown();
               return true;
             },
-            /*frame_size=*/SkISize::Make(800, 600));
-      }));
+            /*frame_size=*/DlISize(800, 600));
+      });
 
   ON_CALL(*surface, MakeRenderContextCurrent())
-      .WillByDefault(::testing::Invoke(
-          [] { return std::make_unique<GLContextDefaultResult>(true); }));
+      .WillByDefault(
+          [] { return std::make_unique<GLContextDefaultResult>(true); });
 
   thread_host.raster_thread->GetTaskRunner()->PostTask([&] {
     rasterizer->Setup(std::move(surface));

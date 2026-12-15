@@ -119,8 +119,8 @@ class RestorationScope extends StatefulWidget {
           ),
           ErrorHint(
             'State restoration must be enabled for a RestorationScope to exist. '
-            'This can be done by passing a restorationScopeId to MaterialApp, '
-            'CupertinoApp, or WidgetsApp at the root of the widget tree or by '
+            'This can be done by passing a restorationScopeId to WidgetsApp '
+            'at the root of the widget tree or by '
             'wrapping the widget tree in a RootRestorationScope.',
           ),
         ]);
@@ -783,10 +783,9 @@ mixin RestorationMixin<S extends StatefulWidget> on State<S> {
       '"$restorationId" is already registered to another property.',
     );
     final bool hasSerializedValue = bucket?.contains(restorationId) ?? false;
-    final Object? initialValue =
-        hasSerializedValue
-            ? property.fromPrimitives(bucket!.read<Object>(restorationId))
-            : property.createDefaultValue();
+    final Object? initialValue = hasSerializedValue
+        ? property.fromPrimitives(bucket!.read<Object>(restorationId))
+        : property.createDefaultValue();
 
     if (!property.isRegistered) {
       property._register(restorationId, this);

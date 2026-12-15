@@ -4,11 +4,11 @@
 
 part of ui;
 
-// For documentation see https://github.com/flutter/engine/blob/main/lib/ui/painting.dart
+// For documentation see https://github.com/flutter/flutter/blob/main/engine/src/flutter/lib/ui/painting.dart
 
 abstract class Path {
-  factory Path() => engine.renderer.createPath();
-  factory Path.from(Path source) => engine.renderer.copyPath(source);
+  factory Path() => engine.EnginePath(engine.renderer.pathConstructors);
+  factory Path.from(Path source) => engine.EnginePath.fromEnginePath(source as engine.EnginePath);
   PathFillType get fillType;
   set fillType(PathFillType value);
   void moveTo(double x, double y);
@@ -41,6 +41,7 @@ abstract class Path {
   void addArc(Rect oval, double startAngle, double sweepAngle);
   void addPolygon(List<Offset> points, bool close);
   void addRRect(RRect rrect);
+  void addRSuperellipse(RSuperellipse rsuperellipse);
   void addPath(Path path, Offset offset, {Float64List? matrix4});
   void extendWithPath(Path path, Offset offset, {Float64List? matrix4});
   void close();
@@ -51,7 +52,7 @@ abstract class Path {
   // see https://skia.org/user/api/SkPath_Reference#SkPath_getBounds
   Rect getBounds();
   static Path combine(PathOperation operation, Path path1, Path path2) =>
-      engine.renderer.combinePaths(operation, path1, path2);
+      engine.EnginePath.combined(operation, path1 as engine.EnginePath, path2 as engine.EnginePath);
 
   PathMetrics computeMetrics({bool forceClosed = false});
 }

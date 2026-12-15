@@ -9,6 +9,7 @@ import static android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
@@ -21,17 +22,16 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
-import static org.robolectric.Shadows.shadowOf;
+import static org.mockito.Mockito.when;
+import static org.robolectric.shadows.ShadowLooper.shadowMainLooper;
 
 import android.graphics.Canvas;
 import android.graphics.Rect;
 import android.graphics.SurfaceTexture;
+import android.hardware.SyncFence;
 import android.media.Image;
-import android.os.Looper;
+import android.media.ImageReader;
 import android.view.Surface;
-import androidx.lifecycle.Lifecycle;
-import androidx.lifecycle.LifecycleRegistry;
-import androidx.lifecycle.ProcessLifecycleOwner;
 import androidx.test.ext.junit.rules.ActivityScenarioRule;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import io.flutter.embedding.android.FlutterActivity;
@@ -45,8 +45,8 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.ArgumentCaptor;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowBuild;
 
-@Config(manifest = Config.NONE)
 @RunWith(AndroidJUnit4.class)
 public class FlutterRendererTest {
   @Rule(order = 1)
@@ -222,7 +222,7 @@ public class FlutterRendererTest {
     // Execute the behavior under test.
     runFinalization(entry);
 
-    shadowOf(Looper.getMainLooper()).idle();
+    shadowMainLooper().idle();
 
     flutterRenderer.stopRenderingToSurface();
 
@@ -247,7 +247,7 @@ public class FlutterRendererTest {
     // Execute the behavior under test.
     runFinalization(entry);
 
-    shadowOf(Looper.getMainLooper()).idle();
+    shadowMainLooper().idle();
 
     // Verify behavior under test.
     verify(fakeFlutterJNI, times(0)).unregisterTexture(eq(id));
@@ -330,7 +330,15 @@ public class FlutterRendererTest {
             anyInt(),
             boundsCaptor.capture(),
             typeCaptor.capture(),
-            stateCaptor.capture());
+            stateCaptor.capture(),
+            anyInt(),
+            anyInt(),
+            anyInt(),
+            anyInt(),
+            anyInt(),
+            anyInt(),
+            anyInt(),
+            anyInt());
 
     assertArrayEquals(new int[] {10, 20, 30, 40, 50, 60, 70, 80}, boundsCaptor.getValue());
     assertArrayEquals(
@@ -491,7 +499,7 @@ public class FlutterRendererTest {
     surface.unlockCanvasAndPost(canvas);
 
     // Let callbacks run.
-    shadowOf(Looper.getMainLooper()).idle();
+    shadowMainLooper().idle();
 
     // Extract the image and check its size.
     Image image = texture.acquireLatestImage();
@@ -511,7 +519,7 @@ public class FlutterRendererTest {
     surface.unlockCanvasAndPost(canvas);
 
     // Let callbacks run.
-    shadowOf(Looper.getMainLooper()).idle();
+    shadowMainLooper().idle();
 
     // Extract the image and check its size.
     image = texture.acquireLatestImage();
@@ -550,7 +558,7 @@ public class FlutterRendererTest {
     texture.setSize(4, 4);
 
     // Let callbacks run. The rendered frame will manifest here.
-    shadowOf(Looper.getMainLooper()).idle();
+    shadowMainLooper().idle();
 
     // We acquired the frame produced above.
     assertNotNull(texture.acquireLatestImage());
@@ -578,10 +586,11 @@ public class FlutterRendererTest {
     surface.unlockCanvasAndPost(canvas);
 
     // Let callbacks run, this will produce a single frame.
-    shadowOf(Looper.getMainLooper()).idle();
+    shadowMainLooper().idle();
 
     assertEquals(1, texture.numImageReaders());
     assertEquals(1, texture.numImages());
+    assertEquals(0, texture.pendingDequeuedImages());
 
     // Resize.
     texture.setSize(4, 4);
@@ -592,10 +601,11 @@ public class FlutterRendererTest {
     surface.unlockCanvasAndPost(canvas);
 
     // Let callbacks run.
-    shadowOf(Looper.getMainLooper()).idle();
+    shadowMainLooper().idle();
 
     assertEquals(1, texture.numImageReaders());
     assertEquals(2, texture.numImages());
+    assertEquals(0, texture.pendingDequeuedImages());
 
     // Render a new frame with the current size.
     surface = texture.getSurface();
@@ -605,10 +615,11 @@ public class FlutterRendererTest {
     surface.unlockCanvasAndPost(canvas);
 
     // Let callbacks run.
-    shadowOf(Looper.getMainLooper()).idle();
+    shadowMainLooper().idle();
 
     assertEquals(2, texture.numImageReaders());
     assertEquals(3, texture.numImages());
+    assertEquals(0, texture.pendingDequeuedImages());
 
     // Acquire first frame.
     Image produced = texture.acquireLatestImage();
@@ -617,6 +628,8 @@ public class FlutterRendererTest {
     assertEquals(1, produced.getHeight());
     assertEquals(2, texture.numImageReaders());
     assertEquals(2, texture.numImages());
+    assertEquals(1, texture.pendingDequeuedImages());
+
     // Acquire second frame. This won't result in the first reader being closed because it has
     // an active image from it.
     produced = texture.acquireLatestImage();
@@ -625,6 +638,8 @@ public class FlutterRendererTest {
     assertEquals(1, produced.getHeight());
     assertEquals(2, texture.numImageReaders());
     assertEquals(1, texture.numImages());
+    assertEquals(2, texture.pendingDequeuedImages());
+
     // Acquire third frame. We will now close the first reader.
     produced = texture.acquireLatestImage();
     assertNotNull(produced);
@@ -632,11 +647,64 @@ public class FlutterRendererTest {
     assertEquals(4, produced.getHeight());
     assertEquals(1, texture.numImageReaders());
     assertEquals(0, texture.numImages());
+    assertEquals(3, texture.pendingDequeuedImages());
 
     // Returns null image when no more images are queued.
     assertNull(texture.acquireLatestImage());
     assertEquals(1, texture.numImageReaders());
     assertEquals(0, texture.numImages());
+    assertEquals(3, texture.pendingDequeuedImages());
+  }
+
+  @Test
+  public void ImageReaderSurfaceProducerDequeueManyImages() {
+    // Demonstrates maximum dequeued image count.
+    FlutterRenderer flutterRenderer = engineRule.getFlutterEngine().getRenderer();
+    TextureRegistry.SurfaceProducer producer = flutterRenderer.createSurfaceProducer();
+    FlutterRenderer.ImageReaderSurfaceProducer texture =
+        (FlutterRenderer.ImageReaderSurfaceProducer) producer;
+    texture.disableFenceForTest();
+
+    // Give the texture an initial size.
+    texture.setSize(1, 1);
+
+    Surface surface = texture.getSurface();
+    Canvas canvas = surface.lockHardwareCanvas();
+    canvas.drawARGB(255, 255, 0, 0);
+    surface.unlockCanvasAndPost(canvas);
+    shadowMainLooper().idle();
+
+    // Acquire first frame.
+    Image produced = texture.acquireLatestImage();
+    assertNotNull(produced);
+    assertEquals(1, texture.pendingDequeuedImages());
+
+    canvas = surface.lockHardwareCanvas();
+    canvas.drawARGB(255, 255, 0, 0);
+    surface.unlockCanvasAndPost(canvas);
+    shadowMainLooper().idle();
+
+    // 2
+    produced = texture.acquireLatestImage();
+    assertEquals(2, texture.pendingDequeuedImages());
+
+    canvas = surface.lockHardwareCanvas();
+    canvas.drawARGB(255, 255, 0, 0);
+    surface.unlockCanvasAndPost(canvas);
+    shadowMainLooper().idle();
+
+    // 3
+    produced = texture.acquireLatestImage();
+    assertEquals(3, texture.pendingDequeuedImages());
+
+    canvas = surface.lockHardwareCanvas();
+    canvas.drawARGB(255, 255, 0, 0);
+    surface.unlockCanvasAndPost(canvas);
+    shadowMainLooper().idle();
+
+    // 4
+    produced = texture.acquireLatestImage();
+    assertEquals(3, texture.pendingDequeuedImages());
   }
 
   @Test
@@ -662,7 +730,7 @@ public class FlutterRendererTest {
     surface.unlockCanvasAndPost(canvas);
 
     // Let callbacks run, this will produce a single frame.
-    shadowOf(Looper.getMainLooper()).idle();
+    shadowMainLooper().idle();
 
     assertEquals(1, texture.numImageReaders());
     assertEquals(1, texture.numImages());
@@ -670,7 +738,7 @@ public class FlutterRendererTest {
     // Invoke the onTrimMemory callback with level 0.
     // This should do nothing.
     texture.onTrimMemory(0);
-    shadowOf(Looper.getMainLooper()).idle();
+    shadowMainLooper().idle();
 
     assertEquals(1, texture.numImageReaders());
     assertEquals(1, texture.numImages());
@@ -679,7 +747,7 @@ public class FlutterRendererTest {
     // Invoke the onTrimMemory callback with level 40.
     // This should result in a trim.
     texture.onTrimMemory(TRIM_MEMORY_BACKGROUND);
-    shadowOf(Looper.getMainLooper()).idle();
+    shadowMainLooper().idle();
 
     assertEquals(0, texture.numImageReaders());
     assertEquals(0, texture.numImages());
@@ -697,7 +765,7 @@ public class FlutterRendererTest {
     surface.unlockCanvasAndPost(canvas);
 
     // Let callbacks run, this will produce a single frame.
-    shadowOf(Looper.getMainLooper()).idle();
+    shadowMainLooper().idle();
 
     assertEquals(1, texture.numImageReaders());
     assertEquals(1, texture.numImages());
@@ -711,8 +779,8 @@ public class FlutterRendererTest {
     TextureRegistry.SurfaceProducer producer = flutterRenderer.createSurfaceProducer();
 
     // Default values.
-    assertEquals(producer.getWidth(), 1);
-    assertEquals(producer.getHeight(), 1);
+    assertEquals(1, producer.getWidth());
+    assertEquals(1, producer.getHeight());
 
     // Try setting width and height to 0.
     producer.setSize(0, 0);
@@ -721,8 +789,8 @@ public class FlutterRendererTest {
     assertNotNull(producer.getSurface());
 
     // Expect clamp to 1.
-    assertEquals(producer.getWidth(), 1);
-    assertEquals(producer.getHeight(), 1);
+    assertEquals(1, producer.getWidth());
+    assertEquals(1, producer.getHeight());
   }
 
   @Test
@@ -737,7 +805,7 @@ public class FlutterRendererTest {
       flutterRenderer.startRenderingToSurface(fakeSurface, false);
 
       // Verify behavior under test.
-      assertEquals(producer.id(), 0);
+      assertEquals(0, producer.id());
       verify(fakeFlutterJNI, times(1)).registerTexture(eq(producer.id()), any());
     } finally {
       FlutterRenderer.debugForceSurfaceProducerGlTextures = false;
@@ -758,6 +826,61 @@ public class FlutterRendererTest {
   }
 
   @Test
+  @Config(sdk = 29)
+  public void createSurfaceProducer_usesSurfaceTextureWhenHardwareBufferDefect() {
+    // Setup: Simulate a Huawei device on API 29 where HardwareBuffer has known defects.
+    // See: https://github.com/flutter/flutter/issues/166481
+    ShadowBuild.setManufacturer("HUAWEI");
+
+    // Execute the behavior under test.
+    FlutterRenderer flutterRenderer = engineRule.getFlutterEngine().getRenderer();
+    TextureRegistry.SurfaceProducer producer = flutterRenderer.createSurfaceProducer();
+
+    // Verify: Should return SurfaceTextureSurfaceProducer instead of ImageReaderSurfaceProducer.
+    assertTrue(
+        "Expected SurfaceTextureSurfaceProducer on Huawei API <= 29 due to HardwareBuffer defect causing video playback failures",
+        producer instanceof SurfaceTextureSurfaceProducer);
+  }
+
+  @Test
+  @Config(sdk = 29)
+  public void createSurfaceProducer_resetInBackgroundKeepsHardwareBufferDefectFallback() {
+    // Plugins can also ask for resetInBackground, they must keep the #166481 fallback.
+    ShadowBuild.setManufacturer("HUAWEI");
+
+    FlutterRenderer flutterRenderer = engineRule.getFlutterEngine().getRenderer();
+    TextureRegistry.SurfaceProducer producer =
+        flutterRenderer.createSurfaceProducer(TextureRegistry.SurfaceLifecycle.resetInBackground);
+
+    assertTrue(producer instanceof SurfaceTextureSurfaceProducer);
+  }
+
+  @Test
+  @Config(sdk = 29)
+  public void createPlatformViewSurfaceProducer_usesImageReaderWhenHardwareBufferDefect() {
+    // See https://github.com/flutter/flutter/issues/188303.
+    ShadowBuild.setManufacturer("HUAWEI");
+
+    FlutterRenderer flutterRenderer = engineRule.getFlutterEngine().getRenderer();
+    TextureRegistry.SurfaceProducer producer =
+        flutterRenderer.createPlatformViewSurfaceProducer(
+            TextureRegistry.SurfaceLifecycle.resetInBackground);
+
+    assertTrue(producer instanceof FlutterRenderer.ImageReaderSurfaceProducer);
+  }
+
+  @Test
+  @Config(sdk = 28)
+  public void createPlatformViewSurfaceProducer_usesSurfaceTextureBelowApi29() {
+    FlutterRenderer flutterRenderer = engineRule.getFlutterEngine().getRenderer();
+    TextureRegistry.SurfaceProducer producer =
+        flutterRenderer.createPlatformViewSurfaceProducer(
+            TextureRegistry.SurfaceLifecycle.resetInBackground);
+
+    assertTrue(producer instanceof SurfaceTextureSurfaceProducer);
+  }
+
+  @Test
   public void ImageReaderSurfaceProducerDoesNotCropOrRotate() {
     FlutterRenderer flutterRenderer = engineRule.getFlutterEngine().getRenderer();
     TextureRegistry.SurfaceProducer producer = flutterRenderer.createSurfaceProducer();
@@ -769,7 +892,8 @@ public class FlutterRendererTest {
   @SuppressWarnings({"deprecation", "removal"})
   public void ImageReaderSurfaceProducerIsCleanedUpOnTrimMemory() {
     FlutterRenderer flutterRenderer = engineRule.getFlutterEngine().getRenderer();
-    TextureRegistry.SurfaceProducer producer = flutterRenderer.createSurfaceProducer();
+    TextureRegistry.SurfaceProducer producer =
+        flutterRenderer.createSurfaceProducer(TextureRegistry.SurfaceLifecycle.resetInBackground);
 
     // Create and set a mock callback.
     TextureRegistry.SurfaceProducer.Callback callback =
@@ -791,7 +915,8 @@ public class FlutterRendererTest {
   public void ImageReaderSurfaceProducerSignalsCleanupBeforeDestroying() throws Exception {
     // Regression test for https://github.com/flutter/flutter/issues/160933.
     FlutterRenderer flutterRenderer = engineRule.getFlutterEngine().getRenderer();
-    TextureRegistry.SurfaceProducer producer = flutterRenderer.createSurfaceProducer();
+    TextureRegistry.SurfaceProducer producer =
+        flutterRenderer.createSurfaceProducer(TextureRegistry.SurfaceLifecycle.resetInBackground);
 
     // Ensure the callbacks were actually called.
     // Note this needs to be an object in order to be accessed in the callback.
@@ -842,7 +967,8 @@ public class FlutterRendererTest {
   public void ImageReaderSurfaceProducerUnsubscribesWhenReleased() {
     // Regression test for https://github.com/flutter/flutter/issues/156434.
     FlutterRenderer flutterRenderer = engineRule.getFlutterEngine().getRenderer();
-    TextureRegistry.SurfaceProducer producer = flutterRenderer.createSurfaceProducer();
+    TextureRegistry.SurfaceProducer producer =
+        flutterRenderer.createSurfaceProducer(TextureRegistry.SurfaceLifecycle.resetInBackground);
 
     // Create and set a mock callback.
     TextureRegistry.SurfaceProducer.Callback callback =
@@ -861,37 +987,6 @@ public class FlutterRendererTest {
   }
 
   @Test
-  @SuppressWarnings({"deprecation", "removal"})
-  public void ImageReaderSurfaceProducerIsCreatedOnLifecycleResume() throws Exception {
-    FlutterRenderer flutterRenderer = engineRule.getFlutterEngine().getRenderer();
-    TextureRegistry.SurfaceProducer producer = flutterRenderer.createSurfaceProducer();
-
-    // Create a callback.
-    CountDownLatch latch = new CountDownLatch(1);
-    TextureRegistry.SurfaceProducer.Callback callback =
-        new TextureRegistry.SurfaceProducer.Callback() {
-          @Override
-          public void onSurfaceAvailable() {
-            latch.countDown();
-          }
-
-          @Override
-          public void onSurfaceDestroyed() {}
-        };
-    producer.setCallback(callback);
-
-    // Trim memory.
-    flutterRenderer.onTrimMemory(TRIM_MEMORY_BACKGROUND);
-
-    // Trigger a resume.
-    ((LifecycleRegistry) ProcessLifecycleOwner.get().getLifecycle())
-        .setCurrentState(Lifecycle.State.RESUMED);
-
-    // Verify.
-    latch.await();
-  }
-
-  @Test
   public void ImageReaderSurfaceProducerSchedulesFrameIfQueueNotEmpty() throws Exception {
     FlutterRenderer flutterRenderer = spy(engineRule.getFlutterEngine().getRenderer());
     TextureRegistry.SurfaceProducer producer = flutterRenderer.createSurfaceProducer();
@@ -907,7 +1002,7 @@ public class FlutterRendererTest {
       Canvas canvas = surface.lockHardwareCanvas();
       canvas.drawARGB(255, 255, 0, 0);
       surface.unlockCanvasAndPost(canvas);
-      shadowOf(Looper.getMainLooper()).idle();
+      shadowMainLooper().idle();
     }
 
     // Each enqueue of an image should result in a call to scheduleEngineFrame.
@@ -915,7 +1010,7 @@ public class FlutterRendererTest {
 
     // Consume the first image.
     Image image = texture.acquireLatestImage();
-    shadowOf(Looper.getMainLooper()).idle();
+    shadowMainLooper().idle();
 
     // The dequeue should call scheduleEngineFrame because another image
     // remains in the queue.
@@ -923,10 +1018,156 @@ public class FlutterRendererTest {
 
     // Consume the second image.
     image = texture.acquireLatestImage();
-    shadowOf(Looper.getMainLooper()).idle();
+    shadowMainLooper().idle();
 
     // The dequeue should not call scheduleEngineFrame because the queue
     // is now empty.
     verify(flutterRenderer, times(3)).scheduleEngineFrame();
+  }
+
+  @Test
+  public void itDoesNotScheduleFramesOnADetachedFlutterJNI() {
+    // Setup the test.
+    FlutterRenderer flutterRenderer = engineRule.getFlutterEngine().getRenderer();
+
+    // While attached the frame request is forwarded.
+    flutterRenderer.scheduleEngineFrame();
+    verify(fakeFlutterJNI, times(1)).scheduleFrame();
+
+    // Execute the behavior under test.
+    engineRule.setJniIsAttached(false);
+    flutterRenderer.scheduleEngineFrame();
+
+    // Verify the behavior under test: still only the call made while attached.
+    verify(fakeFlutterJNI, times(1)).scheduleFrame();
+  }
+
+  @Test
+  public void ImageReaderSurfaceProducerDoesNotScheduleFrameWhenDetached() throws Exception {
+    // Regression test for https://github.com/flutter/flutter/issues/188300.
+    FlutterRenderer flutterRenderer = spy(engineRule.getFlutterEngine().getRenderer());
+    TextureRegistry.SurfaceProducer producer = flutterRenderer.createSurfaceProducer();
+    FlutterRenderer.ImageReaderSurfaceProducer texture =
+        (FlutterRenderer.ImageReaderSurfaceProducer) producer;
+    texture.disableFenceForTest();
+    texture.setSize(1, 1);
+
+    // The engine detaches, e.g. because the Activity was destroyed, while this producer still has
+    // a frame in flight.
+    engineRule.setJniIsAttached(false);
+
+    // Render a frame. The ImageReader callback is delivered on the platform thread and reaches
+    // scheduleEngineFrame after the detach.
+    Surface surface = texture.getSurface();
+    assertNotNull(surface);
+    Canvas canvas = surface.lockHardwareCanvas();
+    canvas.drawARGB(255, 255, 0, 0);
+    surface.unlockCanvasAndPost(canvas);
+    shadowMainLooper().idle();
+
+    // The image still reaches scheduleEngineFrame, ...
+    verify(flutterRenderer, times(1)).scheduleEngineFrame();
+    // ... but it must not be forwarded to the detached FlutterJNI, which would throw.
+    verify(fakeFlutterJNI, never()).scheduleFrame();
+  }
+
+  @Test
+  public void getSurface_doesNotReturnInvalidSurface() {
+    FlutterRenderer flutterRenderer = spy(engineRule.getFlutterEngine().getRenderer());
+    TextureRegistry.SurfaceProducer producer = flutterRenderer.createSurfaceProducer();
+    FlutterRenderer.ImageReaderSurfaceProducer spyImageReaderSurfaceProducer =
+        spy((FlutterRenderer.ImageReaderSurfaceProducer) producer);
+    ImageReader mockImageReader = mock(ImageReader.class);
+    ImageReader mockSecondImageReader = mock(ImageReader.class);
+    Surface firstMockSurface = mock(Surface.class);
+    Surface secondMockSurface = mock(Surface.class);
+
+    when(mockImageReader.getSurface()).thenReturn(firstMockSurface);
+    when(mockSecondImageReader.getSurface()).thenReturn(secondMockSurface);
+    when(firstMockSurface.isValid()).thenReturn(false);
+    when(spyImageReaderSurfaceProducer.createImageReader())
+        .thenReturn(mockImageReader)
+        .thenReturn(mockSecondImageReader);
+
+    Surface firstSurface = spyImageReaderSurfaceProducer.getSurface();
+    Surface secondSurface = spyImageReaderSurfaceProducer.getSurface();
+
+    assertNotEquals(firstSurface, secondSurface);
+    assertEquals(firstSurface, firstMockSurface);
+    assertEquals(secondSurface, secondMockSurface);
+  }
+
+  @Test
+  public void getSurface_consecutiveCallsReturnSameSurfaceIfStillValid() {
+    FlutterRenderer flutterRenderer = spy(engineRule.getFlutterEngine().getRenderer());
+    TextureRegistry.SurfaceProducer producer = flutterRenderer.createSurfaceProducer();
+    FlutterRenderer.ImageReaderSurfaceProducer spyImageReaderSurfaceProducer =
+        spy((FlutterRenderer.ImageReaderSurfaceProducer) producer);
+    ImageReader mockImageReader = mock(ImageReader.class);
+    Surface mockSurface = mock(Surface.class);
+
+    when(mockSurface.isValid()).thenReturn(true);
+    when(mockImageReader.getSurface()).thenReturn(mockSurface);
+    when(spyImageReaderSurfaceProducer.createImageReader()).thenReturn(mockImageReader);
+
+    Surface firstSurface = spyImageReaderSurfaceProducer.getSurface();
+    Surface secondSurface = spyImageReaderSurfaceProducer.getSurface();
+
+    assertEquals(firstSurface, secondSurface);
+    assertEquals(firstSurface, mockSurface);
+  }
+
+  @Test
+  public void getForcedNewSurface_returnsNewSurface() {
+    FlutterRenderer flutterRenderer = spy(engineRule.getFlutterEngine().getRenderer());
+    TextureRegistry.SurfaceProducer producer = flutterRenderer.createSurfaceProducer();
+
+    Surface firstSurface = producer.getSurface();
+    Surface secondSurface = producer.getForcedNewSurface();
+
+    assertNotEquals(firstSurface, secondSurface);
+  }
+
+  @Test
+  public void getSurface_doesNotReturnNewSurface() {
+    FlutterRenderer flutterRenderer = spy(engineRule.getFlutterEngine().getRenderer());
+    TextureRegistry.SurfaceProducer producer = flutterRenderer.createSurfaceProducer();
+
+    Surface firstSurface = producer.getSurface();
+    Surface secondSurface = producer.getSurface();
+
+    assertEquals(firstSurface, secondSurface);
+  }
+
+  @Test
+  public void restoreSurfaceProducers_restoresImageReaderSurfaceProducersAsIfApplicationResumed() {
+    FlutterRenderer flutterRenderer = engineRule.getFlutterEngine().getRenderer();
+    FlutterRenderer.ImageReaderSurfaceProducer imageReaderProducer1 =
+        (FlutterRenderer.ImageReaderSurfaceProducer) flutterRenderer.createSurfaceProducer();
+    FlutterRenderer.ImageReaderSurfaceProducer imageReaderProducer2 =
+        (FlutterRenderer.ImageReaderSurfaceProducer) flutterRenderer.createSurfaceProducer();
+    imageReaderProducer1.callback = mock(TextureRegistry.SurfaceProducer.Callback.class);
+    imageReaderProducer2.callback = mock(TextureRegistry.SurfaceProducer.Callback.class);
+    imageReaderProducer1.notifiedDestroy = true;
+    imageReaderProducer2.notifiedDestroy = true;
+
+    flutterRenderer.restoreSurfaceProducers();
+
+    verify(imageReaderProducer1.callback).onSurfaceAvailable();
+    verify(imageReaderProducer2.callback).onSurfaceAvailable();
+    assertFalse(imageReaderProducer1.notifiedDestroy);
+    assertFalse(imageReaderProducer2.notifiedDestroy);
+  }
+
+  @Test
+  public void waitOnFence_closesFence() throws Exception {
+    FlutterRenderer.ImageReaderSurfaceProducer producer =
+        (FlutterRenderer.ImageReaderSurfaceProducer)
+            engineRule.getFlutterEngine().getRenderer().createSurfaceProducer();
+    Image image = mock(Image.class);
+    SyncFence fence = mock(SyncFence.class);
+    when(image.getFence()).thenReturn(fence);
+    producer.waitOnFence(image);
+    verify(fence, times(1)).close();
   }
 }

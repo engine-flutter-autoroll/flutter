@@ -70,7 +70,7 @@ class DartIsolate : public UIDartState {
     Dart_IsolateFlags Get() const;
 
    private:
-    Dart_IsolateFlags flags_;
+    Dart_IsolateFlags flags_{};
   };
 
   //----------------------------------------------------------------------------
@@ -410,6 +410,10 @@ class DartIsolate : public UIDartState {
   /// data in `mapping`.
   static Dart_Handle LoadLibraryFromKernel(
       const std::shared_ptr<const fml::Mapping>& mapping);
+
+  // Calls a Dart API that sets the isolate's owner thread to the current
+  // thread.
+  void SetOwnerToCurrentThread();
 
  private:
   friend class IsolateConfiguration;

@@ -13,6 +13,7 @@
 #include "third_party/skia/include/core/SkM44.h"
 #include "third_party/skia/include/core/SkRect.h"
 
+#include "flutter/lib/ui/semantics/semantics_flags.h"
 #include "flutter/lib/ui/semantics/string_attribute.h"
 
 namespace flutter {
@@ -44,18 +45,26 @@ enum class SemanticsAction : int32_t {
   kSetText = 1 << 21,
   kFocus = 1 << 22,
   kScrollToOffset = 1 << 23,
+  kExpand = 1 << 24,
+  kCollapse = 1 << 25,
 };
 
-const int kVerticalScrollSemanticsActions =
+constexpr int kVerticalScrollSemanticsActions =
     static_cast<int32_t>(SemanticsAction::kScrollUp) |
     static_cast<int32_t>(SemanticsAction::kScrollDown);
 
-const int kHorizontalScrollSemanticsActions =
+constexpr int kHorizontalScrollSemanticsActions =
     static_cast<int32_t>(SemanticsAction::kScrollLeft) |
     static_cast<int32_t>(SemanticsAction::kScrollRight);
 
-const int kScrollableSemanticsActions =
-    kVerticalScrollSemanticsActions | kHorizontalScrollSemanticsActions;
+constexpr int kScrollableSemanticsActions =
+    kVerticalScrollSemanticsActions | kHorizontalScrollSemanticsActions |
+    static_cast<int32_t>(SemanticsAction::kScrollToOffset);
+
+/// The following actions are not user-initiated.
+constexpr int kSystemActions =
+    static_cast<int32_t>(SemanticsAction::kDidGainAccessibilityFocus) |
+    static_cast<int32_t>(SemanticsAction::kDidLoseAccessibilityFocus);
 
 /// C/C++ representation of `SemanticsRole` defined in
 /// `lib/ui/semantics.dart`.
@@ -68,48 +77,51 @@ enum class SemanticsRole : int32_t {
   kTab = 1,
   kTabBar = 2,
   kTabPanel = 3,
+  kDialog = 4,
+  kAlertDialog = 5,
+  kTable = 6,
+  kCell = 7,
+  kRow = 8,
+  kColumnHeader = 9,
+  kDragHandle = 10,
+  kSpinButton = 11,
+  kComboBox = 12,
+  kMenuBar = 13,
+  kMenu = 14,
+  kMenuItem = 15,
+  kMenuItemCheckbox = 16,
+  kMenuItemRadio = 17,
+  kList = 18,
+  kListItem = 19,
+  kForm = 20,
+  kTooltip = 21,
+  kLoadingSpinner = 22,
+  kProgressBar = 23,
+  kHotKey = 24,
+  kRadioGroup = 25,
+  kStatus = 26,
+  kAlert = 27,
+  kComplementary = 28,
+  kContentInfo = 29,
+  kMain = 30,
+  kNavigation = 31,
+  kRegion = 32,
+  kSlider = 33,
+  kListBox = 34,
+  kOption = 35,
 };
 
-/// C/C++ representation of `SemanticsFlags` defined in
+/// C/C++ representation of `SemanticsValidationResult` defined in
 /// `lib/ui/semantics.dart`.
-///\warning This must match the `SemanticsFlags` enum in
+///\warning This must match the `SemanticsValidationResult` enum in
 ///         `lib/ui/semantics.dart`.
 /// See also:
 ///   - file://./../../../lib/ui/semantics.dart
-enum class SemanticsFlags : int32_t {
-  kHasCheckedState = 1 << 0,
-  kIsChecked = 1 << 1,
-  kIsSelected = 1 << 2,
-  kIsButton = 1 << 3,
-  kIsTextField = 1 << 4,
-  kIsFocused = 1 << 5,
-  kHasEnabledState = 1 << 6,
-  kIsEnabled = 1 << 7,
-  kIsInMutuallyExclusiveGroup = 1 << 8,
-  kIsHeader = 1 << 9,
-  kIsObscured = 1 << 10,
-  kScopesRoute = 1 << 11,
-  kNamesRoute = 1 << 12,
-  kIsHidden = 1 << 13,
-  kIsImage = 1 << 14,
-  kIsLiveRegion = 1 << 15,
-  kHasToggledState = 1 << 16,
-  kIsToggled = 1 << 17,
-  kHasImplicitScrolling = 1 << 18,
-  kIsMultiline = 1 << 19,
-  kIsReadOnly = 1 << 20,
-  kIsFocusable = 1 << 21,
-  kIsLink = 1 << 22,
-  kIsSlider = 1 << 23,
-  kIsKeyboardKey = 1 << 24,
-  kIsCheckStateMixed = 1 << 25,
-  kHasExpandedState = 1 << 26,
-  kIsExpanded = 1 << 27,
-  kHasSelectedState = 1 << 28,
+enum class SemanticsValidationResult : int32_t {
+  kNone = 0,
+  kValid = 1,
+  kInvalid = 2,
 };
-
-const int kScrollableSemanticsFlags =
-    static_cast<int32_t>(SemanticsFlags::kHasImplicitScrolling);
 
 struct SemanticsNode {
   SemanticsNode();
@@ -119,13 +131,12 @@ struct SemanticsNode {
   ~SemanticsNode();
 
   bool HasAction(SemanticsAction action) const;
-  bool HasFlag(SemanticsFlags flag) const;
 
   // Whether this node is for embedded platform views.
   bool IsPlatformViewNode() const;
 
   int32_t id = 0;
-  int32_t flags = 0;
+  SemanticsFlags flags;
   int32_t actions = 0;
   int32_t maxValueLength = -1;
   int32_t currentValueLength = -1;
@@ -134,11 +145,12 @@ struct SemanticsNode {
   int32_t platformViewId = -1;
   int32_t scrollChildren = 0;
   int32_t scrollIndex = 0;
+  int32_t traversalParent = 0;
   double scrollPosition = std::nan("");
   double scrollExtentMax = std::nan("");
   double scrollExtentMin = std::nan("");
-  double elevation = 0.0;
-  double thickness = 0.0;
+  std::string minValue;
+  std::string maxValue;
   std::string identifier;
   std::string label;
   StringAttributes labelAttributes;
@@ -155,13 +167,17 @@ struct SemanticsNode {
 
   SkRect rect = SkRect::MakeEmpty();  // Local space, relative to parent.
   SkM44 transform = SkM44{};          // Identity
+  SkM44 hitTestTransform = SkM44{};   // Identity
   std::vector<int32_t> childrenInTraversalOrder;
   std::vector<int32_t> childrenInHitTestOrder;
   std::vector<int32_t> customAccessibilityActions;
   int32_t headingLevel = 0;
 
   std::string linkUrl;
-  SemanticsRole role;
+  SemanticsRole role = SemanticsRole::kNone;
+  SemanticsValidationResult validationResult = SemanticsValidationResult::kNone;
+  // A locale string in BCP 47 format
+  std::string locale;
 };
 
 // Contains semantic nodes that need to be updated.

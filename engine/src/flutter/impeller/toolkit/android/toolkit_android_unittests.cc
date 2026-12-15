@@ -7,22 +7,19 @@
 #include "impeller/toolkit/android/choreographer.h"
 #include "impeller/toolkit/android/hardware_buffer.h"
 #include "impeller/toolkit/android/proc_table.h"
-#include "impeller/toolkit/android/shadow_realm.h"
 #include "impeller/toolkit/android/surface_control.h"
 #include "impeller/toolkit/android/surface_transaction.h"
 
 namespace impeller::android::testing {
 
-#define DISABLE_ANDROID_PROC(name)                 \
-  struct Disable##name {                           \
-    Disable##name() {                              \
-      real_proc = GetMutableProcTable().name.proc; \
-      GetMutableProcTable().name.proc = nullptr;   \
-    }                                              \
-    ~Disable##name() {                             \
-      GetMutableProcTable().name.proc = real_proc; \
-    }                                              \
-    decltype(name)* real_proc;                     \
+#define DISABLE_ANDROID_PROC(name)                                    \
+  struct Disable##name {                                              \
+    Disable##name() {                                                 \
+      real_proc = GetMutableProcTable().name.proc;                    \
+      GetMutableProcTable().name.proc = nullptr;                      \
+    }                                                                 \
+    ~Disable##name() { GetMutableProcTable().name.proc = real_proc; } \
+    decltype(name)* real_proc;                                        \
   } disable##name;
 
 TEST(ToolkitAndroidTest, CanCreateProcTable) {
@@ -94,6 +91,33 @@ TEST(ToolkitAndroidTest, CanApplySurfaceTransaction) {
   event.Wait();
 }
 
+TEST(ToolkitAndroidTest,
+     BorrowedSurfaceTransactionInvokesPublishCallbackAndFiresOnComplete) {
+  if (!SurfaceTransaction::IsAvailableOnPlatform()) {
+    GTEST_SKIP() << "Surface controls are not supported on this platform.";
+  }
+  ASurfaceTransaction* raw_tx = GetProcTable().ASurfaceTransaction_create();
+  ASSERT_NE(raw_tx, nullptr);
+
+  bool published = false;
+  SurfaceTransaction borrowed_tx(raw_tx, [&]() {
+    // Native wrapper must release its reference before handing the transaction
+    // back to Java for application/closing.
+    EXPECT_FALSE(borrowed_tx.IsValid());
+    published = true;
+    GetProcTable().ASurfaceTransaction_apply(raw_tx);
+    GetProcTable().ASurfaceTransaction_delete(raw_tx);
+  });
+  ASSERT_TRUE(borrowed_tx.IsValid());
+  EXPECT_FALSE(published);
+
+  fml::AutoResetWaitableEvent on_complete;
+  ASSERT_TRUE(
+      borrowed_tx.Apply([&on_complete](auto) { on_complete.Signal(); }));
+  EXPECT_TRUE(published);
+  on_complete.Wait();
+}
+
 TEST(ToolkitAndroidTest, SurfacControlsAreAvailable) {
   if (!SurfaceControl::IsAvailableOnPlatform()) {
     GTEST_SKIP() << "Surface controls are not supported on this platform.";
@@ -133,20 +157,6 @@ TEST(ToolkitAndroidTest, CanPostAndWaitForFrameCallbacks) {
   ASSERT_TRUE(choreographer.PostFrameCallback(
       [&event](auto point) { event.Signal(); }));
   event.Wait();
-}
-
-TEST(ToolkitAndroidTest, ShouldDisableAHB) {
-  EXPECT_FALSE(
-      ShadowRealm::ShouldDisableAHBInternal("android-huawei", "30", 30));
-  EXPECT_FALSE(
-      ShadowRealm::ShouldDisableAHBInternal("something made up", "29", 29));
-
-  EXPECT_TRUE(
-      ShadowRealm::ShouldDisableAHBInternal("android-huawei", "29", 29));
-  EXPECT_TRUE(
-      ShadowRealm::ShouldDisableAHBInternal("something made up", "27", 29));
-  EXPECT_TRUE(
-      ShadowRealm::ShouldDisableAHBInternal("android-huawei", "garbage", 29));
 }
 
 }  // namespace impeller::android::testing

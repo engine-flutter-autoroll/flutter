@@ -3,29 +3,30 @@
 // found in the LICENSE file.
 
 import 'package:file/memory.dart';
+import 'package:file_testing/file_testing.dart';
 import 'package:flutter_tools/src/artifacts.dart';
 import 'package:flutter_tools/src/base/file_system.dart';
 import 'package:flutter_tools/src/base/logger.dart';
+import 'package:flutter_tools/src/base/platform.dart';
 import 'package:flutter_tools/src/convert.dart';
 import 'package:flutter_tools/src/localizations/gen_l10n.dart';
 import 'package:flutter_tools/src/localizations/gen_l10n_types.dart';
 import 'package:flutter_tools/src/localizations/localizations_utils.dart';
-import 'package:yaml/yaml.dart';
 
 import '../src/common.dart';
-import '../src/context.dart';
+import '../src/fake_process_manager.dart';
 
-const String defaultTemplateArbFileName = 'app_en.arb';
-const String defaultOutputFileString = 'output-localization-file.dart';
-const String defaultClassNameString = 'AppLocalizations';
-const String singleMessageArbFileString = '''
+const defaultTemplateArbFileName = 'app_en.arb';
+const defaultOutputFileString = 'output-localization-file.dart';
+const defaultClassNameString = 'AppLocalizations';
+const singleMessageArbFileString = '''
 {
   "title": "Title",
   "@title": {
     "description": "Title for the application."
   }
 }''';
-const String twoMessageArbFileString = '''
+const twoMessageArbFileString = '''
 {
   "title": "Title",
   "@title": {
@@ -36,19 +37,19 @@ const String twoMessageArbFileString = '''
     "description": "Subtitle for the application."
   }
 }''';
-const String esArbFileName = 'app_es.arb';
-const String singleEsMessageArbFileString = '''
+const esArbFileName = 'app_es.arb';
+const singleEsMessageArbFileString = '''
 {
   "title": "Título"
 }''';
-const String singleZhMessageArbFileString = '''
+const singleZhMessageArbFileString = '''
 {
   "title": "标题"
 }''';
-const String intlImportDartCode = '''
+const intlImportDartCode = '''
 import 'package:intl/intl.dart' as intl;
 ''';
-const String foundationImportDartCode = '''
+const foundationImportDartCode = '''
 import 'package:flutter/foundation.dart';
 ''';
 
@@ -69,10 +70,7 @@ void main() {
   late MemoryFileSystem fs;
   late BufferLogger logger;
   late Artifacts artifacts;
-  late ProcessManager processManager;
-  late String defaultL10nPathString;
-  late String syntheticPackagePath;
-  late String syntheticL10nPackagePath;
+  late String defaultL10nPath;
 
   LocalizationsGenerator setupLocalizations(
     Map<String, String> localeToArbFile, {
@@ -82,7 +80,6 @@ void main() {
     String? headerString,
     String? headerFile,
     String? untranslatedMessagesFile,
-    bool useSyntheticPackage = true,
     bool isFromYaml = false,
     bool usesNullableGetter = true,
     String? inputsAndOutputsListPath,
@@ -93,9 +90,11 @@ void main() {
     bool suppressWarnings = false,
     bool relaxSyntax = false,
     bool useNamedParameters = false,
+    bool useExplicitPluralValues = false,
     void Function(Directory)? setup,
+    FileSystem? fileSystem,
   }) {
-    final Directory l10nDirectory = fs.currentDirectory.childDirectory('lib').childDirectory('l10n')
+    final Directory l10nDirectory = (fileSystem ?? fs).directory(defaultL10nPath)
       ..createSync(recursive: true);
     for (final String locale in localeToArbFile.keys) {
       l10nDirectory.childFile('app_$locale.arb').writeAsStringSync(localeToArbFile[locale]!);
@@ -104,7 +103,7 @@ void main() {
       setup(l10nDirectory);
     }
     return LocalizationsGenerator(
-        fileSystem: fs,
+        fileSystem: fileSystem ?? fs,
         inputPathString: l10nDirectory.path,
         outputPathString: outputPathString ?? l10nDirectory.path,
         templateArbFileName: defaultTemplateArbFileName,
@@ -114,7 +113,6 @@ void main() {
         headerFile: headerFile,
         logger: logger,
         untranslatedMessagesFile: untranslatedMessagesFile,
-        useSyntheticPackage: useSyntheticPackage,
         inputsAndOutputsListPath: inputsAndOutputsListPath,
         usesNullableGetter: usesNullableGetter,
         preferredSupportedLocales: preferredSupportedLocales,
@@ -124,31 +122,31 @@ void main() {
         suppressWarnings: suppressWarnings,
         useRelaxedSyntax: relaxSyntax,
         useNamedParameters: useNamedParameters,
+        useExplicitPluralValues: useExplicitPluralValues,
+        projectPathString: (fileSystem ?? fs).currentDirectory.path,
       )
       ..loadResources()
       ..writeOutputFiles(isFromYaml: isFromYaml);
   }
 
   String getGeneratedFileContent({String? locale}) {
-    final String fileName =
-        locale == null ? 'output-localization-file.dart' : 'output-localization-file_$locale.dart';
-    return fs.file(fs.path.join(syntheticL10nPackagePath, fileName)).readAsStringSync();
+    final fileName = locale == null
+        ? 'output-localization-file.dart'
+        : 'output-localization-file_$locale.dart';
+    return fs.file(fs.path.join(defaultL10nPath, fileName)).readAsStringSync();
   }
 
   setUp(() {
     fs = MemoryFileSystem.test();
     logger = BufferLogger.test();
     artifacts = Artifacts.test();
-    processManager = FakeProcessManager.empty();
 
-    defaultL10nPathString = fs.path.join('lib', 'l10n');
-    syntheticPackagePath = fs.path.join('.dart_tool', 'flutter_gen');
-    syntheticL10nPackagePath = fs.path.join(syntheticPackagePath, 'gen_l10n');
+    defaultL10nPath = fs.path.join('lib', 'l10n');
     precacheLanguageAndRegionTags();
   });
 
   group('Setters', () {
-    testWithoutContext('setInputDirectory fails if the directory does not exist', () {
+    test('setInputDirectory fails if the directory does not exist', () {
       expect(
         () => LocalizationsGenerator.inputDirectoryFromPath(fs, 'lib', fs.directory('bogus')),
         throwsA(
@@ -161,7 +159,7 @@ void main() {
       );
     });
 
-    testWithoutContext('setting className fails if input string is empty', () {
+    test('setting className fails if input string is empty', () {
       _standardFlutterDirectoryL10nSetup(fs);
       expect(
         () => LocalizationsGenerator.classNameFromString(''),
@@ -175,15 +173,17 @@ void main() {
       );
     });
 
-    testWithoutContext('sets absolute path of the target Flutter project', () {
+    test('sets absolute path of the target Flutter project', () {
       // Set up project directory.
-      final Directory l10nDirectory = fs.currentDirectory
-        .childDirectory('absolute')
-        .childDirectory('path')
-        .childDirectory('to')
-        .childDirectory('flutter_project')
-        .childDirectory('lib')
-        .childDirectory('l10n')..createSync(recursive: true);
+      final Directory l10nDirectory =
+          fs.currentDirectory
+              .childDirectory('absolute')
+              .childDirectory('path')
+              .childDirectory('to')
+              .childDirectory('flutter_project')
+              .childDirectory('lib')
+              .childDirectory('l10n')
+            ..createSync(recursive: true);
       l10nDirectory
           .childFile(defaultTemplateArbFileName)
           .writeAsStringSync(singleMessageArbFileString);
@@ -194,8 +194,8 @@ void main() {
       LocalizationsGenerator(
           fileSystem: fs,
           projectPathString: flutterProjectPath,
-          inputPathString: defaultL10nPathString,
-          outputPathString: defaultL10nPathString,
+          inputPathString: defaultL10nPath,
+          outputPathString: defaultL10nPath,
           templateArbFileName: defaultTemplateArbFileName,
           outputFileString: defaultOutputFileString,
           classNameString: defaultClassNameString,
@@ -207,35 +207,23 @@ void main() {
       // Output files should be generated in the provided absolute path.
       expect(
         fs.isFileSync(
-          fs.path.join(
-            flutterProjectPath,
-            '.dart_tool',
-            'flutter_gen',
-            'gen_l10n',
-            'output-localization-file_en.dart',
-          ),
+          fs.path.join(flutterProjectPath, 'lib', 'l10n', 'output-localization-file_en.dart'),
         ),
         true,
       );
       expect(
         fs.isFileSync(
-          fs.path.join(
-            flutterProjectPath,
-            '.dart_tool',
-            'flutter_gen',
-            'gen_l10n',
-            'output-localization-file_es.dart',
-          ),
+          fs.path.join(flutterProjectPath, 'lib', 'l10n', 'output-localization-file_es.dart'),
         ),
         true,
       );
     });
 
-    testWithoutContext('throws error when directory at absolute path does not exist', () {
+    test('throws error when directory at absolute path does not exist', () {
       // Set up project directory.
-      final Directory l10nDirectory = fs.currentDirectory
-        .childDirectory('lib')
-        .childDirectory('l10n')..createSync(recursive: true);
+      final Directory l10nDirectory =
+          fs.currentDirectory.childDirectory('lib').childDirectory('l10n')
+            ..createSync(recursive: true);
       l10nDirectory
           .childFile(defaultTemplateArbFileName)
           .writeAsStringSync(singleMessageArbFileString);
@@ -246,8 +234,8 @@ void main() {
         () => LocalizationsGenerator(
           fileSystem: fs,
           projectPathString: 'absolute/path/to/flutter_project',
-          inputPathString: defaultL10nPathString,
-          outputPathString: defaultL10nPathString,
+          inputPathString: defaultL10nPath,
+          outputPathString: defaultL10nPath,
           templateArbFileName: defaultTemplateArbFileName,
           outputFileString: defaultOutputFileString,
           classNameString: defaultClassNameString,
@@ -263,7 +251,7 @@ void main() {
       );
     });
 
-    testWithoutContext('throws error when arb file does not exist', () {
+    test('throws error when arb file does not exist', () {
       // Set up project directory.
       fs.currentDirectory.childDirectory('lib').childDirectory('l10n').createSync(recursive: true);
 
@@ -272,8 +260,8 @@ void main() {
         () => LocalizationsGenerator(
           fileSystem: fs,
           projectPathString: './',
-          inputPathString: defaultL10nPathString,
-          outputPathString: defaultL10nPathString,
+          inputPathString: defaultL10nPath,
+          outputPathString: defaultL10nPath,
           templateArbFileName: defaultTemplateArbFileName,
           outputFileString: defaultOutputFileString,
           classNameString: defaultClassNameString,
@@ -294,7 +282,7 @@ void main() {
         _standardFlutterDirectoryL10nSetup(fs);
       });
 
-      testWithoutContext('fails on string with spaces', () {
+      test('fails on string with spaces', () {
         expect(
           () => LocalizationsGenerator.classNameFromString('String with spaces'),
           throwsA(
@@ -307,7 +295,7 @@ void main() {
         );
       });
 
-      testWithoutContext('fails on non-alphanumeric symbols', () {
+      test('fails on non-alphanumeric symbols', () {
         expect(
           () => LocalizationsGenerator.classNameFromString('TestClass@123'),
           throwsA(
@@ -320,7 +308,7 @@ void main() {
         );
       });
 
-      testWithoutContext('fails on camel-case', () {
+      test('fails on camel-case', () {
         expect(
           () => LocalizationsGenerator.classNameFromString('camelCaseClassName'),
           throwsA(
@@ -333,7 +321,7 @@ void main() {
         );
       });
 
-      testWithoutContext('fails when starting with a number', () {
+      test('fails when starting with a number', () {
         expect(
           () => LocalizationsGenerator.classNameFromString('123ClassName'),
           throwsA(
@@ -348,7 +336,7 @@ void main() {
     });
   });
 
-  testWithoutContext('correctly adds a headerString when it is set', () {
+  test('correctly adds a headerString when it is set', () {
     final LocalizationsGenerator generator = setupLocalizations(<String, String>{
       'en': singleMessageArbFileString,
       'es': singleEsMessageArbFileString,
@@ -356,7 +344,7 @@ void main() {
     expect(generator.header, '/// Sample header');
   });
 
-  testWithoutContext('correctly adds a headerFile when it is set', () {
+  test('correctly adds a headerFile when it is set', () {
     final LocalizationsGenerator generator = setupLocalizations(
       <String, String>{'en': singleMessageArbFileString, 'es': singleEsMessageArbFileString},
       headerFile: 'header.txt',
@@ -367,18 +355,18 @@ void main() {
     expect(generator.header, '/// Sample header in a text file');
   });
 
-  testWithoutContext('sets templateArbFileName with more than one underscore correctly', () {
+  test('sets templateArbFileName with more than one underscore correctly', () {
     setupLocalizations(<String, String>{
       'en': singleMessageArbFileString,
       'es': singleEsMessageArbFileString,
     });
-    final Directory outputDirectory = fs.directory(syntheticL10nPackagePath);
+    final Directory outputDirectory = fs.directory(defaultL10nPath);
     expect(outputDirectory.childFile('output-localization-file.dart').existsSync(), isTrue);
     expect(outputDirectory.childFile('output-localization-file_en.dart').existsSync(), isTrue);
     expect(outputDirectory.childFile('output-localization-file_es.dart').existsSync(), isTrue);
   });
 
-  testWithoutContext('filenames with invalid locales should not be recognized', () {
+  test('filenames with invalid locales should not be recognized', () {
     expect(
       () {
         // This attempts to create 'app_localizations_en_CA_foo.arb'.
@@ -397,58 +385,88 @@ void main() {
     );
   });
 
-  testWithoutContext(
-    'correctly creates an untranslated messages file (useSyntheticPackage = true)',
-    () {
-      final String untranslatedMessagesFilePath = fs.path.join(
-        'lib',
-        'l10n',
-        'unimplemented_message_translations.json',
-      );
-      setupLocalizations(<String, String>{
-        'en': twoMessageArbFileString,
-        'es': singleEsMessageArbFileString,
-      }, untranslatedMessagesFile: untranslatedMessagesFilePath);
-      final String unimplementedOutputString =
-          fs.file(untranslatedMessagesFilePath).readAsStringSync();
-      try {
-        // Since ARB file is essentially JSON, decoding it should not fail.
-        json.decode(unimplementedOutputString);
-      } on Exception {
-        fail('Parsing arb file should not fail');
-      }
-      expect(unimplementedOutputString, contains('es'));
-      expect(unimplementedOutputString, contains('subtitle'));
-    },
-  );
+  test('correctly creates an untranslated messages file', () {
+    final String untranslatedMessagesFilePath = fs.path.join(
+      'lib',
+      'l10n',
+      'unimplemented_message_translations.json',
+    );
+    setupLocalizations(<String, String>{
+      'en': twoMessageArbFileString,
+      'es': singleMessageArbFileString,
+    }, untranslatedMessagesFile: untranslatedMessagesFilePath);
+    final String unimplementedOutputString = fs
+        .file(untranslatedMessagesFilePath)
+        .readAsStringSync();
+    try {
+      // Since ARB file is essentially JSON, decoding it should not fail.
+      json.decode(unimplementedOutputString);
+    } on Exception {
+      fail('Parsing arb file should not fail');
+    }
+    expect(unimplementedOutputString, contains('es'));
+    expect(unimplementedOutputString, contains('subtitle'));
+  });
 
-  testWithoutContext(
-    'correctly creates an untranslated messages file (useSyntheticPackage = false)',
-    () {
-      final String untranslatedMessagesFilePath = fs.path.join(
-        'lib',
-        'l10n',
-        'unimplemented_message_translations.json',
-      );
-      setupLocalizations(
-        <String, String>{'en': twoMessageArbFileString, 'es': singleMessageArbFileString},
-        useSyntheticPackage: false,
-        untranslatedMessagesFile: untranslatedMessagesFilePath,
-      );
-      final String unimplementedOutputString =
-          fs.file(untranslatedMessagesFilePath).readAsStringSync();
-      try {
-        // Since ARB file is essentially JSON, decoding it should not fail.
-        json.decode(unimplementedOutputString);
-      } on Exception {
-        fail('Parsing arb file should not fail');
-      }
-      expect(unimplementedOutputString, contains('es'));
-      expect(unimplementedOutputString, contains('subtitle'));
-    },
-  );
+  test('does not include inherited keys in untranslated messages file', () {
+    final String untranslatedMessagesFilePath = fs.path.join(
+      'lib',
+      'l10n',
+      'unimplemented_message_translations.json',
+    );
+    setupLocalizations(<String, String>{
+      'en': twoMessageArbFileString,
+      'en_US': singleMessageArbFileString,
+    }, untranslatedMessagesFile: untranslatedMessagesFilePath);
+    final String unimplementedOutputString = fs
+        .file(untranslatedMessagesFilePath)
+        .readAsStringSync();
+    try {
+      json.decode(unimplementedOutputString);
+    } on Exception {
+      fail('Parsing arb file should not fail');
+    }
+    // en_US misses 'subtitle', but it is present in 'en' (base/template).
+    // So it should NOT be in the untranslated messages file.
+    expect(unimplementedOutputString, isNot(contains('en_US')));
+    expect(unimplementedOutputString, isNot(contains('subtitle')));
+  });
 
-  testWithoutContext('untranslated messages suggestion is printed when translation is missing: '
+  test('correctly creates an untranslated messages file when project directory is '
+      'not the current directory', () {
+    // Regression test for https://github.com/flutter/flutter/issues/174205
+    final String untranslatedMessagesFilePath = fs.path.join(
+      'lib',
+      'l10n',
+      'unimplemented_message_translations.json',
+    );
+
+    final Directory projectRoot = fs.directory('/my/project/root/')..createSync(recursive: true);
+    final Directory current = fs.currentDirectory;
+    try {
+      fs.currentDirectory = projectRoot;
+      _standardFlutterDirectoryL10nSetup(fs);
+    } finally {
+      fs.currentDirectory = current;
+    }
+    final generator =
+        LocalizationsGenerator(
+            fileSystem: fs,
+            inputPathString: defaultL10nPath,
+            outputPathString: defaultL10nPath,
+            templateArbFileName: defaultTemplateArbFileName,
+            outputFileString: defaultOutputFileString,
+            classNameString: defaultClassNameString,
+            logger: logger,
+            projectPathString: projectRoot.path,
+            untranslatedMessagesFile: untranslatedMessagesFilePath,
+          )
+          ..loadResources()
+          ..writeOutputFiles();
+    expect(generator.untranslatedMessagesFile, exists);
+  });
+
+  test('untranslated messages suggestion is printed when translation is missing: '
       'command line message', () {
     setupLocalizations(<String, String>{
       'en': twoMessageArbFileString,
@@ -464,7 +482,7 @@ void main() {
     );
   });
 
-  testWithoutContext('untranslated messages suggestion is printed when translation is missing: '
+  test('untranslated messages suggestion is printed when translation is missing: '
       'l10n.yaml message', () {
     setupLocalizations(<String, String>{
       'en': twoMessageArbFileString,
@@ -477,7 +495,7 @@ void main() {
     expect(logger.statusText, contains('untranslated-messages-file: desiredFileName.txt'));
   });
 
-  testWithoutContext('unimplemented messages suggestion is not printed when all messages '
+  test('unimplemented messages suggestion is not printed when all messages '
       'are fully translated', () {
     setupLocalizations(<String, String>{
       'en': twoMessageArbFileString,
@@ -486,7 +504,7 @@ void main() {
     expect(logger.statusText, equals(''));
   });
 
-  testWithoutContext('untranslated messages file included in generated JSON list of outputs', () {
+  test('untranslated messages file included in generated JSON list of outputs', () {
     final String untranslatedMessagesFilePath = fs.path.join(
       'lib',
       'l10n',
@@ -495,47 +513,42 @@ void main() {
     setupLocalizations(
       <String, String>{'en': twoMessageArbFileString, 'es': singleEsMessageArbFileString},
       untranslatedMessagesFile: untranslatedMessagesFilePath,
-      inputsAndOutputsListPath: syntheticL10nPackagePath,
+      inputsAndOutputsListPath: defaultL10nPath,
     );
     final File inputsAndOutputsList = fs.file(
-      fs.path.join(syntheticL10nPackagePath, 'gen_l10n_inputs_and_outputs.json'),
+      fs.path.join(defaultL10nPath, 'gen_l10n_inputs_and_outputs.json'),
     );
     expect(inputsAndOutputsList.existsSync(), isTrue);
-    final Map<String, dynamic> jsonResult =
-        json.decode(inputsAndOutputsList.readAsStringSync()) as Map<String, dynamic>;
+    final jsonResult = json.decode(inputsAndOutputsList.readAsStringSync()) as Map<String, dynamic>;
     expect(jsonResult.containsKey('outputs'), isTrue);
-    final List<dynamic> outputList = jsonResult['outputs'] as List<dynamic>;
+    final outputList = jsonResult['outputs'] as List<dynamic>;
     expect(outputList, contains(contains('unimplemented_message_translations.json')));
   });
 
-  testWithoutContext('uses inputPathString as outputPathString when the outputPathString is '
-      'null while not using the synthetic package option', () {
+  test('uses inputPathString as outputPathString when the outputPathString is null', () {
     _standardFlutterDirectoryL10nSetup(fs);
     LocalizationsGenerator(
         fileSystem: fs,
-        inputPathString: defaultL10nPathString,
+        inputPathString: defaultL10nPath,
         // outputPathString is intentionally not defined
         templateArbFileName: defaultTemplateArbFileName,
         outputFileString: defaultOutputFileString,
         classNameString: defaultClassNameString,
-        useSyntheticPackage: false,
         logger: logger,
+        projectPathString: fs.currentDirectory.path,
       )
       ..loadResources()
       ..writeOutputFiles();
 
-    final Directory outputDirectory = fs.directory('lib').childDirectory('l10n');
+    final Directory outputDirectory = fs.directory(defaultL10nPath);
     expect(outputDirectory.childFile('output-localization-file.dart').existsSync(), isTrue);
     expect(outputDirectory.childFile('output-localization-file_en.dart').existsSync(), isTrue);
     expect(outputDirectory.childFile('output-localization-file_es.dart').existsSync(), isTrue);
   });
 
-  testWithoutContext('correctly generates output files in non-default output directory if it '
-      'already exists while not using the synthetic package option', () {
-    final Directory l10nDirectory = fs.currentDirectory.childDirectory('lib').childDirectory('l10n')
+  test('correctly generates output files in non-default output directory if it already exists', () {
+    final Directory l10nDirectory = fs.currentDirectory.childDirectory(defaultL10nPath)
       ..createSync(recursive: true);
-    // Create the directory 'lib/l10n/output'.
-    l10nDirectory.childDirectory('output');
 
     l10nDirectory
         .childFile(defaultTemplateArbFileName)
@@ -544,55 +557,48 @@ void main() {
 
     LocalizationsGenerator(
         fileSystem: fs,
-        inputPathString: defaultL10nPathString,
+        inputPathString: defaultL10nPath,
         outputPathString: fs.path.join('lib', 'l10n', 'output'),
         templateArbFileName: defaultTemplateArbFileName,
         outputFileString: defaultOutputFileString,
         classNameString: defaultClassNameString,
-        useSyntheticPackage: false,
         logger: logger,
+        projectPathString: fs.currentDirectory.path,
       )
       ..loadResources()
       ..writeOutputFiles();
 
-    final Directory outputDirectory = fs
-        .directory('lib')
-        .childDirectory('l10n')
-        .childDirectory('output');
+    final Directory outputDirectory = fs.directory(defaultL10nPath).childDirectory('output');
     expect(outputDirectory.existsSync(), isTrue);
     expect(outputDirectory.childFile('output-localization-file.dart').existsSync(), isTrue);
     expect(outputDirectory.childFile('output-localization-file_en.dart').existsSync(), isTrue);
     expect(outputDirectory.childFile('output-localization-file_es.dart').existsSync(), isTrue);
   });
 
-  testWithoutContext('correctly creates output directory if it does not exist and writes files '
-      'in it while not using the synthetic package option', () {
+  test('correctly creates output directory if it does not exist and writes files in it', () {
     _standardFlutterDirectoryL10nSetup(fs);
 
     LocalizationsGenerator(
         fileSystem: fs,
-        inputPathString: defaultL10nPathString,
+        inputPathString: defaultL10nPath,
         outputPathString: fs.path.join('lib', 'l10n', 'output'),
         templateArbFileName: defaultTemplateArbFileName,
         outputFileString: defaultOutputFileString,
         classNameString: defaultClassNameString,
-        useSyntheticPackage: false,
         logger: logger,
+        projectPathString: fs.currentDirectory.path,
       )
       ..loadResources()
       ..writeOutputFiles();
 
-    final Directory outputDirectory = fs
-        .directory('lib')
-        .childDirectory('l10n')
-        .childDirectory('output');
+    final Directory outputDirectory = fs.directory(defaultL10nPath).childDirectory('output');
     expect(outputDirectory.existsSync(), isTrue);
     expect(outputDirectory.childFile('output-localization-file.dart').existsSync(), isTrue);
     expect(outputDirectory.childFile('output-localization-file_en.dart').existsSync(), isTrue);
     expect(outputDirectory.childFile('output-localization-file_es.dart').existsSync(), isTrue);
   });
 
-  testWithoutContext('generates nullable localizations class getter via static `of` method '
+  test('generates nullable localizations class getter via static `of` method '
       'by default', () {
     final LocalizationsGenerator generator = setupLocalizations(<String, String>{
       'en': singleMessageArbFileString,
@@ -613,63 +619,82 @@ void main() {
     );
   });
 
-  testWithoutContext(
-    'can generate non-nullable localizations class getter via static `of` method ',
-    () {
-      final LocalizationsGenerator generator = setupLocalizations(<String, String>{
-        'en': singleMessageArbFileString,
-        'es': singleEsMessageArbFileString,
-      }, usesNullableGetter: false);
-      expect(generator.outputDirectory.existsSync(), isTrue);
-      expect(
-        generator.outputDirectory.childFile('output-localization-file.dart').existsSync(),
-        isTrue,
-      );
-      expect(
-        generator.outputDirectory.childFile('output-localization-file.dart').readAsStringSync(),
-        contains('static AppLocalizations of(BuildContext context)'),
-      );
-      expect(
-        generator.outputDirectory.childFile('output-localization-file.dart').readAsStringSync(),
-        contains('return Localizations.of<AppLocalizations>(context, AppLocalizations)!;'),
-      );
-    },
-  );
+  test('can generate non-nullable localizations class getter via static `of` method ', () {
+    final LocalizationsGenerator generator = setupLocalizations(<String, String>{
+      'en': singleMessageArbFileString,
+      'es': singleEsMessageArbFileString,
+    }, usesNullableGetter: false);
+    expect(generator.outputDirectory.existsSync(), isTrue);
+    expect(
+      generator.outputDirectory.childFile('output-localization-file.dart').existsSync(),
+      isTrue,
+    );
+    expect(
+      generator.outputDirectory.childFile('output-localization-file.dart').readAsStringSync(),
+      contains('static AppLocalizations of(BuildContext context)'),
+    );
+    expect(
+      generator.outputDirectory.childFile('output-localization-file.dart').readAsStringSync(),
+      contains('return Localizations.of<AppLocalizations>(context, AppLocalizations)!;'),
+    );
+  });
 
-  testWithoutContext('creates list of inputs and outputs when file path is specified', () {
+  test('creates list of inputs and outputs when file path is specified', () {
     setupLocalizations(<String, String>{
       'en': singleMessageArbFileString,
       'es': singleEsMessageArbFileString,
-    }, inputsAndOutputsListPath: syntheticL10nPackagePath);
+    }, inputsAndOutputsListPath: defaultL10nPath);
     final File inputsAndOutputsList = fs.file(
-      fs.path.join(syntheticL10nPackagePath, 'gen_l10n_inputs_and_outputs.json'),
+      fs.path.join(defaultL10nPath, 'gen_l10n_inputs_and_outputs.json'),
     );
     expect(inputsAndOutputsList.existsSync(), isTrue);
 
-    final Map<String, dynamic> jsonResult =
-        json.decode(inputsAndOutputsList.readAsStringSync()) as Map<String, dynamic>;
+    final jsonResult = json.decode(inputsAndOutputsList.readAsStringSync()) as Map<String, dynamic>;
     expect(jsonResult.containsKey('inputs'), isTrue);
-    final List<dynamic> inputList = jsonResult['inputs'] as List<dynamic>;
+    final inputList = jsonResult['inputs'] as List<dynamic>;
     expect(inputList, contains(fs.path.absolute('lib', 'l10n', 'app_en.arb')));
     expect(inputList, contains(fs.path.absolute('lib', 'l10n', 'app_es.arb')));
 
     expect(jsonResult.containsKey('outputs'), isTrue);
-    final List<dynamic> outputList = jsonResult['outputs'] as List<dynamic>;
+    final outputList = jsonResult['outputs'] as List<dynamic>;
     expect(
       outputList,
-      contains(fs.path.absolute(syntheticL10nPackagePath, 'output-localization-file.dart')),
+      contains(fs.path.absolute(defaultL10nPath, 'output-localization-file.dart')),
     );
     expect(
       outputList,
-      contains(fs.path.absolute(syntheticL10nPackagePath, 'output-localization-file_en.dart')),
+      contains(fs.path.absolute(defaultL10nPath, 'output-localization-file_en.dart')),
     );
     expect(
       outputList,
-      contains(fs.path.absolute(syntheticL10nPackagePath, 'output-localization-file_es.dart')),
+      contains(fs.path.absolute(defaultL10nPath, 'output-localization-file_es.dart')),
     );
   });
 
-  testWithoutContext('setting both a headerString and a headerFile should fail', () {
+  test('generates normalized input & output file paths', () {
+    const Platform platform = LocalPlatform();
+    final FileSystem fs = MemoryFileSystem.test(
+      style: platform.isWindows ? FileSystemStyle.windows : FileSystemStyle.posix,
+    );
+    setupLocalizations(
+      <String, String>{'en': singleMessageArbFileString, 'es': singleEsMessageArbFileString},
+      fileSystem: fs,
+      inputsAndOutputsListPath: defaultL10nPath,
+    );
+    final File inputsAndOutputsList = fs.file(
+      fs.path.join(defaultL10nPath, 'gen_l10n_inputs_and_outputs.json'),
+    );
+    expect(inputsAndOutputsList.existsSync(), isTrue);
+
+    final jsonResult = json.decode(inputsAndOutputsList.readAsStringSync()) as Map<String, Object?>;
+    final oppositeSeparator = platform.isWindows ? '/' : r'\';
+    final inputList = jsonResult['inputs']! as List<Object?>;
+    expect(inputList, everyElement(isNot(contains(oppositeSeparator))));
+    final outputList = jsonResult['outputs']! as List<Object?>;
+    expect(outputList, everyElement(isNot(contains(oppositeSeparator))));
+  });
+
+  test('setting both a headerString and a headerFile should fail', () {
     expect(
       () {
         setupLocalizations(
@@ -693,7 +718,7 @@ void main() {
     );
   });
 
-  testWithoutContext('setting a headerFile that does not exist should fail', () {
+  test('setting a headerFile that does not exist should fail', () {
     expect(
       () {
         setupLocalizations(<String, String>{
@@ -712,7 +737,7 @@ void main() {
   });
 
   group('generateLocalizations', () {
-    testWithoutContext('works even if CWD does not have a pubspec.yaml', () async {
+    test('works even if CWD does not have a pubspec.yaml', () async {
       final Directory projectDir = fs.currentDirectory.childDirectory('project')
         ..createSync(recursive: true);
       final Directory l10nDirectory = projectDir.childDirectory('lib').childDirectory('l10n')
@@ -735,20 +760,19 @@ flutter:
       await generateLocalizations(
         fileSystem: fs,
         options: LocalizationOptions(
-          arbDir: Uri.directory(defaultL10nPathString).path,
-          outputDir: Uri.directory(defaultL10nPathString, windows: false).path,
+          arbDir: Uri.directory(defaultL10nPath).path,
+          outputDir: Uri.directory(defaultL10nPath, windows: false).path,
           templateArbFile: Uri.file(defaultTemplateArbFileName, windows: false).path,
-          syntheticPackage: false,
         ),
         logger: logger,
         projectDir: projectDir,
         dependenciesDir: fs.currentDirectory,
         artifacts: artifacts,
-        processManager: processManager,
+        processManager: FakeProcessManager.any(),
       );
     });
 
-    testWithoutContext('other logs from flutter_tools does not affect gen-l10n', () async {
+    test('other logs from flutter_tools does not affect gen-l10n', () async {
       _standardFlutterDirectoryL10nSetup(fs);
 
       final Logger logger = BufferLogger.test();
@@ -758,32 +782,30 @@ flutter:
       await generateLocalizations(
         fileSystem: fs,
         options: LocalizationOptions(
-          arbDir: Uri.directory(defaultL10nPathString).path,
-          outputDir: Uri.directory(defaultL10nPathString, windows: false).path,
+          arbDir: Uri.directory(defaultL10nPath).path,
+          outputDir: Uri.directory(defaultL10nPath, windows: false).path,
           templateArbFile: Uri.file(defaultTemplateArbFileName, windows: false).path,
-          syntheticPackage: false,
         ),
         logger: logger,
         projectDir: fs.currentDirectory,
         dependenciesDir: fs.currentDirectory,
         artifacts: artifacts,
-        processManager: processManager,
+        processManager: FakeProcessManager.any(),
       );
     });
 
-    testWithoutContext('forwards arguments correctly', () async {
+    test('forwards arguments correctly', () async {
       _standardFlutterDirectoryL10nSetup(fs);
-      final LocalizationOptions options = LocalizationOptions(
+      final options = LocalizationOptions(
         header: 'HEADER',
-        arbDir: Uri.directory(defaultL10nPathString).path,
+        arbDir: Uri.directory(defaultL10nPath).path,
         useDeferredLoading: true,
         outputClass: 'Foo',
         outputLocalizationFile: Uri.file('bar.dart', windows: false).path,
-        outputDir: Uri.directory(defaultL10nPathString, windows: false).path,
+        outputDir: Uri.directory(defaultL10nPath, windows: false).path,
         preferredSupportedLocales: <String>['es'],
         templateArbFile: Uri.file(defaultTemplateArbFileName, windows: false).path,
         untranslatedMessagesFile: Uri.file('untranslated', windows: false).path,
-        syntheticPackage: false,
         requiredResourceAttributes: true,
         nullableGetter: false,
       );
@@ -796,7 +818,7 @@ flutter:
         projectDir: fs.currentDirectory,
         dependenciesDir: fs.currentDirectory,
         artifacts: artifacts,
-        processManager: processManager,
+        processManager: FakeProcessManager.any(),
       );
 
       expect(generator.inputDirectory.path, '/lib/l10n/');
@@ -808,10 +830,9 @@ flutter:
       expect(generator.header, 'HEADER');
       expect(generator.useDeferredLoading, isTrue);
       expect(generator.inputsAndOutputsListFile?.path, '/gen_l10n_inputs_and_outputs.json');
-      expect(generator.useSyntheticPackage, isFalse);
-      expect(generator.projectDirectory?.path, '/');
+      expect(generator.projectDirectory.path, '/');
       expect(generator.areResourceAttributesRequired, isTrue);
-      expect(generator.untranslatedMessagesFile?.path, 'untranslated');
+      expect(generator.untranslatedMessagesFile?.path, '/untranslated');
       expect(generator.usesNullableGetter, isFalse);
 
       // Just validate one file.
@@ -834,7 +855,7 @@ class FooEn extends Foo {
 ''');
     });
 
-    testUsingContext('throws exception on missing flutter: generate: true flag', () async {
+    test('throws exception on missing flutter: generate: true flag', () async {
       _standardFlutterDirectoryL10nSetup(fs);
 
       // Missing flutter: generate: true should throw exception.
@@ -845,7 +866,7 @@ flutter:
   uses-material-design: true
 ''');
 
-      final LocalizationOptions options = LocalizationOptions(
+      final options = LocalizationOptions(
         header: 'HEADER',
         headerFile: Uri.file('header', windows: false).path,
         arbDir: Uri.file('arb', windows: false).path,
@@ -865,7 +886,7 @@ flutter:
           projectDir: fs.currentDirectory,
           dependenciesDir: fs.currentDirectory,
           artifacts: artifacts,
-          processManager: processManager,
+          processManager: FakeProcessManager.any(),
         ),
         throwsToolExit(
           message:
@@ -875,7 +896,7 @@ flutter:
       );
     });
 
-    testUsingContext('uses the same line terminator as pubspec.yaml', () async {
+    test('uses the same line terminator as pubspec.yaml', () async {
       _standardFlutterDirectoryL10nSetup(fs);
 
       fs.file('pubspec.yaml')
@@ -885,7 +906,7 @@ flutter:\r
   generate: true\r
 ''');
 
-      final LocalizationOptions options = LocalizationOptions(
+      final options = LocalizationOptions(
         arbDir: fs.path.join('lib', 'l10n'),
         outputClass: defaultClassNameString,
         outputLocalizationFile: defaultOutputFileString,
@@ -897,29 +918,28 @@ flutter:\r
         projectDir: fs.currentDirectory,
         dependenciesDir: fs.currentDirectory,
         artifacts: artifacts,
-        processManager: processManager,
+        processManager: FakeProcessManager.any(),
       );
       final String content = getGeneratedFileContent(locale: 'en');
       expect(content, contains('\r\n'));
     });
 
-    testWithoutContext('blank lines generated nicely', () async {
+    test('blank lines generated nicely', () async {
       _standardFlutterDirectoryL10nSetup(fs);
 
       // Test without headers.
       await generateLocalizations(
         fileSystem: fs,
         options: LocalizationOptions(
-          arbDir: Uri.directory(defaultL10nPathString).path,
-          outputDir: Uri.directory(defaultL10nPathString, windows: false).path,
+          arbDir: Uri.directory(defaultL10nPath).path,
+          outputDir: Uri.directory(defaultL10nPath, windows: false).path,
           templateArbFile: Uri.file(defaultTemplateArbFileName, windows: false).path,
-          syntheticPackage: false,
         ),
         logger: BufferLogger.test(),
         projectDir: fs.currentDirectory,
         dependenciesDir: fs.currentDirectory,
         artifacts: artifacts,
-        processManager: processManager,
+        processManager: FakeProcessManager.any(),
       );
 
       expect(fs.file('/lib/l10n/app_localizations_en.dart').readAsStringSync(), '''
@@ -943,16 +963,15 @@ class AppLocalizationsEn extends AppLocalizations {
         fileSystem: fs,
         options: LocalizationOptions(
           header: 'HEADER',
-          arbDir: Uri.directory(defaultL10nPathString).path,
-          outputDir: Uri.directory(defaultL10nPathString, windows: false).path,
+          arbDir: Uri.directory(defaultL10nPath).path,
+          outputDir: Uri.directory(defaultL10nPath, windows: false).path,
           templateArbFile: Uri.file(defaultTemplateArbFileName, windows: false).path,
-          syntheticPackage: false,
         ),
         logger: logger,
         projectDir: fs.currentDirectory,
         dependenciesDir: fs.currentDirectory,
         artifacts: artifacts,
-        processManager: processManager,
+        processManager: FakeProcessManager.any(),
       );
 
       expect(fs.file('/lib/l10n/app_localizations_en.dart').readAsStringSync(), '''
@@ -973,145 +992,183 @@ class AppLocalizationsEn extends AppLocalizations {
 }
 ''');
     });
+
+    test('throws ToolExit when dart format fails', () async {
+      _standardFlutterDirectoryL10nSetup(fs);
+      final processManager = FakeProcessManager.list(<FakeCommand>[
+        const FakeCommand(
+          command: <String>[
+            'Artifact.engineDartBinary',
+            'format',
+            '/lib/l10n/app_localizations_en.dart',
+            '/lib/l10n/app_localizations_es.dart',
+            '/lib/l10n/app_localizations.dart',
+          ],
+          exitCode: 65,
+          stdout: 'Formatted no files in 0.00 seconds.',
+          stderr: 'Could not format because the source could not be parsed.',
+        ),
+      ]);
+
+      await expectLater(
+        generateLocalizations(
+          fileSystem: fs,
+          options: LocalizationOptions(
+            arbDir: Uri.directory(defaultL10nPath).path,
+            outputDir: Uri.directory(defaultL10nPath, windows: false).path,
+            templateArbFile: Uri.file(defaultTemplateArbFileName, windows: false).path,
+          ),
+          logger: BufferLogger.test(),
+          projectDir: fs.currentDirectory,
+          dependenciesDir: fs.currentDirectory,
+          artifacts: artifacts,
+          processManager: processManager,
+        ),
+        throwsToolExit(
+          message: '''
+`dart format` failed with exit code 65
+
+stdout:
+Formatted no files in 0.00 seconds.
+
+stderr:
+Could not format because the source could not be parsed.''',
+        ),
+      );
+      expect(processManager, hasNoRemainingExpectations);
+    });
   });
 
   group('loadResources', () {
-    testWithoutContext(
-      'correctly initializes supportedLocales and supportedLanguageCodes properties',
-      () {
-        _standardFlutterDirectoryL10nSetup(fs);
+    test('correctly initializes supportedLocales and supportedLanguageCodes properties', () {
+      _standardFlutterDirectoryL10nSetup(fs);
 
-        final LocalizationsGenerator generator = LocalizationsGenerator(
-          fileSystem: fs,
-          inputPathString: defaultL10nPathString,
-          outputPathString: defaultL10nPathString,
-          templateArbFileName: defaultTemplateArbFileName,
-          outputFileString: defaultOutputFileString,
-          classNameString: defaultClassNameString,
-          logger: logger,
-        )..loadResources();
+      final generator = LocalizationsGenerator(
+        fileSystem: fs,
+        inputPathString: defaultL10nPath,
+        outputPathString: defaultL10nPath,
+        templateArbFileName: defaultTemplateArbFileName,
+        outputFileString: defaultOutputFileString,
+        classNameString: defaultClassNameString,
+        logger: logger,
+        projectPathString: fs.currentDirectory.path,
+      )..loadResources();
 
-        expect(generator.supportedLocales.contains(LocaleInfo.fromString('en')), true);
-        expect(generator.supportedLocales.contains(LocaleInfo.fromString('es')), true);
-      },
-    );
+      expect(generator.supportedLocales.contains(LocaleInfo.fromString('en')), true);
+      expect(generator.supportedLocales.contains(LocaleInfo.fromString('es')), true);
+    });
 
-    testWithoutContext(
-      'correctly sorts supportedLocales and supportedLanguageCodes alphabetically',
-      () {
-        final Directory l10nDirectory = fs.currentDirectory
-          .childDirectory('lib')
-          .childDirectory('l10n')..createSync(recursive: true);
-        // Write files in non-alphabetical order so that read performs in that order
-        l10nDirectory.childFile('app_zh.arb').writeAsStringSync(singleZhMessageArbFileString);
-        l10nDirectory.childFile('app_es.arb').writeAsStringSync(singleEsMessageArbFileString);
-        l10nDirectory.childFile('app_en.arb').writeAsStringSync(singleMessageArbFileString);
-
-        final LocalizationsGenerator generator = LocalizationsGenerator(
-          fileSystem: fs,
-          inputPathString: defaultL10nPathString,
-          outputPathString: defaultL10nPathString,
-          templateArbFileName: defaultTemplateArbFileName,
-          outputFileString: defaultOutputFileString,
-          classNameString: defaultClassNameString,
-          logger: logger,
-        )..loadResources();
-
-        expect(generator.supportedLocales.first, LocaleInfo.fromString('en'));
-        expect(generator.supportedLocales.elementAt(1), LocaleInfo.fromString('es'));
-        expect(generator.supportedLocales.elementAt(2), LocaleInfo.fromString('zh'));
-      },
-    );
-
-    testWithoutContext(
-      'adds preferred locales to the top of supportedLocales and supportedLanguageCodes',
-      () {
-        final Directory l10nDirectory = fs.currentDirectory
-          .childDirectory('lib')
-          .childDirectory('l10n')..createSync(recursive: true);
-        l10nDirectory.childFile('app_en.arb').writeAsStringSync(singleMessageArbFileString);
-        l10nDirectory.childFile('app_es.arb').writeAsStringSync(singleEsMessageArbFileString);
-        l10nDirectory.childFile('app_zh.arb').writeAsStringSync(singleZhMessageArbFileString);
-
-        const List<String> preferredSupportedLocale = <String>['zh', 'es'];
-        final LocalizationsGenerator generator = LocalizationsGenerator(
-          fileSystem: fs,
-          inputPathString: defaultL10nPathString,
-          outputPathString: defaultL10nPathString,
-          templateArbFileName: defaultTemplateArbFileName,
-          outputFileString: defaultOutputFileString,
-          classNameString: defaultClassNameString,
-          preferredSupportedLocales: preferredSupportedLocale,
-          logger: logger,
-        )..loadResources();
-
-        expect(generator.supportedLocales.first, LocaleInfo.fromString('zh'));
-        expect(generator.supportedLocales.elementAt(1), LocaleInfo.fromString('es'));
-        expect(generator.supportedLocales.elementAt(2), LocaleInfo.fromString('en'));
-      },
-    );
-
-    testWithoutContext(
-      'throws an error attempting to add preferred locales when there is no corresponding arb file for that locale',
-      () {
-        final Directory l10nDirectory = fs.currentDirectory
-          .childDirectory('lib')
-          .childDirectory('l10n')..createSync(recursive: true);
-        l10nDirectory.childFile('app_en.arb').writeAsStringSync(singleMessageArbFileString);
-        l10nDirectory.childFile('app_es.arb').writeAsStringSync(singleEsMessageArbFileString);
-        l10nDirectory.childFile('app_zh.arb').writeAsStringSync(singleZhMessageArbFileString);
-
-        const List<String> preferredSupportedLocale = <String>['am', 'es'];
-        expect(
-          () {
-            LocalizationsGenerator(
-              fileSystem: fs,
-              inputPathString: defaultL10nPathString,
-              outputPathString: defaultL10nPathString,
-              templateArbFileName: defaultTemplateArbFileName,
-              outputFileString: defaultOutputFileString,
-              classNameString: defaultClassNameString,
-              preferredSupportedLocales: preferredSupportedLocale,
-              logger: logger,
-            ).loadResources();
-          },
-          throwsA(
-            isA<L10nException>().having(
-              (L10nException e) => e.message,
-              'message',
-              contains("The preferred supported locale, 'am', cannot be added."),
-            ),
-          ),
-        );
-      },
-    );
-
-    testWithoutContext('correctly sorts arbPathString alphabetically', () {
-      final Directory l10nDirectory = fs.currentDirectory
-        .childDirectory('lib')
-        .childDirectory('l10n')..createSync(recursive: true);
+    test('correctly sorts supportedLocales and supportedLanguageCodes alphabetically', () {
+      final Directory l10nDirectory =
+          fs.currentDirectory.childDirectory('lib').childDirectory('l10n')
+            ..createSync(recursive: true);
       // Write files in non-alphabetical order so that read performs in that order
       l10nDirectory.childFile('app_zh.arb').writeAsStringSync(singleZhMessageArbFileString);
       l10nDirectory.childFile('app_es.arb').writeAsStringSync(singleEsMessageArbFileString);
       l10nDirectory.childFile('app_en.arb').writeAsStringSync(singleMessageArbFileString);
 
-      final LocalizationsGenerator generator = LocalizationsGenerator(
+      final generator = LocalizationsGenerator(
         fileSystem: fs,
-        inputPathString: defaultL10nPathString,
-        outputPathString: defaultL10nPathString,
+        inputPathString: defaultL10nPath,
+        outputPathString: defaultL10nPath,
         templateArbFileName: defaultTemplateArbFileName,
         outputFileString: defaultOutputFileString,
         classNameString: defaultClassNameString,
         logger: logger,
+        projectPathString: fs.currentDirectory.path,
       )..loadResources();
 
-      expect(generator.arbPathStrings.first, fs.path.join('lib', 'l10n', 'app_en.arb'));
-      expect(generator.arbPathStrings.elementAt(1), fs.path.join('lib', 'l10n', 'app_es.arb'));
-      expect(generator.arbPathStrings.elementAt(2), fs.path.join('lib', 'l10n', 'app_zh.arb'));
+      expect(generator.supportedLocales.first, LocaleInfo.fromString('en'));
+      expect(generator.supportedLocales.elementAt(1), LocaleInfo.fromString('es'));
+      expect(generator.supportedLocales.elementAt(2), LocaleInfo.fromString('zh'));
     });
 
-    testWithoutContext('correctly parses @@locale property in arb file', () {
-      const String arbFileWithEnLocale = '''
+    test('adds preferred locales to the top of supportedLocales and supportedLanguageCodes', () {
+      final Directory l10nDirectory =
+          fs.currentDirectory.childDirectory('lib').childDirectory('l10n')
+            ..createSync(recursive: true);
+      l10nDirectory.childFile('app_en.arb').writeAsStringSync(singleMessageArbFileString);
+      l10nDirectory.childFile('app_es.arb').writeAsStringSync(singleEsMessageArbFileString);
+      l10nDirectory.childFile('app_zh.arb').writeAsStringSync(singleZhMessageArbFileString);
+
+      const preferredSupportedLocale = <String>['zh', 'es'];
+      final generator = LocalizationsGenerator(
+        fileSystem: fs,
+        inputPathString: defaultL10nPath,
+        outputPathString: defaultL10nPath,
+        templateArbFileName: defaultTemplateArbFileName,
+        outputFileString: defaultOutputFileString,
+        classNameString: defaultClassNameString,
+        preferredSupportedLocales: preferredSupportedLocale,
+        logger: logger,
+        projectPathString: fs.currentDirectory.path,
+      )..loadResources();
+
+      expect(generator.supportedLocales.first, LocaleInfo.fromString('zh'));
+      expect(generator.supportedLocales.elementAt(1), LocaleInfo.fromString('es'));
+      expect(generator.supportedLocales.elementAt(2), LocaleInfo.fromString('en'));
+    });
+
+    test('throws an error attempting to add preferred locales when there is no corresponding arb file for that locale', () {
+      final Directory l10nDirectory =
+          fs.currentDirectory.childDirectory('lib').childDirectory('l10n')
+            ..createSync(recursive: true);
+      l10nDirectory.childFile('app_en.arb').writeAsStringSync(singleMessageArbFileString);
+      l10nDirectory.childFile('app_es.arb').writeAsStringSync(singleEsMessageArbFileString);
+      l10nDirectory.childFile('app_zh.arb').writeAsStringSync(singleZhMessageArbFileString);
+
+      const preferredSupportedLocale = <String>['am', 'es'];
+      expect(
+        () {
+          LocalizationsGenerator(
+            fileSystem: fs,
+            inputPathString: defaultL10nPath,
+            outputPathString: defaultL10nPath,
+            templateArbFileName: defaultTemplateArbFileName,
+            outputFileString: defaultOutputFileString,
+            classNameString: defaultClassNameString,
+            preferredSupportedLocales: preferredSupportedLocale,
+            logger: logger,
+            projectPathString: fs.currentDirectory.path,
+          ).loadResources();
+        },
+        throwsA(
+          isA<L10nException>().having(
+            (L10nException e) => e.message,
+            'message',
+            contains("The preferred supported locale, 'am', cannot be added."),
+          ),
+        ),
+      );
+    });
+
+    test('correctly sorts arbPathString alphabetically', () {
+      final Directory l10nDirectory =
+          fs.currentDirectory.childDirectory('lib').childDirectory('l10n')
+            ..createSync(recursive: true);
+      // Write files in non-alphabetical order so that read performs in that order
+      l10nDirectory.childFile('app_zh.arb').writeAsStringSync(singleZhMessageArbFileString);
+      l10nDirectory.childFile('app_es.arb').writeAsStringSync(singleEsMessageArbFileString);
+      l10nDirectory.childFile('app_en.arb').writeAsStringSync(singleMessageArbFileString);
+
+      final generator = LocalizationsGenerator(
+        fileSystem: fs,
+        inputPathString: defaultL10nPath,
+        outputPathString: defaultL10nPath,
+        templateArbFileName: defaultTemplateArbFileName,
+        outputFileString: defaultOutputFileString,
+        classNameString: defaultClassNameString,
+        logger: logger,
+        projectPathString: fs.currentDirectory.path,
+      )..loadResources();
+
+      expect(generator.arbPathStrings.first, fs.path.join('/', 'lib', 'l10n', 'app_en.arb'));
+      expect(generator.arbPathStrings.elementAt(1), fs.path.join('/', 'lib', 'l10n', 'app_es.arb'));
+      expect(generator.arbPathStrings.elementAt(2), fs.path.join('/', 'lib', 'l10n', 'app_zh.arb'));
+    });
+
+    test('correctly parses @@locale property in arb file', () {
+      const arbFileWithEnLocale = '''
 {
   "@@locale": "en",
   "title": "Title",
@@ -1120,7 +1177,7 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 }''';
 
-      const String arbFileWithZhLocale = '''
+      const arbFileWithZhLocale = '''
 {
   "@@locale": "zh",
   "title": "标题",
@@ -1129,30 +1186,31 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 }''';
 
-      final Directory l10nDirectory = fs.currentDirectory
-        .childDirectory('lib')
-        .childDirectory('l10n')..createSync(recursive: true);
+      final Directory l10nDirectory =
+          fs.currentDirectory.childDirectory('lib').childDirectory('l10n')
+            ..createSync(recursive: true);
       l10nDirectory.childFile('first_file.arb').writeAsStringSync(arbFileWithEnLocale);
       l10nDirectory.childFile('second_file.arb').writeAsStringSync(arbFileWithZhLocale);
 
-      final LocalizationsGenerator generator = LocalizationsGenerator(
+      final generator = LocalizationsGenerator(
         fileSystem: fs,
-        inputPathString: defaultL10nPathString,
-        outputPathString: defaultL10nPathString,
+        inputPathString: defaultL10nPath,
+        outputPathString: defaultL10nPath,
         templateArbFileName: 'first_file.arb',
         outputFileString: defaultOutputFileString,
         classNameString: defaultClassNameString,
         logger: logger,
+        projectPathString: fs.currentDirectory.path,
       )..loadResources();
 
       expect(generator.supportedLocales.contains(LocaleInfo.fromString('en')), true);
       expect(generator.supportedLocales.contains(LocaleInfo.fromString('zh')), true);
     });
 
-    testWithoutContext(
+    test(
       'correctly requires @@locale property in arb file to match the filename locale suffix',
       () {
-        const String arbFileWithEnLocale = '''
+        const arbFileWithEnLocale = '''
 {
   "@@locale": "en",
   "title": "Stocks",
@@ -1161,7 +1219,7 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 }''';
 
-        const String arbFileWithZhLocale = '''
+        const arbFileWithZhLocale = '''
 {
   "@@locale": "zh",
   "title": "标题",
@@ -1170,9 +1228,9 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 }''';
 
-        final Directory l10nDirectory = fs.currentDirectory
-          .childDirectory('lib')
-          .childDirectory('l10n')..createSync(recursive: true);
+        final Directory l10nDirectory =
+            fs.currentDirectory.childDirectory('lib').childDirectory('l10n')
+              ..createSync(recursive: true);
         l10nDirectory.childFile('app_es.arb').writeAsStringSync(arbFileWithEnLocale);
         l10nDirectory.childFile('app_am.arb').writeAsStringSync(arbFileWithZhLocale);
 
@@ -1180,12 +1238,13 @@ class AppLocalizationsEn extends AppLocalizations {
           () {
             LocalizationsGenerator(
               fileSystem: fs,
-              inputPathString: defaultL10nPathString,
-              outputPathString: defaultL10nPathString,
+              inputPathString: defaultL10nPath,
+              outputPathString: defaultL10nPath,
               templateArbFileName: 'app_es.arb',
               outputFileString: defaultOutputFileString,
               classNameString: defaultClassNameString,
               logger: logger,
+              projectPathString: fs.currentDirectory.path,
             ).loadResources();
           },
           throwsA(
@@ -1199,7 +1258,40 @@ class AppLocalizationsEn extends AppLocalizations {
       },
     );
 
-    testWithoutContext("throws when arb file's locale could not be determined", () {
+    test('handles pt_BR locale correctly', () {
+      const ptArbFileString = '''
+{
+  "@@locale": "pt",
+  "test": "test_PT"
+}''';
+
+      const ptBrArbFileString = '''
+{
+  "@@locale": "pt_BR",
+  "test": "test_PT_BR"
+}''';
+
+      fs.currentDirectory.childDirectory('lib').childDirectory('l10n')
+        ..createSync(recursive: true)
+        ..childFile('pt.arb').writeAsStringSync(ptArbFileString)
+        ..childFile('pt_BR.arb').writeAsStringSync(ptBrArbFileString);
+
+      final generator = LocalizationsGenerator(
+        fileSystem: fs,
+        inputPathString: defaultL10nPath,
+        outputPathString: defaultL10nPath,
+        templateArbFileName: 'pt.arb',
+        outputFileString: defaultOutputFileString,
+        classNameString: defaultClassNameString,
+        projectPathString: fs.currentDirectory.path,
+        logger: logger,
+      )..loadResources();
+
+      expect(generator.supportedLocales.contains(LocaleInfo.fromString('pt')), true);
+      expect(generator.supportedLocales.contains(LocaleInfo.fromString('pt_BR')), true);
+    });
+
+    test("throws when arb file's locale could not be determined", () {
       fs.currentDirectory.childDirectory('lib').childDirectory('l10n')
         ..createSync(recursive: true)
         ..childFile('app.arb').writeAsStringSync(singleMessageArbFileString);
@@ -1207,12 +1299,13 @@ class AppLocalizationsEn extends AppLocalizations {
         () {
           LocalizationsGenerator(
             fileSystem: fs,
-            inputPathString: defaultL10nPathString,
-            outputPathString: defaultL10nPathString,
+            inputPathString: defaultL10nPath,
+            outputPathString: defaultL10nPath,
             templateArbFileName: 'app.arb',
             outputFileString: defaultOutputFileString,
             classNameString: defaultClassNameString,
             logger: logger,
+            projectPathString: fs.currentDirectory.path,
           ).loadResources();
         },
         throwsA(
@@ -1225,8 +1318,8 @@ class AppLocalizationsEn extends AppLocalizations {
       );
     });
 
-    testWithoutContext('throws when an empty string is used as a key', () {
-      const String arbFileStringWithEmptyResourceId = '''
+    test('throws when an empty string is used as a key', () {
+      const arbFileStringWithEmptyResourceId = '''
 {
   "market": "MARKET",
   "": {
@@ -1234,22 +1327,22 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 }''';
 
-      final Directory l10nDirectory = fs.currentDirectory
-        .childDirectory('lib')
-        .childDirectory('l10n')..createSync(recursive: true);
+      final Directory l10nDirectory =
+          fs.currentDirectory.childDirectory('lib').childDirectory('l10n')
+            ..createSync(recursive: true);
       l10nDirectory.childFile('app_en.arb').writeAsStringSync(arbFileStringWithEmptyResourceId);
 
       expect(
-        () =>
-            LocalizationsGenerator(
-              fileSystem: fs,
-              inputPathString: defaultL10nPathString,
-              outputPathString: defaultL10nPathString,
-              templateArbFileName: 'app_en.arb',
-              outputFileString: defaultOutputFileString,
-              classNameString: defaultClassNameString,
-              logger: logger,
-            ).loadResources(),
+        () => LocalizationsGenerator(
+          fileSystem: fs,
+          inputPathString: defaultL10nPath,
+          outputPathString: defaultL10nPath,
+          templateArbFileName: 'app_en.arb',
+          outputFileString: defaultOutputFileString,
+          classNameString: defaultClassNameString,
+          logger: logger,
+          projectPathString: fs.currentDirectory.path,
+        ).loadResources(),
         throwsA(
           isA<L10nException>().having(
             (L10nException e) => e.message,
@@ -1260,8 +1353,8 @@ class AppLocalizationsEn extends AppLocalizations {
       );
     });
 
-    testWithoutContext('throws when the same locale is detected more than once', () {
-      const String secondMessageArbFileString = '''
+    test('throws when the same locale is detected more than once', () {
+      const secondMessageArbFileString = '''
 {
   "market": "MARKET",
   "@market": {
@@ -1269,9 +1362,9 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 }''';
 
-      final Directory l10nDirectory = fs.currentDirectory
-        .childDirectory('lib')
-        .childDirectory('l10n')..createSync(recursive: true);
+      final Directory l10nDirectory =
+          fs.currentDirectory.childDirectory('lib').childDirectory('l10n')
+            ..createSync(recursive: true);
       l10nDirectory.childFile('app_en.arb').writeAsStringSync(singleMessageArbFileString);
       l10nDirectory.childFile('app2_en.arb').writeAsStringSync(secondMessageArbFileString);
 
@@ -1279,12 +1372,13 @@ class AppLocalizationsEn extends AppLocalizations {
         () {
           LocalizationsGenerator(
             fileSystem: fs,
-            inputPathString: defaultL10nPathString,
-            outputPathString: defaultL10nPathString,
+            inputPathString: defaultL10nPath,
+            outputPathString: defaultL10nPath,
             templateArbFileName: 'app_en.arb',
             outputFileString: defaultOutputFileString,
             classNameString: defaultClassNameString,
             logger: logger,
+            projectPathString: fs.currentDirectory.path,
           ).loadResources();
         },
         throwsA(
@@ -1297,22 +1391,23 @@ class AppLocalizationsEn extends AppLocalizations {
       );
     });
 
-    testWithoutContext('throws when the base locale does not exist', () {
-      final Directory l10nDirectory = fs.currentDirectory
-        .childDirectory('lib')
-        .childDirectory('l10n')..createSync(recursive: true);
+    test('throws when the base locale does not exist', () {
+      final Directory l10nDirectory =
+          fs.currentDirectory.childDirectory('lib').childDirectory('l10n')
+            ..createSync(recursive: true);
       l10nDirectory.childFile('app_en_US.arb').writeAsStringSync(singleMessageArbFileString);
 
       expect(
         () {
           LocalizationsGenerator(
             fileSystem: fs,
-            inputPathString: defaultL10nPathString,
-            outputPathString: defaultL10nPathString,
+            inputPathString: defaultL10nPath,
+            outputPathString: defaultL10nPath,
             templateArbFileName: 'app_en_US.arb',
             outputFileString: defaultOutputFileString,
             classNameString: defaultClassNameString,
             logger: logger,
+            projectPathString: fs.currentDirectory.path,
           ).loadResources();
         },
         throwsA(
@@ -1325,11 +1420,11 @@ class AppLocalizationsEn extends AppLocalizations {
       );
     });
 
-    testWithoutContext('AppResourceBundle throws if file contains non-string value', () {
-      const String inputPathString = 'lib/l10n';
-      const String templateArbFileName = 'app_en.arb';
-      const String outputFileString = 'app_localizations.dart';
-      const String classNameString = 'AppLocalizations';
+    test('AppResourceBundle throws if file contains non-string value', () {
+      const inputPathString = 'lib/l10n';
+      const templateArbFileName = 'app_en.arb';
+      const outputFileString = 'app_localizations.dart';
+      const classNameString = 'AppLocalizations';
 
       fs.file(fs.path.join(inputPathString, templateArbFileName))
         ..createSync(recursive: true)
@@ -1338,27 +1433,28 @@ class AppLocalizationsEn extends AppLocalizations {
         ..createSync(recursive: true)
         ..writeAsStringSync('{ "helloWorld": {} }');
 
-      final LocalizationsGenerator generator = LocalizationsGenerator(
+      final generator = LocalizationsGenerator(
         fileSystem: fs,
         inputPathString: inputPathString,
         templateArbFileName: templateArbFileName,
         outputFileString: outputFileString,
         classNameString: classNameString,
         logger: logger,
+        projectPathString: fs.currentDirectory.path,
       );
       expect(
         () => generator.loadResources(),
         throwsToolExit(
           message:
               'Localized message for key "helloWorld" in '
-              '"lib/l10n/app_es.arb" is not a string.',
+              '"/lib/l10n/app_es.arb" is not a string.',
         ),
       );
     });
   });
 
   group('writeOutputFiles', () {
-    testWithoutContext('multiple messages with syntax error all log their errors', () {
+    test('multiple messages with syntax error all log their errors', () {
       try {
         setupLocalizations(<String, String>{
           'en': r'''
@@ -1382,7 +1478,7 @@ class AppLocalizationsEn extends AppLocalizations {
       }
     });
 
-    testWithoutContext('no description generates generic comment', () {
+    test('no description generates generic comment', () {
       setupLocalizations(<String, String>{
         'en': r'''
 {
@@ -1392,7 +1488,7 @@ class AppLocalizationsEn extends AppLocalizations {
       expect(getGeneratedFileContent(), contains('/// No description provided for @helloWorld.'));
     });
 
-    testWithoutContext('multiline descriptions are correctly formatted as comments', () {
+    test('multiline descriptions are correctly formatted as comments', () {
       setupLocalizations(<String, String>{
         'en': r'''
 {
@@ -1410,25 +1506,22 @@ class AppLocalizationsEn extends AppLocalizations {
       );
     });
 
-    testWithoutContext(
-      'message without placeholders - should generate code comment with description and template message translation',
-      () {
-        setupLocalizations(<String, String>{
-          'en': singleMessageArbFileString,
-          'es': singleEsMessageArbFileString,
-        });
-        final String content = getGeneratedFileContent();
-        expect(content, contains('/// Title for the application.'));
-        expect(
-          content,
-          contains('''
+    test('message without placeholders - should generate code comment with description and template message translation', () {
+      setupLocalizations(<String, String>{
+        'en': singleMessageArbFileString,
+        'es': singleEsMessageArbFileString,
+      });
+      final String content = getGeneratedFileContent();
+      expect(content, contains('/// Title for the application.'));
+      expect(
+        content,
+        contains('''
   /// In en, this message translates to:
   /// **'Title'**'''),
-        );
-      },
-    );
+      );
+    });
 
-    testWithoutContext('template message translation handles newline characters', () {
+    test('template message translation handles newline characters', () {
       setupLocalizations(<String, String>{
         'en': r'''
 {
@@ -1449,11 +1542,9 @@ class AppLocalizationsEn extends AppLocalizations {
       );
     });
 
-    testWithoutContext(
-      'message with placeholders - should generate code comment with description and template message translation',
-      () {
-        setupLocalizations(<String, String>{
-          'en': r'''
+    test('message with placeholders - should generate code comment with description and template message translation', () {
+      setupLocalizations(<String, String>{
+        'en': r'''
 {
   "price": "The price of this item is: ${price}",
   "@price": {
@@ -1466,23 +1557,22 @@ class AppLocalizationsEn extends AppLocalizations {
     }
   }
 }''',
-          'es': r'''
+        'es': r'''
 {
   "price": "El precio de este artículo es: ${price}"
 }''',
-        });
-        final String content = getGeneratedFileContent();
-        expect(content, contains('/// The price of an online shopping cart item.'));
-        expect(
-          content,
-          contains(r'''
+      });
+      final String content = getGeneratedFileContent();
+      expect(content, contains('/// The price of an online shopping cart item.'));
+      expect(
+        content,
+        contains(r'''
   /// In en, this message translates to:
   /// **'The price of this item is: \${price}'**'''),
-        );
-      },
-    );
+      );
+    });
 
-    testWithoutContext('should generate a file per language', () {
+    test('should generate a file per language', () {
       setupLocalizations(<String, String>{
         'en': singleMessageArbFileString,
         'en_CA': '''
@@ -1501,36 +1591,79 @@ class AppLocalizationsEn extends AppLocalizations {
       expect(() => getGeneratedFileContent(locale: 'en_US'), throwsException);
     });
 
-    testWithoutContext(
-      'language imports are sorted when preferredSupportedLocaleString is given',
-      () {
-        const List<String> preferredSupportedLocales = <String>['zh'];
-        setupLocalizations(<String, String>{
-          'en': singleMessageArbFileString,
-          'zh': singleZhMessageArbFileString,
-          'es': singleEsMessageArbFileString,
-        }, preferredSupportedLocales: preferredSupportedLocales);
-        final String content = getGeneratedFileContent();
-        expect(
-          content,
-          contains('''
+    test('uses a script locale as the parent for a regional locale', () {
+      final String untranslatedMessagesFilePath = fs.path.join(
+        'lib',
+        'l10n',
+        'unimplemented_message_translations.json',
+      );
+      setupLocalizations(<String, String>{
+        'en': twoMessageArbFileString,
+        'zh': singleZhMessageArbFileString,
+        'zh_Hant': '''
+{
+  "subtitle": "副標題"
+}''',
+        'zh_Hant_HK': '{}',
+      }, untranslatedMessagesFile: untranslatedMessagesFilePath);
+
+      final String content = getGeneratedFileContent(locale: 'zh');
+      expect(content, contains('class AppLocalizationsZhHant extends AppLocalizationsZh'));
+      expect(content, contains('class AppLocalizationsZhHantHk extends AppLocalizationsZhHant'));
+      expect(content, contains('AppLocalizationsZhHant._withLocale(String locale): super(locale)'));
+      expect(content, contains("AppLocalizationsZhHantHk(): super._withLocale('zh_Hant_HK')"));
+
+      final untranslatedMessages = json.decode(
+        fs.file(untranslatedMessagesFilePath).readAsStringSync(),
+      ) as Map<String, Object?>;
+      expect(untranslatedMessages, <String, Object?>{
+        'zh': <String>['subtitle'],
+      });
+    });
+
+    test('selects parent locales for script and country combinations', () {
+      setupLocalizations(<String, String>{
+        'en': singleMessageArbFileString,
+        'sr': singleMessageArbFileString,
+        'sr_Cyrl_RS': singleMessageArbFileString,
+        'sr_Latn': singleMessageArbFileString,
+        'sr_Latn_RS': singleMessageArbFileString,
+        'sr_RS': singleMessageArbFileString,
+      });
+
+      final String content = getGeneratedFileContent(locale: 'sr');
+      expect(content, contains('class AppLocalizationsSrLatn extends AppLocalizationsSr'));
+      expect(content, contains('class AppLocalizationsSrRs extends AppLocalizationsSr'));
+      expect(content, contains('class AppLocalizationsSrLatnRs extends AppLocalizationsSrLatn'));
+      expect(content, contains('class AppLocalizationsSrCyrlRs extends AppLocalizationsSr'));
+    });
+
+    test('language imports are sorted when preferredSupportedLocaleString is given', () {
+      const preferredSupportedLocales = <String>['zh'];
+      setupLocalizations(<String, String>{
+        'en': singleMessageArbFileString,
+        'zh': singleZhMessageArbFileString,
+        'es': singleEsMessageArbFileString,
+      }, preferredSupportedLocales: preferredSupportedLocales);
+      final String content = getGeneratedFileContent();
+      expect(
+        content,
+        contains('''
 import 'output-localization-file_en.dart';
 import 'output-localization-file_es.dart';
 import 'output-localization-file_zh.dart';
 '''),
-        );
-      },
-    );
+      );
+    });
 
     // Regression test for https://github.com/flutter/flutter/issues/88356
-    testWithoutContext('full output file suffix is retained', () {
+    test('full output file suffix is retained', () {
       setupLocalizations(<String, String>{
         'en': singleMessageArbFileString,
       }, outputFileString: 'output-localization-file.g.dart');
-      final String baseLocalizationsFile =
-          fs
-              .file(fs.path.join(syntheticL10nPackagePath, 'output-localization-file.g.dart'))
-              .readAsStringSync();
+      final String baseLocalizationsFile = fs
+          .file(fs.path.join(defaultL10nPath, 'output-localization-file.g.dart'))
+          .readAsStringSync();
       expect(
         baseLocalizationsFile,
         contains('''
@@ -1538,10 +1671,9 @@ import 'output-localization-file_en.g.dart';
 '''),
       );
 
-      final String englishLocalizationsFile =
-          fs
-              .file(fs.path.join(syntheticL10nPackagePath, 'output-localization-file_en.g.dart'))
-              .readAsStringSync();
+      final String englishLocalizationsFile = fs
+          .file(fs.path.join(defaultL10nPath, 'output-localization-file_en.g.dart'))
+          .readAsStringSync();
       expect(
         englishLocalizationsFile,
         contains('''
@@ -1550,7 +1682,7 @@ import 'output-localization-file.g.dart';
       );
     });
 
-    testWithoutContext('throws an exception when invalid output file name is passed in', () {
+    test('throws an exception when invalid output file name is passed in', () {
       expect(
         () {
           setupLocalizations(<String, String>{
@@ -1591,7 +1723,7 @@ import 'output-localization-file.g.dart';
       );
     });
 
-    testWithoutContext('imports are deferred and loaded when useDeferredImports are set', () {
+    test('imports are deferred and loaded when useDeferredImports are set', () {
       setupLocalizations(<String, String>{
         'en': singleMessageArbFileString,
       }, useDeferredLoading: true);
@@ -1606,21 +1738,18 @@ import 'output-localization-file_en.dart' deferred as output-localization-file_e
     });
 
     group('placeholder tests', () {
-      testWithoutContext(
-        'should automatically infer placeholders that are not explicitly defined',
-        () {
-          setupLocalizations(<String, String>{
-            'en': '''
+      test('should automatically infer placeholders that are not explicitly defined', () {
+        setupLocalizations(<String, String>{
+          'en': '''
 {
   "helloWorld": "Hello {name}"
 }''',
-          });
-          final String content = getGeneratedFileContent(locale: 'en');
-          expect(content, contains('String helloWorld(Object name) {'));
-        },
-      );
+        });
+        final String content = getGeneratedFileContent(locale: 'en');
+        expect(content, contains('String helloWorld(Object name) {'));
+      });
 
-      testWithoutContext('placeholder parameter list should be consistent between languages', () {
+      test('placeholder parameter list should be consistent between languages', () {
         setupLocalizations(<String, String>{
           'en': '''
 {
@@ -1641,11 +1770,9 @@ import 'output-localization-file_en.dart' deferred as output-localization-file_e
         expect(getGeneratedFileContent(locale: 'es'), contains('String helloWorld(Object name) {'));
       });
 
-      testWithoutContext(
-        'braces are ignored as special characters if placeholder does not exist',
-        () {
-          setupLocalizations(<String, String>{
-            'en': '''
+      test('braces are ignored as special characters if placeholder does not exist', () {
+        setupLocalizations(<String, String>{
+          'en': '''
 {
   "helloWorld": "Hello {name}",
   "@@helloWorld": {
@@ -1654,15 +1781,55 @@ import 'output-localization-file_en.dart' deferred as output-localization-file_e
     }
   }
 }''',
-          }, relaxSyntax: true);
-          final String content = getGeneratedFileContent(locale: 'en');
-          expect(content, contains("String get helloWorld => 'Hello {name}'"));
-        },
-      );
+        }, relaxSyntax: true);
+        final String content = getGeneratedFileContent(locale: 'en');
+        expect(content, contains("String get helloWorld => 'Hello {name}'"));
+      });
+
+      // Regression test for https://github.com/flutter/flutter/issues/163627
+      //
+      // If placeholders have no explicit type (like `int` or `String`) set
+      // their type can be inferred.
+      //
+      // Later in the pipeline it is ensured that each locales placeholder types
+      // matches the definitions in the template.
+      //
+      // If only the types of the template had been inferred,
+      // and not for the translation there would be a mismatch:
+      // in this case `num` for count and `null` (the default), which is incompatible
+      // and `getSyntheticGeneratedFileContent` would throw an exception.
+      //
+      // This test ensures that both template and locale can be equally partially defined
+      // in the arb.
+      test('translation placeholder type definitions can be inferred for plurals', () {
+        setupLocalizations(<String, String>{
+          'en': '''
+{
+  "helloWorld": "{count, plural, one{Hello World!} other{Hello Worlds!}}",
+  "@helloWorld": {
+    "description": "The conventional newborn programmer greeting",
+    "placeholders": {
+      "count": {}
+    }
+  }
+}''',
+          'de': '''
+{
+  "helloWorld": "{count, plural, one{Hallo Welt!} other{Hallo Welten!}}",
+  "@helloWorld": {
+    "description": "The conventional newborn programmer greeting",
+    "placeholders": {
+      "count": {}
+    }
+  }
+}''',
+        });
+        expect(getGeneratedFileContent(locale: 'en'), isA<String>());
+      });
     });
 
     group('DateTime tests', () {
-      testWithoutContext('imports package:intl', () {
+      test('imports package:intl', () {
         setupLocalizations(<String, String>{
           'en': '''
 {
@@ -1682,7 +1849,7 @@ import 'output-localization-file_en.dart' deferred as output-localization-file_e
         expect(getGeneratedFileContent(locale: 'en'), contains(intlImportDartCode));
       });
 
-      testWithoutContext('throws an exception when improperly formatted date is passed in', () {
+      test('throws an exception when improperly formatted date is passed in', () {
         expect(
           () {
             setupLocalizations(<String, String>{
@@ -1705,6 +1872,8 @@ import 'output-localization-file_en.dart' deferred as output-localization-file_e
               (L10nException e) => e.message,
               'message',
               allOf(
+                contains('message "springBegins"'),
+                contains('locale "en"'),
                 contains('asdf'),
                 contains('springStartDate'),
                 contains('does not have a corresponding DateFormat'),
@@ -1714,7 +1883,7 @@ import 'output-localization-file_en.dart' deferred as output-localization-file_e
         );
       });
 
-      testWithoutContext('use standard date format whenever possible', () {
+      test('use standard date format whenever possible', () {
         setupLocalizations(<String, String>{
           'en': '''
 {
@@ -1734,7 +1903,7 @@ import 'output-localization-file_en.dart' deferred as output-localization-file_e
         expect(content, contains('DateFormat.yMd(localeName)'));
       });
 
-      testWithoutContext('handle arbitrary formatted date', () {
+      test('handle arbitrary formatted date', () {
         setupLocalizations(<String, String>{
           'en': '''
 {
@@ -1756,7 +1925,7 @@ import 'output-localization-file_en.dart' deferred as output-localization-file_e
         expect(content, contains(r"DateFormat('asdf o\'clock', localeName)"));
       });
 
-      testWithoutContext('handle arbitrary formatted date with actual boolean', () {
+      test('handle arbitrary formatted date with actual boolean', () {
         setupLocalizations(<String, String>{
           'en': '''
 {
@@ -1778,7 +1947,7 @@ import 'output-localization-file_en.dart' deferred as output-localization-file_e
         expect(content, contains(r"DateFormat('asdf o\'clock', localeName)"));
       });
 
-      testWithoutContext('handles adding two valid formats', () {
+      test('handles adding two valid formats', () {
         setupLocalizations(<String, String>{
           'en': '''
 {
@@ -1797,7 +1966,7 @@ import 'output-localization-file_en.dart' deferred as output-localization-file_e
         expect(content, contains(r'DateFormat.yMd(localeName).add_jms()'));
       });
 
-      testWithoutContext('handles adding three valid formats', () {
+      test('handles adding three valid formats', () {
         setupLocalizations(<String, String>{
           'en': '''
 {
@@ -1816,7 +1985,7 @@ import 'output-localization-file_en.dart' deferred as output-localization-file_e
         expect(content, contains(r'DateFormat.yMMMMEEEEd(localeName).add_QQQQ().add_Hm()'));
       });
 
-      testWithoutContext('throws an exception when adding invalid formats', () {
+      test('throws an exception when adding invalid formats', () {
         expect(
           () {
             setupLocalizations(<String, String>{
@@ -1839,16 +2008,18 @@ import 'output-localization-file_en.dart' deferred as output-localization-file_e
               (L10nException e) => e.message,
               'message',
               allOf(
+                contains('message "loggedIn"'),
+                contains('locale "en"'),
                 contains('"foo+bar+baz"'),
                 contains('lastLoginDate'),
-                contains('contains at least one invalid date format.'),
+                contains('contains at least one invalid date format'),
               ),
             ),
           ),
         );
       });
 
-      testWithoutContext('throws an exception when adding formats and trailing plus sign', () {
+      test('throws an exception when adding formats and trailing plus sign', () {
         expect(
           () {
             setupLocalizations(<String, String>{
@@ -1871,16 +2042,18 @@ import 'output-localization-file_en.dart' deferred as output-localization-file_e
               (L10nException e) => e.message,
               'message',
               allOf(
+                contains('message "loggedIn"'),
+                contains('locale "en"'),
                 contains('"yMd+Hm+"'),
                 contains('lastLoginDate'),
-                contains('contains at least one invalid date format.'),
+                contains('contains at least one invalid date format'),
               ),
             ),
           ),
         );
       });
 
-      testWithoutContext('throws an exception when no format attribute is passed in', () {
+      test('throws an exception when no format attribute is passed in', () {
         expect(
           () {
             setupLocalizations(<String, String>{
@@ -1902,13 +2075,17 @@ import 'output-localization-file_en.dart' deferred as output-localization-file_e
             isA<L10nException>().having(
               (L10nException e) => e.message,
               'message',
-              contains('the "format" attribute needs to be set'),
+              allOf(
+                contains('message "springBegins"'),
+                contains('locale "en"'),
+                contains('the "format" attribute needs to be set'),
+              ),
             ),
           ),
         );
       });
 
-      testWithoutContext('handle date with multiple locale', () {
+      test('handle date with multiple locale', () {
         setupLocalizations(<String, String>{
           'en': '''
 {
@@ -1954,11 +2131,9 @@ import 'output-localization-file_en.dart' deferred as output-localization-file_e
         );
       });
 
-      testWithoutContext(
-        'handle date with multiple locale when only template has placeholders',
-        () {
-          setupLocalizations(<String, String>{
-            'en': '''
+      test('handle date with multiple locale when only template has placeholders', () {
+        setupLocalizations(<String, String>{
+          'en': '''
 {
   "@@locale": "en",
   "springBegins": "Spring begins on {springStartDate}",
@@ -1972,33 +2147,26 @@ import 'output-localization-file_en.dart' deferred as output-localization-file_e
     }
   }
 }''',
-            'ja': '''
+          'ja': '''
 {
   "@@locale": "ja",
   "springBegins": "春が始まるのは{springStartDate}"
 }''',
-          });
+        });
 
-          expect(
-            getGeneratedFileContent(locale: 'en'),
-            contains('intl.DateFormat.MMMd(localeName)'),
-          );
-          expect(
-            getGeneratedFileContent(locale: 'ja'),
-            contains('intl.DateFormat.MMMd(localeName)'),
-          );
-          expect(
-            getGeneratedFileContent(locale: 'en'),
-            contains('String springBegins(DateTime springStartDate)'),
-          );
-          expect(
-            getGeneratedFileContent(locale: 'ja'),
-            contains('String springBegins(DateTime springStartDate)'),
-          );
-        },
-      );
+        expect(getGeneratedFileContent(locale: 'en'), contains('intl.DateFormat.MMMd(localeName)'));
+        expect(getGeneratedFileContent(locale: 'ja'), contains('intl.DateFormat.MMMd(localeName)'));
+        expect(
+          getGeneratedFileContent(locale: 'en'),
+          contains('String springBegins(DateTime springStartDate)'),
+        );
+        expect(
+          getGeneratedFileContent(locale: 'ja'),
+          contains('String springBegins(DateTime springStartDate)'),
+        );
+      });
 
-      testWithoutContext('handle date with multiple locale when there is unused placeholder', () {
+      test('handle date with multiple locale when there is unused placeholder', () {
         setupLocalizations(<String, String>{
           'en': '''
 {
@@ -2043,7 +2211,7 @@ import 'output-localization-file_en.dart' deferred as output-localization-file_e
         expect(getGeneratedFileContent(locale: 'ja'), isNot(contains('notUsed')));
       });
 
-      testWithoutContext('handle date with multiple locale when placeholders are incompatible', () {
+      test('handle date with multiple locale when placeholders are incompatible', () {
         expect(
           () {
             setupLocalizations(<String, String>{
@@ -2080,15 +2248,19 @@ import 'output-localization-file_en.dart' deferred as output-localization-file_e
             isA<L10nException>().having(
               (L10nException e) => e.message,
               'message',
-              contains(
-                'The placeholder, springStartDate, has its "type" resource attribute set to the "String" type in locale "ja", but it is "DateTime" in the template placeholder.',
+              allOf(
+                contains('placeholder "springStartDate"'),
+                contains('locale "ja"'),
+                contains(
+                  '"type" resource attribute set to the type "String" in locale "ja", but it is "DateTime" in the template placeholder.',
+                ),
               ),
             ),
           ),
         );
       });
 
-      testWithoutContext(
+      test(
         'handle date with multiple locale when non-template placeholder does not specify type',
         () {
           expect(
@@ -2127,8 +2299,12 @@ import 'output-localization-file_en.dart' deferred as output-localization-file_e
               isA<L10nException>().having(
                 (L10nException e) => e.message,
                 'message',
-                contains(
-                  'The placeholder, springStartDate, has its "type" resource attribute set to the "null" type in locale "ja", but it is "DateTime" in the template placeholder.',
+                allOf(
+                  contains('placeholder "springStartDate"'),
+                  contains('locale "ja"'),
+                  contains(
+                    'has its "type" resource attribute set to the type "Object" in locale "ja", but it is "DateTime" in the template placeholder.',
+                  ),
                 ),
               ),
             ),
@@ -2136,7 +2312,7 @@ import 'output-localization-file_en.dart' deferred as output-localization-file_e
         },
       );
 
-      testWithoutContext('handle ordinary formatted date and arbitrary formatted date', () {
+      test('handle ordinary formatted date and arbitrary formatted date', () {
         setupLocalizations(<String, String>{
           'en': '''
 {
@@ -2180,7 +2356,7 @@ import 'output-localization-file_en.dart' deferred as output-localization-file_e
         );
       });
 
-      testWithoutContext('handle arbitrary formatted date with multiple locale', () {
+      test('handle arbitrary formatted date with multiple locale', () {
         setupLocalizations(<String, String>{
           'en': '''
 {
@@ -2230,7 +2406,7 @@ import 'output-localization-file_en.dart' deferred as output-localization-file_e
     });
 
     group('NumberFormat tests', () {
-      testWithoutContext('imports package:intl', () {
+      test('imports package:intl', () {
         setupLocalizations(<String, String>{
           'en': '''
 {
@@ -2250,7 +2426,7 @@ import 'output-localization-file_en.dart' deferred as output-localization-file_e
         expect(content, contains(intlImportDartCode));
       });
 
-      testWithoutContext('throws an exception when improperly formatted number is passed in', () {
+      test('throws an exception when improperly formatted number is passed in', () {
         expect(
           () {
             setupLocalizations(<String, String>{
@@ -2274,6 +2450,8 @@ import 'output-localization-file_en.dart' deferred as output-localization-file_e
               (L10nException e) => e.message,
               'message',
               allOf(
+                contains('message "courseCompletion"'),
+                contains('locale "en"'),
                 contains('asdf'),
                 contains('progress'),
                 contains('does not have a corresponding NumberFormat'),
@@ -2285,7 +2463,7 @@ import 'output-localization-file_en.dart' deferred as output-localization-file_e
     });
 
     group('plural messages', () {
-      testWithoutContext(
+      test(
         'intl package import should be omitted in subclass files when no plurals are included',
         () {
           setupLocalizations(<String, String>{
@@ -2296,7 +2474,7 @@ import 'output-localization-file_en.dart' deferred as output-localization-file_e
         },
       );
 
-      testWithoutContext('warnings are generated when plural parts are repeated', () {
+      test('warnings are generated when plural parts are repeated', () {
         setupLocalizations(<String, String>{
           'en': '''
 {
@@ -2316,7 +2494,7 @@ import 'output-localization-file_en.dart' deferred as output-localization-file_e
         );
       });
 
-      testWithoutContext('undefined plural cases throws syntax error', () {
+      test('undefined plural cases throws syntax error', () {
         try {
           setupLocalizations(<String, String>{
             'en': '''
@@ -2338,110 +2516,303 @@ import 'output-localization-file_en.dart' deferred as output-localization-file_e
         }
       });
 
-      testWithoutContext(
-        'should automatically infer plural placeholders that are not explicitly defined',
-        () {
-          setupLocalizations(<String, String>{
+      test('explicit plural values are mapped to plural categories by default', () {
+        setupLocalizations(<String, String>{
+          'en': '''
+{
+  "itemCount": "{count,plural, =0{none} =1{exactly one} other{many}}"
+}''',
+        });
+        final String content = getGeneratedFileContent(locale: 'en');
+        expect(content, contains("zero: 'none',"));
+        expect(content, contains("one: 'exactly one',"));
+        expect(content, isNot(contains('count == ')));
+      });
+
+      test('explicit plural values generate exact-match checks before intl.Intl.pluralLogic', () {
+        setupLocalizations(<String, String>{
+          'en': '''
+{
+  "itemCount": "{count,plural, =0{none} =1{exactly one} one{{count} item} other{{count} items}}"
+}''',
+        }, useExplicitPluralValues: true);
+        expect(logger.hadWarningOutput, isFalse);
+        expect(
+          getGeneratedFileContent(locale: 'en'),
+          contains(r'''
+    String _temp0 = count == 0
+        ? 'none'
+        : count == 1
+        ? 'exactly one'
+        : intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count items',
+      one: '$count item',
+    );'''),
+        );
+      });
+
+      test('explicit plural values are not passed as plural categories', () {
+        setupLocalizations(<String, String>{
+          'en': '''
+{
+  "itemCount": "{count,plural, =0{none} =1{exactly one} =2{exactly two} other{many}}"
+}''',
+        }, useExplicitPluralValues: true);
+        final String content = getGeneratedFileContent(locale: 'en');
+        expect(content, contains("count == 0\n        ? 'none'"));
+        expect(content, contains("count == 1\n        ? 'exactly one'"));
+        expect(content, contains("count == 2\n        ? 'exactly two'"));
+        expect(content, isNot(contains('zero:')));
+        expect(content, isNot(contains('one:')));
+        expect(content, isNot(contains('two:')));
+        expect(content, contains("other: 'many',"));
+      });
+
+      test('explicit plural values without categories only emit other', () {
+        setupLocalizations(<String, String>{
+          'en': '''
+{
+  "itemCount": "{count,plural, =5{five} other{many}}"
+}''',
+        }, useExplicitPluralValues: true);
+        expect(
+          getGeneratedFileContent(locale: 'en'),
+          contains(r'''
+    String _temp0 = count == 5
+        ? 'five'
+        : intl.Intl.pluralLogic('''),
+        );
+      });
+
+      test('plural messages without explicit values are unchanged by the option', () {
+        const arb = '''
+{
+  "itemCount": "{count,plural, zero{none} one{one} other{many}}"
+}''';
+        setupLocalizations(<String, String>{'en': arb});
+        final String withoutOption = getGeneratedFileContent(locale: 'en');
+        setupLocalizations(<String, String>{'en': arb}, useExplicitPluralValues: true);
+        expect(getGeneratedFileContent(locale: 'en'), withoutOption);
+      });
+
+      test('explicit plural values and plural categories coexist without warnings', () {
+        setupLocalizations(<String, String>{
+          'en': '''
+{
+  "itemCount": "{count,plural, =0{none} zero{zero category} =1{exactly one} one{one category} =2{exactly two} two{two category} other{many}}"
+}''',
+        }, useExplicitPluralValues: true);
+        expect(logger.hadWarningOutput, isFalse);
+        final String content = getGeneratedFileContent(locale: 'en');
+        expect(content, contains("'none'"));
+        expect(content, contains("'exactly one'"));
+        expect(content, contains("'exactly two'"));
+        expect(content, contains("zero: 'zero category',"));
+        expect(content, contains("one: 'one category',"));
+        expect(content, contains("two: 'two category',"));
+      });
+
+      test('arbitrary explicit plural values are accepted when enabled', () {
+        setupLocalizations(<String, String>{
+          'en': '''
+{
+  "itemCount": "{count,plural, =3{three} =10{ten} =007{seven} other{many}}"
+}''',
+        }, useExplicitPluralValues: true);
+        final String content = getGeneratedFileContent(locale: 'en');
+        expect(content, contains("count == 3\n        ? 'three'"));
+        expect(content, contains("count == 10\n        ? 'ten'"));
+        expect(content, contains("count == 7\n        ? 'seven'"));
+      });
+
+      test('explicit plural values support placeholders and nested messages', () {
+        setupLocalizations(<String, String>{
+          'en': '''
+{
+  "itemCount": "{count,plural, =1{one {name}} other{{name} has {count} items}}"
+}''',
+        }, useExplicitPluralValues: true);
+        final String content = getGeneratedFileContent(locale: 'en');
+        expect(content, contains("count == 1\n        ? 'one \$name'"));
+        expect(content, contains(r"other: '$name has $count items',"));
+      });
+
+      test('explicit plural values do not substitute template placeholders in messages', () {
+        setupLocalizations(<String, String>{
+          'en': '''
+{
+  "itemCount": "{count,plural, =1{Costs @(count)} =2{@(pluralLogicArgs)} other{@(explicitPluralCases)}}"
+}''',
+        }, useExplicitPluralValues: true);
+        final String content = getGeneratedFileContent(locale: 'en');
+        expect(content, contains("'Costs @(count)'"));
+        expect(content, contains("'@(pluralLogicArgs)'"));
+        expect(content, contains("other: '@(explicitPluralCases)',"));
+        expect(content, contains('count == 1'));
+        expect(content, contains('count == 2'));
+      });
+
+      test('explicit plural values too large for an integer throw when enabled', () {
+        expect(
+          () => setupLocalizations(<String, String>{
             'en': '''
+{
+  "count": "{count,plural, =99999999999999999999{Huge} other{Hmm...}}"
+}''',
+          }, useExplicitPluralValues: true),
+          throwsA(
+            isA<L10nException>().having(
+              (L10nException e) => e.message,
+              'message',
+              contains('Found syntax errors.'),
+            ),
+          ),
+        );
+        expect(logger.errorText, contains('The plural case "=99999999999999999999" is too large'));
+      });
+
+      test('repeated explicit plural values warn when enabled', () {
+        setupLocalizations(<String, String>{
+          'en': '''
+{
+  "helloWorlds": "{count,plural, =1{Hello} =01{hello} other{hi}}"
+}''',
+        }, useExplicitPluralValues: true);
+        expect(logger.hadWarningOutput, isTrue);
+        expect(
+          logger.warningText,
+          contains('''
+[app_en.arb:helloWorlds] ICU Syntax Warning: The plural part specified below is overridden by a later plural part.
+    {count,plural, =1{Hello} =01{hello} other{hi}}
+                   ^'''),
+        );
+        final String content = getGeneratedFileContent(locale: 'en');
+        expect(content, contains("count == 1\n        ? 'hello'"));
+        expect(content, isNot(contains("'Hello'")));
+      });
+
+      test('repeated explicit plural values do not warn when warnings are suppressed', () {
+        setupLocalizations(
+          <String, String>{
+            'en': '''
+{
+  "helloWorlds": "{count,plural, =1{Hello} =1{hello} other{hi}}"
+}''',
+          },
+          useExplicitPluralValues: true,
+          suppressWarnings: true,
+        );
+        expect(logger.hadWarningOutput, isFalse);
+      });
+
+      test('repeated plural categories warn when explicit values are enabled', () {
+        setupLocalizations(<String, String>{
+          'en': '''
+{
+  "helloWorlds": "{count,plural, one{Hello} one{hello} other{hi}}"
+}''',
+        }, useExplicitPluralValues: true);
+        expect(logger.hadWarningOutput, isTrue);
+        expect(
+          logger.warningText,
+          contains('''
+[app_en.arb:helloWorlds] ICU Syntax Warning: The plural part specified below is overridden by a later plural part.
+    {count,plural, one{Hello} one{hello} other{hi}}
+                   ^'''),
+        );
+      });
+
+      test('should automatically infer plural placeholders that are not explicitly defined', () {
+        setupLocalizations(<String, String>{
+          'en': '''
 {
   "helloWorlds": "{count,plural, =0{Hello}=1{Hello World}=2{Hello two worlds}few{Hello {count} worlds}many{Hello all {count} worlds}other{Hello other {count} worlds}}",
   "@helloWorlds": {
     "description": "Improperly formatted since it has no placeholder attribute."
   }
 }''',
-          });
-          expect(
-            getGeneratedFileContent(locale: 'en'),
-            contains('String helloWorlds(num count) {'),
-          );
-        },
-      );
+        });
+        expect(getGeneratedFileContent(locale: 'en'), contains('String helloWorlds(num count) {'));
+      });
 
-      testWithoutContext(
-        'should throw attempting to generate a plural message with incorrect format for placeholders',
-        () {
-          expect(
-            () {
-              setupLocalizations(<String, String>{
-                'en': '''
+      test('should throw attempting to generate a plural message with incorrect format for placeholders', () {
+        expect(
+          () {
+            setupLocalizations(<String, String>{
+              'en': '''
 {
   "helloWorlds": "{count,plural, =0{Hello}=1{Hello World}=2{Hello two worlds}few{Hello {count} worlds}many{Hello all {count} worlds}other{Hello other {count} worlds}}",
   "@helloWorlds": {
     "placeholders": "Incorrectly a string, should be a map."
   }
 }''',
-              });
-            },
-            throwsA(
-              isA<L10nException>().having(
-                (L10nException e) => e.message,
-                'message',
-                allOf(
-                  contains('is not properly formatted'),
-                  contains('Ensure that it is a map with string valued keys'),
-                ),
+            });
+          },
+          throwsA(
+            isA<L10nException>().having(
+              (L10nException e) => e.message,
+              'message',
+              allOf(
+                contains('message "helloWorlds"'),
+                contains('is not properly formatted'),
+                contains('Ensure that it is a map with string valued keys'),
               ),
             ),
-          );
-        },
-      );
+          ),
+        );
+      });
     });
 
     group('select messages', () {
-      testWithoutContext(
-        'should automatically infer select placeholders that are not explicitly defined',
-        () {
-          setupLocalizations(<String, String>{
-            'en': '''
+      test('should automatically infer select placeholders that are not explicitly defined', () {
+        setupLocalizations(<String, String>{
+          'en': '''
 {
   "genderSelect": "{gender, select, female {She} male {He} other {they} }",
   "@genderSelect": {
     "description": "Improperly formatted since it has no placeholder attribute."
   }
 }''',
-          });
-          expect(
-            getGeneratedFileContent(locale: 'en'),
-            contains('String genderSelect(String gender) {'),
-          );
-        },
-      );
+        });
+        expect(
+          getGeneratedFileContent(locale: 'en'),
+          contains('String genderSelect(String gender) {'),
+        );
+      });
 
-      testWithoutContext(
-        'should throw attempting to generate a select message with incorrect format for placeholders',
-        () {
-          expect(
-            () {
-              setupLocalizations(<String, String>{
-                'en': '''
+      test('should throw attempting to generate a select message with incorrect format for placeholders', () {
+        expect(
+          () {
+            setupLocalizations(<String, String>{
+              'en': '''
 {
   "genderSelect": "{gender, select, female {She} male {He} other {they} }",
   "@genderSelect": {
     "placeholders": "Incorrectly a string, should be a map."
   }
 }''',
-              });
-            },
-            throwsA(
-              isA<L10nException>().having(
-                (L10nException e) => e.message,
-                'message',
-                allOf(
-                  contains('is not properly formatted'),
-                  contains('Ensure that it is a map with string valued keys'),
-                ),
+            });
+          },
+          throwsA(
+            isA<L10nException>().having(
+              (L10nException e) => e.message,
+              'message',
+              allOf(
+                contains('message "genderSelect"'),
+                contains('is not properly formatted'),
+                contains('Ensure that it is a map with string valued keys'),
               ),
             ),
-          );
-        },
-      );
+          ),
+        );
+      });
 
-      testWithoutContext(
-        'should throw attempting to generate a select message with an incorrect message',
-        () {
-          try {
-            setupLocalizations(<String, String>{
-              'en': '''
+      test('should throw attempting to generate a select message with an incorrect message', () {
+        try {
+          setupLocalizations(<String, String>{
+            'en': '''
 {
   "genderSelect": "{gender, select,}",
   "@genderSelect": {
@@ -2450,22 +2821,21 @@ import 'output-localization-file_en.dart' deferred as output-localization-file_e
     }
   }
 }''',
-            });
-          } on L10nException {
-            expect(
-              logger.errorText,
-              contains('''
+          });
+        } on L10nException {
+          expect(
+            logger.errorText,
+            contains('''
 [app_en.arb:genderSelect] ICU Syntax Error: Select expressions must have an "other" case.
     {gender, select,}
                     ^'''),
-            );
-          }
-        },
-      );
+          );
+        }
+      });
     });
 
     group('argument messages', () {
-      testWithoutContext('should generate proper calls to intl.DateFormat', () {
+      test('should generate proper calls to intl.DateFormat', () {
         setupLocalizations(<String, String>{
           'en': '''
 {
@@ -2478,7 +2848,7 @@ import 'output-localization-file_en.dart' deferred as output-localization-file_e
         );
       });
 
-      testWithoutContext('should generate proper calls to intl.DateFormat when using time', () {
+      test('should generate proper calls to intl.DateFormat when using time', () {
         setupLocalizations(<String, String>{
           'en': '''
 {
@@ -2491,11 +2861,9 @@ import 'output-localization-file_en.dart' deferred as output-localization-file_e
         );
       });
 
-      testWithoutContext(
-        'should not complain when placeholders are explicitly typed to DateTime',
-        () {
-          setupLocalizations(<String, String>{
-            'en': '''
+      test('should not complain when placeholders are explicitly typed to DateTime', () {
+        setupLocalizations(<String, String>{
+          'en': '''
 {
   "datetime": "{today, date, ::yMd}",
   "@datetime": {
@@ -2504,31 +2872,27 @@ import 'output-localization-file_en.dart' deferred as output-localization-file_e
     }
   }
 }''',
-          });
-          expect(
-            getGeneratedFileContent(locale: 'en'),
-            contains('String datetime(DateTime today) {'),
-          );
-        },
-      );
+        });
+        expect(
+          getGeneratedFileContent(locale: 'en'),
+          contains('String datetime(DateTime today) {'),
+        );
+      });
 
-      testWithoutContext(
-        'should automatically infer date time placeholders that are not explicitly defined',
-        () {
-          setupLocalizations(<String, String>{
-            'en': '''
+      test('should automatically infer date time placeholders that are not explicitly defined', () {
+        setupLocalizations(<String, String>{
+          'en': '''
 {
   "datetime": "{today, date, ::yMd}"
 }''',
-          });
-          expect(
-            getGeneratedFileContent(locale: 'en'),
-            contains('String datetime(DateTime today) {'),
-          );
-        },
-      );
+        });
+        expect(
+          getGeneratedFileContent(locale: 'en'),
+          contains('String datetime(DateTime today) {'),
+        );
+      });
 
-      testWithoutContext('should throw on invalid DateFormat', () {
+      test('should throw on invalid DateFormat', () {
         try {
           setupLocalizations(<String, String>{
             'en': '''
@@ -2540,8 +2904,12 @@ import 'output-localization-file_en.dart' deferred as output-localization-file_e
         } on L10nException {
           expect(
             logger.errorText,
-            contains(
-              'Date format "yMMMMMd" for placeholder today does not have a corresponding DateFormat constructor',
+            allOf(
+              contains('message "datetime"'),
+              contains('locale "en"'),
+              contains(
+                'date format "yMMMMMd" for placeholder today does not have a corresponding DateFormat constructor',
+              ),
             ),
           );
         }
@@ -2551,7 +2919,7 @@ import 'output-localization-file_en.dart' deferred as output-localization-file_e
     // All error handling for messages should collect errors on a per-error
     // basis and log them out individually. Then, it will throw an L10nException.
     group('error handling tests', () {
-      testWithoutContext('syntax/code-gen errors properly logs errors per message', () {
+      test('syntax/code-gen errors properly logs errors per message', () {
         // TODO(thkim1011): Fix error handling so that long indents don't get truncated.
         // See https://github.com/flutter/flutter/issues/120490.
         try {
@@ -2584,7 +2952,7 @@ import 'output-localization-file_en.dart' deferred as output-localization-file_e
         }
       });
 
-      testWithoutContext('errors thrown in multiple languages are all shown', () {
+      test('errors thrown in multiple languages are all shown', () {
         try {
           setupLocalizations(<String, String>{
             'en': '{ "hello": "Hello { name" }',
@@ -2605,10 +2973,8 @@ import 'output-localization-file_en.dart' deferred as output-localization-file_e
       });
     });
 
-    testWithoutContext(
-      'intl package import should be kept in subclass files when plurals are included',
-      () {
-        const String pluralMessageArb = '''
+    test('intl package import should be kept in subclass files when plurals are included', () {
+      const pluralMessageArb = '''
 {
   "helloWorlds": "{count,plural, =0{Hello} =1{Hello World} =2{Hello two worlds} few{Hello {count} worlds} many{Hello all {count} worlds} other{Hello other {count} worlds}}",
   "@helloWorlds": {
@@ -2619,21 +2985,18 @@ import 'output-localization-file_en.dart' deferred as output-localization-file_e
   }
 }
 ''';
-        const String pluralMessageEsArb = '''
+      const pluralMessageEsArb = '''
 {
   "helloWorlds": "{count,plural, =0{ES - Hello} =1{ES - Hello World} =2{ES - Hello two worlds} few{ES - Hello {count} worlds} many{ES - Hello all {count} worlds} other{ES - Hello other {count} worlds}}"
 }
 ''';
-        setupLocalizations(<String, String>{'en': pluralMessageArb, 'es': pluralMessageEsArb});
-        expect(getGeneratedFileContent(locale: 'en'), contains(intlImportDartCode));
-        expect(getGeneratedFileContent(locale: 'es'), contains(intlImportDartCode));
-      },
-    );
+      setupLocalizations(<String, String>{'en': pluralMessageArb, 'es': pluralMessageEsArb});
+      expect(getGeneratedFileContent(locale: 'en'), contains(intlImportDartCode));
+      expect(getGeneratedFileContent(locale: 'es'), contains(intlImportDartCode));
+    });
 
-    testWithoutContext(
-      'intl package import should be kept in subclass files when select is included',
-      () {
-        const String selectMessageArb = '''
+    test('intl package import should be kept in subclass files when select is included', () {
+      const selectMessageArb = '''
 {
   "genderSelect": "{gender, select, female {She} male {He} other {they} }",
   "@genderSelect": {
@@ -2644,18 +3007,17 @@ import 'output-localization-file_en.dart' deferred as output-localization-file_e
   }
 }
 ''';
-        const String selectMessageEsArb = '''
+      const selectMessageEsArb = '''
 {
   "genderSelect": "{gender, select, female {ES - She} male {ES - He} other {ES - they} }"
 }
 ''';
-        setupLocalizations(<String, String>{'en': selectMessageArb, 'es': selectMessageEsArb});
-        expect(getGeneratedFileContent(locale: 'en'), contains(intlImportDartCode));
-        expect(getGeneratedFileContent(locale: 'es'), contains(intlImportDartCode));
-      },
-    );
+      setupLocalizations(<String, String>{'en': selectMessageArb, 'es': selectMessageEsArb});
+      expect(getGeneratedFileContent(locale: 'en'), contains(intlImportDartCode));
+      expect(getGeneratedFileContent(locale: 'es'), contains(intlImportDartCode));
+    });
 
-    testWithoutContext('check indentation on generated files', () {
+    test('check indentation on generated files', () {
       setupLocalizations(<String, String>{
         'en': singleMessageArbFileString,
         'es': singleEsMessageArbFileString,
@@ -2678,7 +3040,7 @@ import 'output-localization-file_en.dart' deferred as output-localization-file_e
       expect(localizationsFile.contains('  ];'), true);
     });
 
-    testWithoutContext(
+    test(
       'foundation package import should be omitted from file template when deferred loading = true',
       () {
         setupLocalizations(<String, String>{
@@ -2689,7 +3051,7 @@ import 'output-localization-file_en.dart' deferred as output-localization-file_e
       },
     );
 
-    testWithoutContext(
+    test(
       'foundation package import should be kept in file template when deferred loading = false',
       () {
         setupLocalizations(<String, String>{
@@ -2700,8 +3062,8 @@ import 'output-localization-file_en.dart' deferred as output-localization-file_e
       },
     );
 
-    testWithoutContext('check for string interpolation rules', () {
-      const String enArbCheckList = '''
+    test('check for string interpolation rules', () {
+      const enArbCheckList = '''
 {
   "one": "The number of {one} elapsed is: 44",
   "@one": {
@@ -2789,7 +3151,7 @@ import 'output-localization-file_en.dart' deferred as output-localization-file_e
 
       // It's fine that the arb is identical -- Just checking
       // generated code for use of '${variable}' vs '$variable'
-      const String esArbCheckList = '''
+      const esArbCheckList = '''
 {
   "one": "The number of {one} elapsed is: 44",
   "two": "哈{two}哈",
@@ -2815,8 +3177,8 @@ import 'output-localization-file_en.dart' deferred as output-localization-file_e
       expect(localizationsFile, contains(r'$nine'));
     });
 
-    testWithoutContext('check for string interpolation rules - plurals', () {
-      const String enArbCheckList = '''
+    test('check for string interpolation rules - plurals', () {
+      const enArbCheckList = '''
 {
   "first": "{count,plural, =0{test {count} test} =1{哈{count}哈} =2{m{count}m} few{_{count}_} many{{count} test} other{{count}m}}",
   "@first": {
@@ -2847,7 +3209,7 @@ import 'output-localization-file_en.dart' deferred as output-localization-file_e
 
       // It's fine that the arb is identical -- Just checking
       // generated code for use of '${variable}' vs '$variable'
-      const String esArbCheckList = '''
+      const esArbCheckList = '''
 {
   "first": "{count,plural, =0{test {count} test} =1{哈{count}哈} =2{m{count}m} few{_{count}_} many{{count} test} other{{count}m}}",
   "second": "{count,plural, =0{test {count}} other{ {count}}}"
@@ -2868,9 +3230,9 @@ import 'output-localization-file_en.dart' deferred as output-localization-file_e
       expect(localizationsFile, contains(r'totalString'));
     });
 
-    testWithoutContext('should throw with descriptive error message when failing to parse the '
+    test('should throw with descriptive error message when failing to parse the '
         'arb file', () {
-      const String arbFileWithTrailingComma = '''
+      const arbFileWithTrailingComma = '''
 {
   "title": "Stocks",
   "@title": {
@@ -2895,33 +3257,30 @@ import 'output-localization-file_en.dart' deferred as output-localization-file_e
       );
     });
 
-    testWithoutContext(
-      'should throw when resource is missing resource attribute (isResourceAttributeRequired = true)',
-      () {
-        const String arbFileWithMissingResourceAttribute = '''
+    test('should throw when resource is missing resource attribute (isResourceAttributeRequired = true)', () {
+      const arbFileWithMissingResourceAttribute = '''
 {
   "title": "Stocks"
 }''';
-        expect(
-          () {
-            setupLocalizations(<String, String>{
-              'en': arbFileWithMissingResourceAttribute,
-            }, areResourceAttributeRequired: true);
-          },
-          throwsA(
-            isA<L10nException>().having(
-              (L10nException e) => e.message,
-              'message',
-              contains('Resource attribute "@title" was not found'),
-            ),
+      expect(
+        () {
+          setupLocalizations(<String, String>{
+            'en': arbFileWithMissingResourceAttribute,
+          }, areResourceAttributeRequired: true);
+        },
+        throwsA(
+          isA<L10nException>().having(
+            (L10nException e) => e.message,
+            'message',
+            contains('Resource attribute "@title" was not found'),
           ),
-        );
-      },
-    );
+        ),
+      );
+    });
 
     group('checks for method/getter formatting', () {
-      testWithoutContext('cannot contain non-alphanumeric symbols', () {
-        const String nonAlphaNumericArbFile = '''
+      test('cannot contain non-alphanumeric symbols', () {
+        const nonAlphaNumericArbFile = '''
 {
   "title!!": "Stocks",
   "@title!!": {
@@ -2940,8 +3299,8 @@ import 'output-localization-file_en.dart' deferred as output-localization-file_e
         );
       });
 
-      testWithoutContext('must start with lowercase character', () {
-        const String nonAlphaNumericArbFile = '''
+      test('must start with lowercase character', () {
+        const nonAlphaNumericArbFile = '''
 {
   "Title": "Stocks",
   "@Title": {
@@ -2960,8 +3319,8 @@ import 'output-localization-file_en.dart' deferred as output-localization-file_e
         );
       });
 
-      testWithoutContext('cannot start with a number', () {
-        const String nonAlphaNumericArbFile = '''
+      test('cannot start with a number', () {
+        const nonAlphaNumericArbFile = '''
 {
   "123title": "Stocks",
   "@123title": {
@@ -2980,8 +3339,8 @@ import 'output-localization-file_en.dart' deferred as output-localization-file_e
         );
       });
 
-      testWithoutContext('can start with and contain a dollar sign', () {
-        const String dollarArbFile = r'''
+      test('can start with and contain a dollar sign', () {
+        const dollarArbFile = r'''
 {
   "$title$": "Stocks",
   "@$title$": {
@@ -2992,28 +3351,29 @@ import 'output-localization-file_en.dart' deferred as output-localization-file_e
       });
     });
 
-    testWithoutContext('throws when the language code is not supported', () {
-      const String arbFileWithInvalidCode = '''
+    test('throws when the language code is not supported', () {
+      const arbFileWithInvalidCode = '''
 {
   "@@locale": "invalid",
   "title": "invalid"
 }''';
 
-      final Directory l10nDirectory = fs.currentDirectory
-        .childDirectory('lib')
-        .childDirectory('l10n')..createSync(recursive: true);
+      final Directory l10nDirectory =
+          fs.currentDirectory.childDirectory('lib').childDirectory('l10n')
+            ..createSync(recursive: true);
       l10nDirectory.childFile('app_invalid.arb').writeAsStringSync(arbFileWithInvalidCode);
 
       expect(
         () {
           LocalizationsGenerator(
               fileSystem: fs,
-              inputPathString: defaultL10nPathString,
-              outputPathString: defaultL10nPathString,
+              inputPathString: defaultL10nPath,
+              outputPathString: defaultL10nPath,
               templateArbFileName: 'app_invalid.arb',
               outputFileString: defaultOutputFileString,
               classNameString: defaultClassNameString,
               logger: logger,
+              projectPathString: fs.currentDirectory.path,
             )
             ..loadResources()
             ..writeOutputFiles();
@@ -3028,7 +3388,25 @@ import 'output-localization-file_en.dart' deferred as output-localization-file_e
       );
     });
 
-    testWithoutContext('handle number with multiple locale', () {
+    test('supports language codes added to the IANA subtag registry since 2020', () {
+      const arbFileEn = '''
+{
+  "@@locale": "en",
+  "title": "Hello"
+}''';
+      const arbFileTok = '''
+{
+  "@@locale": "tok",
+  "title": "toki"
+}''';
+
+      setupLocalizations(<String, String>{'en': arbFileEn, 'tok': arbFileTok});
+      final String generated = getGeneratedFileContent(locale: 'tok');
+      expect(generated, contains('/// The translations for Toki Pona (`tok`).'));
+      expect(generated, contains("String get title => 'toki';"));
+    });
+
+    test('handle number with multiple locale', () {
       setupLocalizations(<String, String>{
         'en': '''
 {
@@ -3071,11 +3449,9 @@ import 'output-localization-file_en.dart' deferred as output-localization-file_e
       expect(getGeneratedFileContent(locale: 'ja'), contains('decimalDigits: 3'));
     });
 
-    testWithoutContext(
-      'handle number with multiple locale specifying a format only in template',
-      () {
-        setupLocalizations(<String, String>{
-          'en': '''
+    test('handle number with multiple locale specifying a format only in template', () {
+      setupLocalizations(<String, String>{
+        'en': '''
 {
 "@@locale": "en",
 "money": "Sum {number}",
@@ -3091,7 +3467,7 @@ import 'output-localization-file_en.dart' deferred as output-localization-file_e
   }
 }
 }''',
-          'ja': '''
+        'ja': '''
 {
 "@@locale": "ja",
 "money": "合計 {number}",
@@ -3103,26 +3479,23 @@ import 'output-localization-file_en.dart' deferred as output-localization-file_e
   }
 }
 }''',
-        });
+      });
 
-        expect(getGeneratedFileContent(locale: 'en'), contains('String money(int number)'));
-        expect(getGeneratedFileContent(locale: 'ja'), contains('String money(int number)'));
-        expect(
-          getGeneratedFileContent(locale: 'en'),
-          contains('intl.NumberFormat.decimalPatternDigits('),
-        );
-        expect(getGeneratedFileContent(locale: 'en'), contains('decimalDigits: 3'));
-        expect(getGeneratedFileContent(locale: 'en'), contains(r"return 'Sum $numberString'"));
-        expect(getGeneratedFileContent(locale: 'ja'), isNot(contains('intl.NumberFormat')));
-        expect(getGeneratedFileContent(locale: 'ja'), contains(r"return '合計 $number'"));
-      },
-    );
+      expect(getGeneratedFileContent(locale: 'en'), contains('String money(int number)'));
+      expect(getGeneratedFileContent(locale: 'ja'), contains('String money(int number)'));
+      expect(
+        getGeneratedFileContent(locale: 'en'),
+        contains('intl.NumberFormat.decimalPatternDigits('),
+      );
+      expect(getGeneratedFileContent(locale: 'en'), contains('decimalDigits: 3'));
+      expect(getGeneratedFileContent(locale: 'en'), contains(r"return 'Sum $numberString'"));
+      expect(getGeneratedFileContent(locale: 'ja'), isNot(contains('intl.NumberFormat')));
+      expect(getGeneratedFileContent(locale: 'ja'), contains(r"return '合計 $number'"));
+    });
 
-    testWithoutContext(
-      'handle number with multiple locale specifying a format only in non-template',
-      () {
-        setupLocalizations(<String, String>{
-          'en': '''
+    test('handle number with multiple locale specifying a format only in non-template', () {
+      setupLocalizations(<String, String>{
+        'en': '''
 {
 "@@locale": "en",
 "money": "Sum {number}",
@@ -3134,7 +3507,7 @@ import 'output-localization-file_en.dart' deferred as output-localization-file_e
   }
 }
 }''',
-          'ja': '''
+        'ja': '''
 {
 "@@locale": "ja",
 "money": "合計 {number}",
@@ -3150,56 +3523,23 @@ import 'output-localization-file_en.dart' deferred as output-localization-file_e
   }
 }
 }''',
-        });
+      });
 
-        expect(getGeneratedFileContent(locale: 'en'), contains('String money(int number)'));
-        expect(getGeneratedFileContent(locale: 'ja'), contains('String money(int number)'));
-        expect(getGeneratedFileContent(locale: 'en'), isNot(contains('intl.NumberFormat')));
-        expect(getGeneratedFileContent(locale: 'en'), contains(r"return 'Sum $number'"));
-        expect(
-          getGeneratedFileContent(locale: 'ja'),
-          contains('intl.NumberFormat.decimalPatternDigits('),
-        );
-        expect(getGeneratedFileContent(locale: 'ja'), contains('decimalDigits: 3'));
-        expect(getGeneratedFileContent(locale: 'ja'), contains(r"return '合計 $numberString'"));
-      },
-    );
+      expect(getGeneratedFileContent(locale: 'en'), contains('String money(int number)'));
+      expect(getGeneratedFileContent(locale: 'ja'), contains('String money(int number)'));
+      expect(getGeneratedFileContent(locale: 'en'), isNot(contains('intl.NumberFormat')));
+      expect(getGeneratedFileContent(locale: 'en'), contains(r"return 'Sum $number'"));
+      expect(
+        getGeneratedFileContent(locale: 'ja'),
+        contains('intl.NumberFormat.decimalPatternDigits('),
+      );
+      expect(getGeneratedFileContent(locale: 'ja'), contains('decimalDigits: 3'));
+      expect(getGeneratedFileContent(locale: 'ja'), contains(r"return '合計 $numberString'"));
+    });
   });
 
-  testWithoutContext(
-    'should generate a valid pubspec.yaml file when using synthetic package if it does not already exist',
-    () {
-      setupLocalizations(<String, String>{'en': singleMessageArbFileString});
-      final Directory outputDirectory = fs.directory(syntheticPackagePath);
-      final File pubspecFile = outputDirectory.childFile('pubspec.yaml');
-      expect(pubspecFile.existsSync(), isTrue);
-
-      final YamlNode yamlNode = loadYamlNode(pubspecFile.readAsStringSync());
-      expect(yamlNode, isA<YamlMap>());
-
-      final YamlMap yamlMap = yamlNode as YamlMap;
-      final String pubspecName = yamlMap['name'] as String;
-      final String pubspecDescription = yamlMap['description'] as String;
-      expect(pubspecName, 'synthetic_package');
-      expect(pubspecDescription, "The Flutter application's synthetic package.");
-    },
-  );
-
-  testWithoutContext(
-    'should not overwrite existing pubspec.yaml file when using synthetic package',
-    () {
-      final File pubspecFile =
-          fs.file(fs.path.join(syntheticPackagePath, 'pubspec.yaml'))
-            ..createSync(recursive: true)
-            ..writeAsStringSync('abcd');
-      setupLocalizations(<String, String>{'en': singleMessageArbFileString});
-      // The original pubspec file should not be overwritten.
-      expect(pubspecFile.readAsStringSync(), 'abcd');
-    },
-  );
-
-  testWithoutContext('can use type: int without specifying a format', () {
-    const String arbFile = '''
+  test('can use type: int without specifying a format', () {
+    const arbFile = '''
 {
   "orderNumber": "This is order #{number}.",
   "@orderNumber": {
@@ -3223,7 +3563,7 @@ String orderNumber(int number) {
     expect(getGeneratedFileContent(locale: 'en'), contains(intlImportDartCode));
   });
 
-  testWithoutContext('app localizations lookup is a public method', () {
+  test('app localizations lookup is a public method', () {
     setupLocalizations(<String, String>{'en': singleMessageArbFileString});
     expect(
       getGeneratedFileContent(),
@@ -3233,8 +3573,8 @@ AppLocalizations lookupAppLocalizations(Locale locale) {
     );
   });
 
-  testWithoutContext('escaping with single quotes', () {
-    const String arbFile = '''
+  test('escaping with single quotes', () {
+    const arbFile = '''
 {
   "singleQuote": "Flutter''s amazing!",
   "@singleQuote": {
@@ -3245,8 +3585,8 @@ AppLocalizations lookupAppLocalizations(Locale locale) {
     expect(getGeneratedFileContent(locale: 'en'), contains(r"Flutter\'s amazing"));
   });
 
-  testWithoutContext('suppress warnings flag actually suppresses warnings', () {
-    const String pluralMessageWithOverriddenParts = '''
+  test('suppress warnings flag actually suppresses warnings', () {
+    const pluralMessageWithOverriddenParts = '''
 {
   "helloWorlds": "{count,plural, =0{Hello}zero{hello} other{hi}}",
   "@helloWorlds": {
@@ -3262,8 +3602,8 @@ AppLocalizations lookupAppLocalizations(Locale locale) {
     expect(logger.hadWarningOutput, isFalse);
   });
 
-  testWithoutContext('can use decimalPatternDigits with decimalDigits optional parameter', () {
-    const String arbFile = '''
+  test('can use decimalPatternDigits with decimalDigits optional parameter', () {
+    const arbFile = '''
 {
   "treeHeight": "Tree height is {height}m.",
   "@treeHeight": {
@@ -3298,8 +3638,8 @@ NumberFormat.decimalPatternDigits(
   });
 
   // Regression test for https://github.com/flutter/flutter/issues/125461.
-  testWithoutContext('dollar signs are escaped properly when there is a select clause', () {
-    const String dollarSignWithSelect = r'''
+  test('dollar signs are escaped properly when there is a select clause', () {
+    const dollarSignWithSelect = r'''
 {
   "dollarSignWithSelect": "$nice_bug\nHello Bug! Manifestation #1 {selectPlaceholder, select, case{message} other{messageOther}}"
 }''';
@@ -3310,8 +3650,8 @@ NumberFormat.decimalPatternDigits(
     );
   });
 
-  testWithoutContext('can generate method with named parameter', () {
-    const String arbFile = '''
+  test('can generate method with named parameter', () {
+    const arbFile = '''
 {
   "helloName": "Hello {name}!",
   "@helloName": {
@@ -3353,5 +3693,273 @@ String helloName({required String name}) {
 String helloNameAndAge({required String name, required int age}) {
   '''),
     );
+  });
+
+  // Regression test for https://github.com/flutter/flutter/issues/165794.
+  test('handles missing placeholders gracefully', () async {
+    const en = r'''
+    {
+      "test": "No placeholder in here"
+    }''';
+
+    const da = r'''
+    {
+      "test": "Placeholder in here {value}",
+      "@test": {
+        "placeholders": {
+          "value": {
+            "type": "String"
+          }
+        }
+      }
+    }''';
+
+    setupLocalizations(<String, String>{'en': en, 'da': da});
+
+    final String localizationsFile = getGeneratedFileContent(locale: 'en');
+    expect(
+      localizationsFile,
+      containsIgnoringWhitespace(r'''String get test => 'No placeholder in here'''),
+    );
+  });
+
+  // Regression test for https://github.com/flutter/flutter/issues/192130.
+  test('throws an exception when placeholder type is invalid', () {
+    const maliciousArb = r'''
+{
+  "greeting": "Hello {user}",
+  "@greeting": {
+    "placeholders": {
+      "user": {
+        "type": "Object user) { print('bad'); return 'x'; } String injected("
+      }
+    }
+  }
+}''';
+    expect(
+      () => setupLocalizations(<String, String>{'en': maliciousArb}),
+      throwsA(
+        isA<L10nException>().having(
+          (L10nException e) => e.message,
+          'message',
+          contains('Invalid placeholder type'),
+        ),
+      ),
+    );
+
+    const genericInjectionArb = r'''
+{
+  "greeting": "Hello {user}",
+  "@greeting": {
+    "placeholders": {
+      "user": {
+        "type": "dynamic> foo) { print('bad'); } void bar<dynamic>"
+      }
+    }
+  }
+}''';
+    expect(
+      () => setupLocalizations(<String, String>{'en': genericInjectionArb}),
+      throwsA(
+        isA<L10nException>().having(
+          (L10nException e) => e.message,
+          'message',
+          contains('Invalid placeholder type'),
+        ),
+      ),
+    );
+  });
+
+  // Regression tests for https://github.com/flutter/flutter/issues/191072.
+  group('standalone UI packages', () {
+    test('defaults to flutter_localizations and GlobalMaterialLocalizations.delegates', () {
+      setupLocalizations(<String, String>{'en': singleMessageArbFileString});
+
+      final String localizationsFile = getGeneratedFileContent();
+      expect(
+        localizationsFile,
+        contains("import 'package:flutter_localizations/flutter_localizations.dart';"),
+      );
+      expect(
+        localizationsFile,
+        containsIgnoringWhitespace('''
+    delegate,
+    ...GlobalMaterialLocalizations.delegates,
+  ];
+'''),
+      );
+    });
+
+    test('uses package:material_ui/material_ui.dart when material_ui is in dependencies', () {
+      fs.file('pubspec.yaml')
+        ..createSync(recursive: true)
+        ..writeAsStringSync('''
+name: test_app
+dependencies:
+  flutter:
+    sdk: flutter
+  material_ui: ^1.0.0
+flutter:
+  generate: true
+''');
+      setupLocalizations(<String, String>{'en': singleMessageArbFileString});
+
+      final String localizationsFile = getGeneratedFileContent();
+      expect(
+        localizationsFile,
+        contains("import 'package:material_ui/material_ui.dart' show GlobalMaterialLocalizations;"),
+      );
+      expect(
+        localizationsFile,
+        isNot(contains("import 'package:flutter_localizations/flutter_localizations.dart';")),
+      );
+      expect(
+        localizationsFile,
+        containsIgnoringWhitespace('''
+    delegate,
+    ...GlobalMaterialLocalizations.delegates,
+  ];
+'''),
+      );
+    });
+
+    test('uses package:cupertino_ui/cupertino_ui.dart and GlobalCupertinoLocalizations.delegates when only cupertino_ui is in dependencies', () {
+      fs.file('pubspec.yaml')
+        ..createSync(recursive: true)
+        ..writeAsStringSync('''
+name: test_app
+dependencies:
+  flutter:
+    sdk: flutter
+  cupertino_ui: ^1.0.0
+flutter:
+  generate: true
+''');
+      setupLocalizations(<String, String>{'en': singleMessageArbFileString});
+
+      final String localizationsFile = getGeneratedFileContent();
+      expect(
+        localizationsFile,
+        contains(
+          "import 'package:cupertino_ui/cupertino_ui.dart' show GlobalCupertinoLocalizations;",
+        ),
+      );
+      expect(
+        localizationsFile,
+        isNot(contains("import 'package:flutter_localizations/flutter_localizations.dart';")),
+      );
+      expect(
+        localizationsFile,
+        containsIgnoringWhitespace('''
+    delegate,
+    ...GlobalCupertinoLocalizations.delegates,
+  ];
+'''),
+      );
+    });
+
+    test('uses package:material_ui/material_ui.dart when both material_ui and cupertino_ui are in dependencies', () {
+      fs.file('pubspec.yaml')
+        ..createSync(recursive: true)
+        ..writeAsStringSync('''
+name: test_app
+dependencies:
+  flutter:
+    sdk: flutter
+  material_ui: ^1.0.0
+  cupertino_ui: ^1.0.0
+flutter:
+  generate: true
+''');
+      setupLocalizations(<String, String>{'en': singleMessageArbFileString});
+
+      final String localizationsFile = getGeneratedFileContent();
+      expect(
+        localizationsFile,
+        contains("import 'package:material_ui/material_ui.dart' show GlobalMaterialLocalizations;"),
+      );
+      expect(localizationsFile, isNot(contains('package:cupertino_ui/cupertino_ui.dart')));
+      expect(
+        localizationsFile,
+        isNot(contains('package:flutter_localizations/flutter_localizations.dart')),
+      );
+      expect(
+        localizationsFile,
+        containsIgnoringWhitespace('''
+    delegate,
+    ...GlobalMaterialLocalizations.delegates,
+  ];
+'''),
+      );
+    });
+  });
+
+  // Regression tests for https://github.com/flutter/flutter/issues/195904.
+  group('invalid identifier validation', () {
+    const cases = <({String description, String arb, String expectedMessage})>[
+      (
+        description: 'numeric template placeholder name',
+        arb: '{"handsPlayed": "Hands played: {count}", "@handsPlayed": {"placeholders": {"count": {"type": "int"}, "1": {"type": "String"}}}}',
+        expectedMessage: 'Invalid placeholder name "1" in message "handsPlayed".',
+      ),
+      (
+        description: 'empty template placeholder name',
+        arb: '{"greeting": "Hello", "@greeting": {"placeholders": {"": {"type": "String"}}}}',
+        expectedMessage: 'Invalid placeholder name "" in message "greeting".',
+      ),
+      (
+        description: 'wildcard template placeholder name',
+        arb: '{"greeting": "Hello", "@greeting": {"placeholders": {"_": {"type": "String"}}}}',
+        expectedMessage: 'Invalid placeholder name "_" in message "greeting".',
+      ),
+      (
+        description: 'punctuation in template placeholder name',
+        arb: '{"greeting": "Hello", "@greeting": {"placeholders": {"user-name": {"type": "String"}}}}',
+        expectedMessage: 'Invalid placeholder name "user-name" in message "greeting".',
+      ),
+      (
+        description: 'reserved-word template placeholder name',
+        arb:
+            '{"greeting": "Hello", "@greeting": {"placeholders": {"default": {"type": "String"}}}}',
+        expectedMessage: 'Invalid placeholder name "default" in message "greeting".',
+      ),
+      (
+        description: 'inferred undeclared invalid placeholder name',
+        arb: '{"greeting": "Hello {a|b}"}',
+        expectedMessage: 'Invalid placeholder name "a|b" in message "greeting".',
+      ),
+      (
+        description: 'reserved-word ARB resource ID',
+        arb: '{"continue": "Continue"}',
+        expectedMessage: 'Invalid ARB resource name "continue"',
+      ),
+    ];
+
+    for (final (:String description, :String arb, :String expectedMessage) in cases) {
+      test('throws L10nException on $description', () {
+        expect(
+          () => setupLocalizations(<String, String>{'en': arb}),
+          throwsA(
+            isA<L10nException>().having(
+              (L10nException e) => e.message,
+              'message',
+              contains(expectedMessage),
+            ),
+          ),
+        );
+        expect(
+          fs.file(fs.path.join(defaultL10nPath, defaultOutputFileString)).existsSync(),
+          isFalse,
+        );
+      });
+    }
+
+    test('ignores unused invalid placeholder keys in non-template ARB metadata', () {
+      setupLocalizations(<String, String>{
+        'en': '{"greeting": "Hello {user}", "@greeting": {"placeholders": {"user": {"type": "String"}}}}',
+        'es': '{"greeting": "Hola {user}", "@greeting": {"placeholders": {"user": {"type": "String"}, "1": {"type": "String"}}}}',
+      });
+      expect(getGeneratedFileContent(locale: 'es'), contains('String greeting(String user)'));
+    });
   });
 }

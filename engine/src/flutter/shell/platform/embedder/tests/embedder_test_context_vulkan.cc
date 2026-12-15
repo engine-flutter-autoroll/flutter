@@ -29,6 +29,14 @@ EmbedderTestContextVulkan::EmbedderTestContextVulkan(std::string assets_path)
       .device = vulkan_context_->device_->GetHandle(),
       .queue_family_index = vulkan_context_->device_->GetGraphicsQueueIndex(),
       .queue = vulkan_context_->device_->GetQueueHandle(),
+      .enabled_instance_extension_count =
+          vulkan_context_->GetEnabledInstanceExtensions().size(),
+      .enabled_instance_extensions = const_cast<const char**>(
+          vulkan_context_->GetEnabledInstanceExtensions().data()),
+      .enabled_device_extension_count =
+          vulkan_context_->GetEnabledDeviceExtensions().size(),
+      .enabled_device_extensions = const_cast<const char**>(
+          vulkan_context_->GetEnabledDeviceExtensions().data()),
       .get_instance_proc_address_callback =
           EmbedderTestContextVulkan::InstanceProcAddr,
       .get_next_image_callback =
@@ -55,7 +63,8 @@ EmbedderTestContextVulkan::EmbedderTestContextVulkan(std::string assets_path)
 EmbedderTestContextVulkan::~EmbedderTestContextVulkan() {}
 
 EmbedderTestContextType EmbedderTestContextVulkan::GetContextType() const {
-  return EmbedderTestContextType::kVulkanContext;
+  return enable_impeller_ ? EmbedderTestContextType::kVulkanImpellerContext
+                          : EmbedderTestContextType::kVulkanContext;
 }
 
 void EmbedderTestContextVulkan::SetVulkanInstanceProcAddressCallback(
@@ -67,13 +76,14 @@ size_t EmbedderTestContextVulkan::GetSurfacePresentCount() const {
   return present_count_;
 }
 
-VkImage EmbedderTestContextVulkan::GetNextImage(const SkISize& size) {
+VkImage EmbedderTestContextVulkan::GetNextImage(const DlISize& size) {
   return surface_->GetImage();
 }
 
 bool EmbedderTestContextVulkan::PresentImage(VkImage image) {
   FireRootSurfacePresentCallbackIfPresent(
       [&]() { return surface_->GetSurfaceSnapshot(); });
+  present_callback_mock_.Call();
   present_count_++;
   return true;
 }
@@ -88,8 +98,8 @@ void* EmbedderTestContextVulkan::InstanceProcAddr(
   return reinterpret_cast<void*>(proc_addr);
 }
 
-void EmbedderTestContextVulkan::SetSurface(SkISize surface_size) {
-  FML_CHECK(surface_size_.isEmpty());
+void EmbedderTestContextVulkan::SetSurface(DlISize surface_size) {
+  FML_CHECK(surface_size_.IsEmpty());
   surface_size_ = surface_size;
   surface_ = TestVulkanSurface::Create(*vulkan_context_, surface_size_);
 }

@@ -17,6 +17,9 @@ namespace impeller {
 
 // NOLINTBEGIN(google-explicit-constructor)
 
+// cppcoreguidelines-pro-type-member-init doesn't understand that the
+// anonymous struct and `e` share storage in the union below.
+// NOLINTBEGIN(cppcoreguidelines-pro-type-member-init)
 struct Vector3 {
   union {
     struct {
@@ -27,7 +30,7 @@ struct Vector3 {
     Scalar e[3];
   };
 
-  constexpr Vector3(){};
+  constexpr Vector3() {};
 
   constexpr Vector3(const Color& c) : x(c.red), y(c.green), z(c.blue) {}
 
@@ -44,9 +47,9 @@ struct Vector3 {
    *
    *  @return the calculated length.
    */
-  constexpr Scalar GetLength() const { return sqrt(x * x + y * y + z * z); }
+  inline Scalar GetLength() const { return sqrt(x * x + y * y + z * z); }
 
-  constexpr Vector3 Normalize() const {
+  inline Vector3 Normalize() const {
     const auto len = GetLength();
     return {x / len, y / len, z / len};
   }
@@ -55,7 +58,7 @@ struct Vector3 {
     return ((x * other.x) + (y * other.y) + (z * other.z));
   }
 
-  constexpr Vector3 Abs() const {
+  inline Vector3 Abs() const {
     return {std::fabs(x), std::fabs(y), std::fabs(z)};
   }
 
@@ -67,23 +70,23 @@ struct Vector3 {
     };
   }
 
-  constexpr Vector3 Min(const Vector3& p) const {
+  inline Vector3 Min(const Vector3& p) const {
     return {std::min(x, p.x), std::min(y, p.y), std::min(z, p.z)};
   }
 
-  constexpr Vector3 Max(const Vector3& p) const {
+  inline Vector3 Max(const Vector3& p) const {
     return {std::max(x, p.x), std::max(y, p.y), std::max(z, p.z)};
   }
 
-  constexpr Vector3 Floor() const {
+  inline Vector3 Floor() const {
     return {std::floor(x), std::floor(y), std::floor(z)};
   }
 
-  constexpr Vector3 Ceil() const {
+  inline Vector3 Ceil() const {
     return {std::ceil(x), std::ceil(y), std::ceil(z)};
   }
 
-  constexpr Vector3 Round() const {
+  inline Vector3 Round() const {
     return {std::round(x), std::round(y), std::round(z)};
   }
 
@@ -199,9 +202,8 @@ struct Vector3 {
         aScale * a.z + bScale * b.z,  //
     };
   }
-
-  std::string ToString() const;
 };
+// NOLINTEND(cppcoreguidelines-pro-type-member-init)
 
 // RHS algebraic operations with arithmetic types.
 
@@ -229,6 +231,9 @@ constexpr Vector3 operator/(U s, const Vector3& p) {
   };
 }
 
+// cppcoreguidelines-pro-type-member-init doesn't understand that the
+// anonymous struct and `e` share storage in the union below.
+// NOLINTBEGIN(cppcoreguidelines-pro-type-member-init)
 struct Vector4 {
   union {
     struct {
@@ -255,7 +260,7 @@ struct Vector4 {
   constexpr Vector4(std::array<Scalar, 4> values)
       : x(values[0]), y(values[1]), z(values[2]), w(values[3]) {}
 
-  constexpr bool IsFinite() const {
+  inline bool IsFinite() const {
     return std::isfinite(x) && std::isfinite(y) && std::isfinite(z) &&
            std::isfinite(w);
   }
@@ -299,15 +304,15 @@ struct Vector4 {
             std::max(w, p.w)};
   }
 
-  constexpr Vector4 Floor() const {
+  inline Vector4 Floor() const {
     return {std::floor(x), std::floor(y), std::floor(z), std::floor(w)};
   }
 
-  constexpr Vector4 Ceil() const {
+  inline Vector4 Ceil() const {
     return {std::ceil(x), std::ceil(y), std::ceil(z), std::ceil(w)};
   }
 
-  constexpr Vector4 Round() const {
+  inline Vector4 Round() const {
     return {std::round(x), std::round(y), std::round(z), std::round(w)};
   }
 
@@ -316,9 +321,8 @@ struct Vector4 {
   }
 
   constexpr Vector2 xy() const { return Vector2(x, y); }
-
-  std::string ToString() const;
 };
+// NOLINTEND(cppcoreguidelines-pro-type-member-init)
 
 static_assert(sizeof(Vector3) == 3 * sizeof(Scalar));
 static_assert(sizeof(Vector4) == 4 * sizeof(Scalar));

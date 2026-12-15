@@ -134,11 +134,13 @@ bool BlitPassVK::OnCopyTextureToTextureCommand(
     return true;
   }
 
+  // The layout transition must be ordered after the copy's transfer write
+  // (SYNC-HAZARD-WRITE-AFTER-WRITE).
   BarrierVK barrier;
   barrier.cmd_buffer = cmd_buffer;
   barrier.new_layout = vk::ImageLayout::eShaderReadOnlyOptimal;
-  barrier.src_access = {};
-  barrier.src_stage = vk::PipelineStageFlagBits::eTopOfPipe;
+  barrier.src_access = vk::AccessFlagBits::eTransferWrite;
+  barrier.src_stage = vk::PipelineStageFlagBits::eTransfer;
   barrier.dst_access = vk::AccessFlagBits::eShaderRead;
   barrier.dst_stage = vk::PipelineStageFlagBits::eFragmentShader;
 
@@ -170,9 +172,10 @@ bool BlitPassVK::OnCopyTextureToBufferCommand(
   barrier.src_stage = vk::PipelineStageFlagBits::eFragmentShader |
                       vk::PipelineStageFlagBits::eTransfer |
                       vk::PipelineStageFlagBits::eColorAttachmentOutput;
-  barrier.dst_access = vk::AccessFlagBits::eShaderRead;
-  barrier.dst_stage = vk::PipelineStageFlagBits::eVertexShader |
-                      vk::PipelineStageFlagBits::eFragmentShader;
+  // The next access is the copy below, a transfer read. Shader stages don't
+  // order the copy after the layout transition (SYNC-HAZARD-READ-AFTER-WRITE).
+  barrier.dst_access = vk::AccessFlagBits::eTransferRead;
+  barrier.dst_stage = vk::PipelineStageFlagBits::eTransfer;
 
   const auto& dst = DeviceBufferVK::Cast(*destination);
 
@@ -382,13 +385,14 @@ bool BlitPassVK::ResizeTexture(const std::shared_ptr<Texture>& source,
 
   );
 
-  // Convert back to shader read
+  // Convert back to shader read. The layout transition must be ordered after
+  // the blit's transfer write (SYNC-HAZARD-WRITE-AFTER-WRITE).
 
   BarrierVK barrier;
   barrier.cmd_buffer = cmd_buffer;
   barrier.new_layout = vk::ImageLayout::eShaderReadOnlyOptimal;
-  barrier.src_access = {};
-  barrier.src_stage = vk::PipelineStageFlagBits::eTopOfPipe;
+  barrier.src_access = vk::AccessFlagBits::eTransferWrite;
+  barrier.src_stage = vk::PipelineStageFlagBits::eTransfer;
   barrier.dst_access = vk::AccessFlagBits::eShaderRead;
   barrier.dst_stage = vk::PipelineStageFlagBits::eFragmentShader;
 
@@ -403,7 +407,7 @@ bool BlitPassVK::OnGenerateMipmapCommand(std::shared_ptr<Texture> texture,
   const auto size = src.GetTextureDescriptor().size;
   uint32_t mip_count = src.GetTextureDescriptor().mip_count;
 
-  if (mip_count < 2u || workarounds_.broken_mipmap_generation) {
+  if (mip_count < 2u) {
     return true;
   }
 
@@ -424,7 +428,10 @@ bool BlitPassVK::OnGenerateMipmapCommand(std::shared_ptr<Texture> texture,
       /*image=*/image,
       /*src_access_mask=*/vk::AccessFlagBits::eTransferWrite |
           vk::AccessFlagBits::eColorAttachmentWrite,
-      /*dst_access_mask=*/vk::AccessFlagBits::eTransferRead,
+      // The blits below write mip levels 1..N while they are TransferDst, so
+      // the next access is a transfer write, not a read
+      // (SYNC-HAZARD-WRITE-AFTER-WRITE).
+      /*dst_access_mask=*/vk::AccessFlagBits::eTransferWrite,
       /*old_layout=*/src.GetLayout(),
       /*new_layout=*/vk::ImageLayout::eTransferDstOptimal,
       /*src_stage=*/vk::PipelineStageFlagBits::eTransfer |
@@ -478,6 +485,10 @@ bool BlitPassVK::OnGenerateMipmapCommand(std::shared_ptr<Texture> texture,
 
     width = width / 2;
     height = height / 2;
+    if (width <= 1 || height <= 1) {
+      // Continue to make sure everything is placed into eTransferSrcOptimal.
+      continue;
+    }
 
     // offsets[0] is origin.
     blit.dstOffsets[1].x = std::max<int32_t>(width, 1u);
@@ -492,24 +503,27 @@ bool BlitPassVK::OnGenerateMipmapCommand(std::shared_ptr<Texture> texture,
                   &blit,                                 // regions
                   vk::Filter::eLinear                    // filter
     );
-
-    barrier.oldLayout = vk::ImageLayout::eTransferSrcOptimal;
-    barrier.newLayout = vk::ImageLayout::eShaderReadOnlyOptimal;
-    barrier.srcAccessMask = vk::AccessFlagBits::eTransferRead;
-    barrier.dstAccessMask = vk::AccessFlagBits::eShaderRead;
-
-    // Now that the blit is done, the image at the previous level (N-1)
-    // is done reading from (TransferSrc)/ Now we must prepare it to be read
-    // from a shader (ShaderReadOnly).
-    cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer,
-                        vk::PipelineStageFlagBits::eFragmentShader, {}, {}, {},
-                        {barrier});
   }
 
+  // Switch the last one to eTransferSrcOptimal.
   barrier.subresourceRange.baseMipLevel = mip_count - 1;
+  barrier.subresourceRange.levelCount = 1;
   barrier.oldLayout = vk::ImageLayout::eTransferDstOptimal;
-  barrier.newLayout = vk::ImageLayout::eShaderReadOnlyOptimal;
+  barrier.newLayout = vk::ImageLayout::eTransferSrcOptimal;
   barrier.srcAccessMask = vk::AccessFlagBits::eTransferWrite;
+  barrier.dstAccessMask = vk::AccessFlagBits::eTransferRead;
+
+  cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer,
+                      vk::PipelineStageFlagBits::eTransfer, {}, {}, {},
+                      {barrier});
+
+  // Now everything is in eTransferSrcOptimal, switch everything to
+  // eShaderReadOnlyOptimal.
+  barrier.subresourceRange.baseMipLevel = 0;
+  barrier.subresourceRange.levelCount = mip_count;
+  barrier.oldLayout = vk::ImageLayout::eTransferSrcOptimal;
+  barrier.newLayout = vk::ImageLayout::eShaderReadOnlyOptimal;
+  barrier.srcAccessMask = vk::AccessFlagBits::eTransferRead;
   barrier.dstAccessMask = vk::AccessFlagBits::eShaderRead;
 
   cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer,

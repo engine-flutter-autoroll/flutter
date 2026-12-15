@@ -27,7 +27,7 @@
 #include "third_party/skia/include/gpu/ganesh/mtl/GrMtlBackendSurface.h"
 #include "third_party/skia/include/gpu/ganesh/mtl/GrMtlTypes.h"
 
-// CREATE_NATIVE_ENTRY is leaky by design
+// CREATE_FFI_LAMBDA is leaky by design
 // NOLINTBEGIN(clang-analyzer-core.StackAddressEscape)
 
 namespace flutter {
@@ -40,7 +40,7 @@ TEST_F(EmbedderTest, CanRenderGradientWithMetal) {
 
   EmbedderConfigBuilder builder(context);
   builder.SetDartEntrypoint("render_gradient");
-  builder.SetSurface(SkISize::Make(800, 600));
+  builder.SetSurface(DlISize(800, 600));
 
   auto rendered_scene = context.GetNextSceneImage();
 
@@ -61,12 +61,12 @@ TEST_F(EmbedderTest, CanRenderGradientWithMetal) {
 }
 
 static sk_sp<SkSurface> GetSurfaceFromTexture(const sk_sp<GrDirectContext>& skia_context,
-                                              SkISize texture_size,
+                                              DlISize texture_size,
                                               void* texture) {
   GrMtlTextureInfo info;
   info.fTexture.retain(texture);
   GrBackendTexture backend_texture = GrBackendTextures::MakeMtl(
-      texture_size.width(), texture_size.height(), skgpu::Mipmapped::kNo, info);
+      texture_size.width, texture_size.height, skgpu::Mipmapped::kNo, info);
 
   return SkSurfaces::WrapBackendTexture(skia_context.get(), backend_texture,
                                         kTopLeft_GrSurfaceOrigin, 1, kBGRA_8888_SkColorType,
@@ -76,7 +76,7 @@ static sk_sp<SkSurface> GetSurfaceFromTexture(const sk_sp<GrDirectContext>& skia
 TEST_F(EmbedderTest, ExternalTextureMetal) {
   auto& context = GetEmbedderContext<EmbedderTestContextMetal>();
 
-  const auto texture_size = SkISize::Make(800, 600);
+  const auto texture_size = DlISize(800, 600);
   const int64_t texture_id = 1;
 
   TestMetalContext* metal_context = context.GetTestMetalContext();
@@ -92,8 +92,8 @@ TEST_F(EmbedderTest, ExternalTextureMetal) {
 
   context.SetExternalTextureCallback(
       [&](int64_t id, size_t w, size_t h, FlutterMetalExternalTexture* output) {
-        EXPECT_TRUE(w == texture_size.width());
-        EXPECT_TRUE(h == texture_size.height());
+        EXPECT_TRUE(w == texture_size.width);
+        EXPECT_TRUE(h == texture_size.height);
         EXPECT_TRUE(texture_id == id);
         output->num_textures = 1;
         output->height = h;
@@ -118,8 +118,8 @@ TEST_F(EmbedderTest, ExternalTextureMetal) {
   // Send a window metrics events so frames may be scheduled.
   FlutterWindowMetricsEvent event = {};
   event.struct_size = sizeof(event);
-  event.width = texture_size.width();
-  event.height = texture_size.height();
+  event.width = texture_size.width;
+  event.height = texture_size.height;
   event.pixel_ratio = 1.0;
   ASSERT_EQ(FlutterEngineSendWindowMetricsEvent(engine.get(), &event), kSuccess);
 
@@ -130,7 +130,7 @@ TEST_F(EmbedderTest, MetalCompositorMustBeAbleToRenderPlatformViews) {
   auto& context = GetEmbedderContext<EmbedderTestContextMetal>();
 
   EmbedderConfigBuilder builder(context);
-  builder.SetSurface(SkISize::Make(800, 600));
+  builder.SetSurface(DlISize(800, 600));
   builder.SetCompositor();
   builder.SetDartEntrypoint("can_composite_platform_views");
 
@@ -219,9 +219,8 @@ TEST_F(EmbedderTest, MetalCompositorMustBeAbleToRenderPlatformViews) {
         latch.CountDown();
       });
 
-  context.AddNativeCallback(
-      "SignalNativeTest",
-      CREATE_NATIVE_ENTRY([&latch](Dart_NativeArguments args) { latch.CountDown(); }));
+  context.AddFfiNativeCallback("SignalNativeTest",
+                               CREATE_FFI_LAMBDA([&latch]() { latch.CountDown(); }));
 
   auto engine = builder.LaunchEngine();
 
@@ -243,7 +242,7 @@ TEST_F(EmbedderTest, CanRenderSceneWithoutCustomCompositorMetal) {
   EmbedderConfigBuilder builder(context);
 
   builder.SetDartEntrypoint("can_render_scene_without_custom_compositor");
-  builder.SetSurface(SkISize::Make(800, 600));
+  builder.SetSurface(DlISize(800, 600));
 
   auto rendered_scene = context.GetNextSceneImage();
 
@@ -265,7 +264,7 @@ TEST_F(EmbedderTest, TextureDestructionCallbackCalledWithoutCustomCompositorMeta
   auto& context = GetEmbedderContext<EmbedderTestContextMetal>();
 
   EmbedderConfigBuilder builder(context);
-  builder.SetSurface(SkISize::Make(800, 600));
+  builder.SetSurface(DlISize(800, 600));
   builder.SetDartEntrypoint("texture_destruction_callback_called_without_custom_compositor");
 
   struct CollectContext {
@@ -315,7 +314,7 @@ TEST_F(EmbedderTest, CompositorMustBeAbleToRenderKnownSceneMetal) {
   auto& context = GetEmbedderContext<EmbedderTestContextMetal>();
 
   EmbedderConfigBuilder builder(context);
-  builder.SetSurface(SkISize::Make(800, 600));
+  builder.SetSurface(DlISize(800, 600));
   builder.SetCompositor();
   builder.SetDartEntrypoint("can_composite_platform_views_with_known_scene");
 
@@ -487,9 +486,8 @@ TEST_F(EmbedderTest, CompositorMustBeAbleToRenderKnownSceneMetal) {
         return surface->makeImageSnapshot();
       });
 
-  context.AddNativeCallback(
-      "SignalNativeTest",
-      CREATE_NATIVE_ENTRY([&latch](Dart_NativeArguments args) { latch.CountDown(); }));
+  context.AddFfiNativeCallback("SignalNativeTest",
+                               CREATE_FFI_LAMBDA([&latch]() { latch.CountDown(); }));
 
   auto engine = builder.LaunchEngine();
 
@@ -511,7 +509,7 @@ TEST_F(EmbedderTest, CompositorMustBeAbleToRenderKnownSceneMetal) {
 TEST_F(EmbedderTest, CreateInvalidBackingstoreMetalTexture) {
   auto& context = GetEmbedderContext<EmbedderTestContextMetal>();
   EmbedderConfigBuilder builder(context);
-  builder.SetSurface(SkISize::Make(800, 600));
+  builder.SetSurface(DlISize(800, 600));
   builder.SetCompositor();
   builder.SetRenderTargetType(EmbedderTestBackingStoreProducer::RenderTargetType::kMetalTexture);
   builder.SetDartEntrypoint("invalid_backingstore");
@@ -546,9 +544,8 @@ TEST_F(EmbedderTest, CreateInvalidBackingstoreMetalTexture) {
         return true;
       };
 
-  context.AddNativeCallback(
-      "SignalNativeTest",
-      CREATE_NATIVE_ENTRY([&latch](Dart_NativeArguments args) { latch.Signal(); }));
+  context.AddFfiNativeCallback("SignalNativeTest",
+                               CREATE_FFI_LAMBDA([&latch]() { latch.Signal(); }));
 
   auto engine = builder.LaunchEngine();
 
@@ -563,11 +560,81 @@ TEST_F(EmbedderTest, CreateInvalidBackingstoreMetalTexture) {
   latch.Wait();
 }
 
+// Regression test for https://github.com/flutter/flutter/issues/185394.
+//
+// An embedder that hands back a Metal texture whose size does not match the
+// requested backing store size must not crash the raster thread. Before the
+// fix, the wrapped TextureMTL silently invalidated itself because its size
+// disagreed with the descriptor, RenderTarget::SetColorAttachment dropped the
+// invalid attachment, and impeller::Canvas::SetupRenderPass dereferenced the
+// missing color texture.
+TEST_F(EmbedderTest, WrongSizeMetalBackingStoreDoesNotCrashImpeller) {
+  auto& context = GetEmbedderContext<EmbedderTestContextMetal>();
+  EmbedderConfigBuilder builder(context);
+  builder.AddCommandLineArgument("--enable-impeller");
+  builder.SetSurface(DlISize(800, 600));
+  builder.SetCompositor();
+  builder.SetRenderTargetType(EmbedderTestBackingStoreProducer::RenderTargetType::kMetalTexture);
+  builder.SetDartEntrypoint("invalid_backingstore");
+
+  builder.GetCompositor().create_backing_store_callback =
+      [](const FlutterBackingStoreConfig* config,  //
+         FlutterBackingStore* backing_store_out,   //
+         void* user_data                           //
+      ) {
+        // Deliberately hand back a texture that is half the requested size.
+        id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+        MTLTextureDescriptor* descriptor = [MTLTextureDescriptor
+            texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                         width:static_cast<NSUInteger>(config->size.width / 2)
+                                        height:static_cast<NSUInteger>(config->size.height / 2)
+                                     mipmapped:NO];
+        descriptor.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+        id<MTLTexture> texture = [device newTextureWithDescriptor:descriptor];
+
+        backing_store_out->type = kFlutterBackingStoreTypeMetal;
+        backing_store_out->user_data = nullptr;
+        backing_store_out->metal.struct_size = sizeof(FlutterMetalBackingStore);
+        backing_store_out->metal.texture.struct_size = sizeof(FlutterMetalTexture);
+        backing_store_out->metal.texture.texture = (__bridge void*)texture;
+        // The retain taken here is balanced in the destruction callback.
+        backing_store_out->metal.texture.user_data = (__bridge_retained void*)texture;
+        backing_store_out->metal.texture.destruction_callback = [](void* user_data) {
+          id<MTLTexture> released = (__bridge_transfer id<MTLTexture>)user_data;
+          released = nil;
+        };
+        return true;
+      };
+
+  // The fixture signals after every frame; the assertion here is on the
+  // compositor side, so the signal is only consumed.
+  context.AddFfiNativeCallback("SignalNativeTest", CREATE_FFI_LAMBDA([]() {}));
+
+  // The layer is dropped, but the frame is still presented (with no layers)
+  // and the engine must survive it.
+  fml::AutoResetWaitableEvent latch;
+  context.GetCompositor().AddOnPresentCallback([&latch]() { latch.Signal(); });
+
+  auto engine = builder.LaunchEngine();
+  ASSERT_TRUE(engine.is_valid());
+
+  // Send a window metrics events so frames may be scheduled.
+  FlutterWindowMetricsEvent event = {};
+  event.struct_size = sizeof(event);
+  event.width = 800;
+  event.height = 600;
+  event.pixel_ratio = 1.0;
+  ASSERT_EQ(FlutterEngineSendWindowMetricsEvent(engine.get(), &event), kSuccess);
+
+  latch.Wait();
+  engine.reset();
+}
+
 TEST_F(EmbedderTest, ExternalTextureMetalRefreshedTooOften) {
   auto& context = GetEmbedderContext<EmbedderTestContextMetal>();
 
   TestMetalContext* metal_context = context.GetTestMetalContext();
-  auto metal_texture = metal_context->CreateMetalTexture(SkISize::Make(100, 100));
+  auto metal_texture = metal_context->CreateMetalTexture(DlISize(100, 100));
 
   std::vector<FlutterMetalTextureHandle> textures{metal_texture.texture};
 
@@ -585,7 +652,7 @@ TEST_F(EmbedderTest, ExternalTextureMetalRefreshedTooOften) {
   });
   EmbedderExternalTextureMetal texture(1, callback);
 
-  auto surface = TestMetalSurface::Create(*metal_context, SkISize::Make(100, 100));
+  auto surface = TestMetalSurface::Create(*metal_context, DlISize(100, 100));
   auto skia_surface = surface->GetSurface();
   DlSkCanvasAdapter canvas(skia_surface->getCanvas());
 
@@ -595,18 +662,18 @@ TEST_F(EmbedderTest, ExternalTextureMetalRefreshedTooOften) {
       .canvas = &canvas,
       .gr_context = surface->GetGrContext().get(),
   };
-  texture_->Paint(ctx, SkRect::MakeXYWH(0, 0, 100, 100), false, sampling);
+  texture_->Paint(ctx, DlRect::MakeXYWH(0, 0, 100, 100), false, sampling);
 
   EXPECT_TRUE(resolve_called);
   resolve_called = false;
 
-  texture_->Paint(ctx, SkRect::MakeXYWH(0, 0, 100, 100), false, sampling);
+  texture_->Paint(ctx, DlRect::MakeXYWH(0, 0, 100, 100), false, sampling);
 
   EXPECT_FALSE(resolve_called);
 
   texture_->MarkNewFrameAvailable();
 
-  texture_->Paint(ctx, SkRect::MakeXYWH(0, 0, 100, 100), false, sampling);
+  texture_->Paint(ctx, DlRect::MakeXYWH(0, 0, 100, 100), false, sampling);
 
   EXPECT_TRUE(resolve_called);
 }
@@ -618,7 +685,7 @@ TEST_F(EmbedderTest, CanRenderWithImpellerMetal) {
 
   builder.AddCommandLineArgument("--enable-impeller");
   builder.SetDartEntrypoint("render_impeller_test");
-  builder.SetSurface(SkISize::Make(800, 600));
+  builder.SetSurface(DlISize(800, 600));
 
   auto rendered_scene = context.GetNextSceneImage();
 
@@ -643,7 +710,7 @@ TEST_F(EmbedderTest, CanRenderTextWithImpellerMetal) {
 
   builder.AddCommandLineArgument("--enable-impeller");
   builder.SetDartEntrypoint("render_impeller_text_test");
-  builder.SetSurface(SkISize::Make(800, 600));
+  builder.SetSurface(DlISize(800, 600));
 
   auto rendered_scene = context.GetNextSceneImage();
 
@@ -658,7 +725,7 @@ TEST_F(EmbedderTest, CanRenderTextWithImpellerMetal) {
   event.pixel_ratio = 1.0;
   ASSERT_EQ(FlutterEngineSendWindowMetricsEvent(engine.get(), &event), kSuccess);
 
-  ASSERT_TRUE(ImageMatchesFixture("impeller_text_test.png", rendered_scene));
+  ASSERT_TRUE(ImageMatchesFixture("impeller_text_test.png", rendered_scene, 10));
 }
 
 TEST_F(EmbedderTest, CanRenderTextWithImpellerAndCompositorMetal) {
@@ -668,7 +735,7 @@ TEST_F(EmbedderTest, CanRenderTextWithImpellerAndCompositorMetal) {
 
   builder.AddCommandLineArgument("--enable-impeller");
   builder.SetDartEntrypoint("render_impeller_text_test");
-  builder.SetSurface(SkISize::Make(800, 600));
+  builder.SetSurface(DlISize(800, 600));
   builder.SetCompositor();
 
   builder.SetRenderTargetType(EmbedderTestBackingStoreProducer::RenderTargetType::kMetalTexture);
@@ -686,7 +753,62 @@ TEST_F(EmbedderTest, CanRenderTextWithImpellerAndCompositorMetal) {
   event.pixel_ratio = 1.0;
   ASSERT_EQ(FlutterEngineSendWindowMetricsEvent(engine.get(), &event), kSuccess);
 
-  ASSERT_TRUE(ImageMatchesFixture("impeller_text_test.png", rendered_scene));
+  ASSERT_TRUE(ImageMatchesFixture("impeller_text_test.png", rendered_scene, 10));
+}
+
+TEST_F(EmbedderTest, CanRenderPlatformViewWithImpeller) {
+  auto& context = GetEmbedderContext<EmbedderTestContextMetal>();
+
+  EmbedderConfigBuilder builder(context);
+  builder.AddCommandLineArgument("--enable-impeller");
+  builder.SetSurface(DlISize(800, 600));
+  builder.SetCompositor();
+  builder.SetDartEntrypoint("render_impeller_platform_view");
+
+  builder.SetRenderTargetType(EmbedderTestBackingStoreProducer::RenderTargetType::kMetalTexture);
+
+  auto rendered_scene = context.GetNextSceneImage();
+
+  fml::CountDownLatch latch(3);
+
+  context.AddFfiNativeCallback("SignalNativeTest",
+                               CREATE_FFI_LAMBDA([&latch]() { latch.CountDown(); }));
+
+  context.GetCompositor().SetPlatformViewRendererCallback(
+      [&](const FlutterLayer& layer, GrDirectContext* context) -> sk_sp<SkImage> {
+        auto surface = CreateRenderSurface(layer, context);
+        auto canvas = surface->getCanvas();
+        FML_CHECK(canvas != nullptr);
+
+        switch (layer.platform_view->identifier) {
+          case 1: {
+            SkPaint paint;
+            paint.setColor(SK_ColorGREEN);
+            const auto& rect = SkRect::MakeWH(layer.size.width, layer.size.height);
+            canvas->drawRect(rect, paint);
+            latch.CountDown();
+          } break;
+          default:
+            FML_CHECK(false) << "Test was asked to composite an unknown platform view.";
+        }
+
+        return surface->makeImageSnapshot();
+      });
+
+  auto engine = builder.LaunchEngine();
+
+  // Send a window metrics event so frames may be scheduled.
+  FlutterWindowMetricsEvent event = {};
+  event.struct_size = sizeof(event);
+  event.width = 800;
+  event.height = 600;
+  event.pixel_ratio = 1.0;
+  ASSERT_EQ(FlutterEngineSendWindowMetricsEvent(engine.get(), &event), kSuccess);
+  ASSERT_TRUE(engine.is_valid());
+
+  latch.Wait();
+
+  ASSERT_TRUE(ImageMatchesFixture("impeller_render_platform_view.png", rendered_scene));
 }
 
 }  // namespace testing

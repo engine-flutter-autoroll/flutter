@@ -15,7 +15,7 @@
 namespace impeller {
 
 template <typename T>
-Pipeline<T>::Pipeline(std::weak_ptr<PipelineLibrary> library, T desc)
+Pipeline<T>::Pipeline(std::weak_ptr<PipelineLibrary> library, const T& desc)
     : library_(std::move(library)), desc_(std::move(desc)) {}
 
 template <typename T>
@@ -23,13 +23,15 @@ Pipeline<T>::~Pipeline() = default;
 
 PipelineFuture<PipelineDescriptor> CreatePipelineFuture(
     const Context& context,
-    std::optional<PipelineDescriptor> desc) {
+    std::optional<PipelineDescriptor> desc,
+    bool async) {
   if (!context.IsValid()) {
     return {desc, RealizedFuture<std::shared_ptr<Pipeline<PipelineDescriptor>>>(
                       nullptr)};
   }
 
-  return context.GetPipelineLibrary()->GetPipeline(std::move(desc));
+  return context.GetPipelineLibrary()->GetPipeline(std::move(desc),
+                                                   /*async=*/async);
 }
 
 PipelineFuture<ComputePipelineDescriptor> CreatePipelineFuture(
@@ -45,6 +47,22 @@ PipelineFuture<ComputePipelineDescriptor> CreatePipelineFuture(
   return context.GetPipelineLibrary()->GetPipeline(std::move(desc));
 }
 
+std::shared_ptr<Pipeline<PipelineDescriptor>>
+GenericRenderPipelineHandle::WaitAndGet() {
+  if (did_wait_) {
+    return pipeline_;
+  }
+  did_wait_ = true;
+  if (pipeline_future_.IsValid()) {
+    std::shared_ptr<PipelineLibrary> library = pipeline_future_.library.lock();
+    if (library && pipeline_future_.descriptor.has_value()) {
+      library->PerformEagerly(pipeline_future_.descriptor.value());
+    }
+    pipeline_ = pipeline_future_.Get();
+  }
+  return pipeline_;
+}
+
 template <typename T>
 const T& Pipeline<T>::GetDescriptor() const {
   return desc_;
@@ -53,7 +71,7 @@ const T& Pipeline<T>::GetDescriptor() const {
 template <typename T>
 PipelineFuture<T> Pipeline<T>::CreateVariant(
     bool async,
-    std::function<void(T& desc)> descriptor_callback) const {
+    const std::function<void(T& desc)>& descriptor_callback) const {
   if (!descriptor_callback) {
     return {std::nullopt,
             RealizedFuture<std::shared_ptr<Pipeline<T>>>(nullptr)};

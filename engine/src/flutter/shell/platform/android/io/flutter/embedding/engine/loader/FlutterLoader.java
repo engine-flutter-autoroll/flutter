@@ -10,6 +10,7 @@ import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.res.AssetManager;
 import android.hardware.display.DisplayManager;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -17,69 +18,87 @@ import android.os.SystemClock;
 import android.util.DisplayMetrics;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.annotation.VisibleForTesting;
 import io.flutter.BuildConfig;
 import io.flutter.FlutterInjector;
 import io.flutter.Log;
 import io.flutter.embedding.engine.FlutterJNI;
+import io.flutter.embedding.engine.flags.FlutterEngineFlags;
 import io.flutter.util.HandlerCompat;
 import io.flutter.util.PathUtils;
 import io.flutter.util.TraceSection;
 import io.flutter.view.VsyncWaiter;
 import java.io.File;
+import java.io.IOException;
 import java.util.*;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
+import org.json.JSONArray;
+import org.json.JSONException;
 
 /** Finds Flutter resources in an application APK and also loads Flutter's native library. */
 public class FlutterLoader {
   private static final String TAG = "FlutterLoader";
 
-  private static final String OLD_GEN_HEAP_SIZE_META_DATA_KEY =
-      "io.flutter.embedding.android.OldGenHeapSize";
-  private static final String ENABLE_IMPELLER_META_DATA_KEY =
-      "io.flutter.embedding.android.EnableImpeller";
-  private static final String ENABLE_VULKAN_VALIDATION_META_DATA_KEY =
-      "io.flutter.embedding.android.EnableVulkanValidation";
-  private static final String IMPELLER_BACKEND_META_DATA_KEY =
-      "io.flutter.embedding.android.ImpellerBackend";
-  private static final String IMPELLER_OPENGL_GPU_TRACING_DATA_KEY =
-      "io.flutter.embedding.android.EnableOpenGLGPUTracing";
-  private static final String IMPELLER_VULKAN_GPU_TRACING_DATA_KEY =
-      "io.flutter.embedding.android.EnableVulkanGPUTracing";
-  private static final String DISABLE_MERGED_PLATFORM_UI_THREAD_KEY =
-      "io.flutter.embedding.android.DisableMergedPlatformUIThread";
-  private static final String ENABLE_SURFACE_CONTROL =
-      "io.flutter.embedding.android.EnableSurfaceControl";
-
-  /**
-   * Set whether leave or clean up the VM after the last shell shuts down. It can be set from app's
-   * meta-data in <application /> in AndroidManifest.xml. Set it to true in to leave the Dart VM,
-   * set it to false to destroy VM.
-   *
-   * <p>If your want to let your app destroy the last shell and re-create shells more quickly, set
-   * it to true, otherwise if you want to clean up the memory of the leak VM, set it to false.
-   *
-   * <p>TODO(eggfly): Should it be set to false by default?
-   * https://github.com/flutter/flutter/issues/96843
-   */
-  private static final String LEAK_VM_META_DATA_KEY = "io.flutter.embedding.android.LeakVM";
-
-  // Must match values in flutter::switches
-  static final String AOT_SHARED_LIBRARY_NAME = "aot-shared-library-name";
-  static final String AOT_VMSERVICE_SHARED_LIBRARY_NAME = "aot-vmservice-shared-library-name";
-  static final String SNAPSHOT_ASSET_PATH_KEY = "snapshot-asset-path";
-  static final String VM_SNAPSHOT_DATA_KEY = "vm-snapshot-data";
-  static final String ISOLATE_SNAPSHOT_DATA_KEY = "isolate-snapshot-data";
-  static final String FLUTTER_ASSETS_DIR_KEY = "flutter-assets-dir";
-  static final String AUTOMATICALLY_REGISTER_PLUGINS_KEY = "automatically-register-plugins";
+  // Flags to only be set internally by default. Match values in flutter::switches.
+  private static final String SNAPSHOT_ASSET_PATH_KEY = "snapshot-asset-path";
+  private static final String AOT_VMSERVICE_SHARED_LIBRARY_NAME =
+      "aot-vmservice-shared-library-name";
 
   // Resource names used for components of the precompiled snapshot.
   private static final String DEFAULT_LIBRARY = "libflutter.so";
   private static final String DEFAULT_KERNEL_BLOB = "kernel_blob.bin";
   private static final String VMSERVICE_SNAPSHOT_LIBRARY = "libvmservice_snapshot.so";
+  private static final String VMSERVICE_SNAPSHOT_KERNEL = "vmservice_snapshot.dill";
+
+  // The manifest metadata key for engine flags specified via the command line
+  // that are injected into the application merged manifest to be loaded here in the
+  // Flutter Android embedding.
+  //
+  // The key is set in the custom Gradle task found in
+  // packages/flutter_tools/gradle/src/main/kotlin/tasks/GenerateEngineFlagsManifestTask.kt.
+  // The command line flags set there are later loaded by ensureInitializationComplete.
+  private static final String ANDROID_ENGINE_SHELL_ARGS_KEY =
+      "io.flutter.app.androidEngineShellArgs";
+
+  /**
+   * Reads the {@code io.flutter.app.androidEngineShellArgs} metadata from the application manifest
+   * and parses it into a List of Strings.
+   *
+   * @param applicationMetaData The application's metadata bundle.
+   * @return A List of shell arguments if present and valid, otherwise null.
+   */
+  @Nullable
+  public static List<String> getManifestEngineShellArgs(@Nullable Bundle applicationMetaData) {
+    if (applicationMetaData == null) {
+      return null;
+    }
+    String androidEngineShellArgsValue =
+        applicationMetaData.getString(ANDROID_ENGINE_SHELL_ARGS_KEY);
+    if (androidEngineShellArgsValue != null && !androidEngineShellArgsValue.isEmpty()) {
+      try {
+        JSONArray shellArgsJson = new JSONArray(androidEngineShellArgsValue);
+        List<String> parsedArgs = new ArrayList<>();
+        for (int i = 0; i < shellArgsJson.length(); i++) {
+          parsedArgs.add(shellArgsJson.getString(i));
+        }
+        return parsedArgs;
+      } catch (JSONException e) {
+        Log.e(
+            TAG,
+            "Exception parsing shell arguments "
+                + androidEngineShellArgsValue
+                + " from manifest: "
+                + e);
+      }
+    }
+    return null;
+  }
 
   private static FlutterLoader instance;
+
+  private boolean enableSoftwareRendering = false;
 
   /**
    * Creates a {@code FlutterLoader} that uses a default constructed {@link FlutterJNI} and {@link
@@ -111,7 +130,7 @@ public class FlutterLoader {
     this.executorService = executorService;
   }
 
-  private boolean initialized = false;
+  @VisibleForTesting boolean initialized = false;
   @Nullable private Settings settings;
   private long initStartTimestampMillis;
   private FlutterApplicationInfo flutterApplicationInfo;
@@ -197,8 +216,35 @@ public class FlutterLoader {
                     // cpu architecture.
 
                     String cpuArch = System.getProperty("os.arch");
-                    File nativeLibsDir = new File(flutterApplicationInfo.nativeLibraryDir);
+                    File nativeLibsDir = getFileFromPath(flutterApplicationInfo.nativeLibraryDir);
                     String[] nativeLibsContents = nativeLibsDir.list();
+
+                    // To gather more information for
+                    // https://github.com/flutter/flutter/issues/151638,
+                    // log the contents of the split libraries directory as well.
+
+                    List<String> splitAndSourceDirs = new ArrayList<>();
+                    // Get supported ABI and prepare path suffix for lib directories
+                    String[] abis = Build.SUPPORTED_ABIS;
+                    for (String abi : abis) {
+                      String libPathSuffix = "!" + File.separator + "lib" + File.separator + abi;
+
+                      // Get split APK lib paths
+                      String[] splitSourceDirs = appContext.getApplicationInfo().splitSourceDirs;
+                      List<String> splitLibPaths = new ArrayList<>();
+                      if (splitSourceDirs != null) {
+                        for (String splitSourceDir : splitSourceDirs) {
+                          splitLibPaths.add(splitSourceDir + libPathSuffix);
+                        }
+                        splitAndSourceDirs.addAll(splitLibPaths);
+                      }
+
+                      String baseApkPath = appContext.getApplicationInfo().sourceDir;
+                      if (baseApkPath != null && !baseApkPath.isEmpty()) {
+                        String baseApkLibDir = baseApkPath + libPathSuffix;
+                        splitAndSourceDirs.add(baseApkLibDir);
+                      }
+                    }
 
                     throw new UnsupportedOperationException(
                         "Could not load libflutter.so this is possibly because the application"
@@ -213,7 +259,13 @@ public class FlutterLoader {
                             + (nativeLibsDir.exists()
                                 ? "contains the following files: "
                                     + Arrays.toString(nativeLibsContents)
-                                : "does not exist."),
+                                : "does not exist")
+                            + (splitAndSourceDirs.isEmpty()
+                                ? ""
+                                : ", and the split and source libraries directory (with path(s) "
+                                    + splitAndSourceDirs
+                                    + ")")
+                            + ".",
                         unsatisfiedLinkError);
                   }
 
@@ -251,6 +303,21 @@ public class FlutterLoader {
    */
   public void ensureInitializationComplete(
       @NonNull Context applicationContext, @Nullable String[] args) {
+    ensureInitializationComplete(applicationContext, args, BuildConfig.RELEASE);
+  }
+
+  /**
+   * Blocks until initialization of the native system has completed.
+   *
+   * <p>Calling this method multiple times has no effect.
+   *
+   * @param applicationContext The Android application context.
+   * @param args Flags sent to the Flutter runtime.
+   * @param isRelease Whether or not the Flutter component is running in release mode.
+   */
+  @VisibleForTesting
+  void ensureInitializationComplete(
+      @NonNull Context applicationContext, @Nullable String[] args, @NonNull boolean isRelease) {
     if (initialized) {
       return;
     }
@@ -267,16 +334,200 @@ public class FlutterLoader {
       InitResult result = initResultFuture.get();
 
       List<String> shellArgs = new ArrayList<>();
-      shellArgs.add("--icu-symbol-prefix=_binary_icudtl_dat");
 
+      // Add engine flags for which defaults set internally take precedent.
+      shellArgs.add("--icu-symbol-prefix=_binary_icudtl_dat");
       shellArgs.add(
           "--icu-native-lib-path="
               + flutterApplicationInfo.nativeLibraryDir
               + File.separator
               + DEFAULT_LIBRARY);
-      if (args != null) {
-        Collections.addAll(shellArgs, args);
+
+      // Add engine flags provided by metadata in the application manifest. These settings will take
+      // precedent over any defaults set below, but will be overridden if additionally set by the
+      // command line.
+      ApplicationInfo applicationInfo =
+          applicationContext
+              .getPackageManager()
+              .getApplicationInfo(
+                  applicationContext.getPackageName(), PackageManager.GET_META_DATA);
+      Bundle applicationMetaData = applicationInfo.metaData;
+      boolean oldGenHeapSizeSet = false;
+      boolean isLeakVMSet = false;
+
+      if (applicationMetaData != null) {
+        for (FlutterEngineFlags.Flag flag : FlutterEngineFlags.ALL_FLAGS) {
+          String metadataKey = flag.metadataKey;
+          if (!applicationMetaData.containsKey(metadataKey)) {
+            continue;
+          }
+
+          // Check if flag is valid:
+
+          if (flag == FlutterEngineFlags.TEST_FLAG) {
+            Log.w(
+                TAG,
+                "For testing purposes only: test flag specified in the manifest was loaded by the FlutterLoader.");
+            continue;
+          } else if (FlutterEngineFlags.isDisabled(flag)) {
+            // Do not allow disabled flags.
+            throw new IllegalArgumentException(
+                metadataKey
+                    + " is disabled and no longer allowed. Please remove this flag from your application manifest.");
+          } else if (FlutterEngineFlags.getReplacementFlagIfDeprecated(flag) != null) {
+            Log.w(
+                TAG,
+                "If you are trying to specify "
+                    + metadataKey
+                    + " in your application manifest, please make sure to use the new metadata key name: "
+                    + FlutterEngineFlags.getReplacementFlagIfDeprecated(flag).metadataKey);
+          } else if (!flag.allowedInRelease && isRelease) {
+            // Manifest flag is not allowed in release builds.
+            Log.e(
+                TAG,
+                "Flag with metadata key "
+                    + metadataKey
+                    + " is not allowed in release builds and will be ignored if specified in the application manifest or via the command line.");
+            continue;
+          }
+
+          // Handle special cases for specific flags:
+
+          if (flag == FlutterEngineFlags.OLD_GEN_HEAP_SIZE) {
+            // Mark if old gen heap size is set to track whether or not to set default
+            // internally.
+            oldGenHeapSizeSet = true;
+          } else if (flag == FlutterEngineFlags.LEAK_VM) {
+            // Mark if leak VM is set to track whether or not to set default internally.
+            isLeakVMSet = true;
+          } else if (flag == FlutterEngineFlags.ENABLE_SOFTWARE_RENDERING) {
+            // Enabling software rendering impacts platform views, so save this value
+            // so that the PlatformViewsController can be properly configured.
+            enableSoftwareRendering =
+                applicationMetaData.getBoolean(
+                    FlutterEngineFlags.ENABLE_SOFTWARE_RENDERING.metadataKey, false);
+          } else if (flag == FlutterEngineFlags.AOT_SHARED_LIBRARY_NAME
+              || flag == FlutterEngineFlags.DEPRECATED_AOT_SHARED_LIBRARY_NAME) {
+            // Perform security check for path containing application's compiled Dart
+            // code and potentially user-provided compiled native code.
+            String aotSharedLibraryPath = applicationMetaData.getString(metadataKey);
+            if (aotSharedLibraryPath == null) {
+              Log.e(
+                  TAG,
+                  "Flag "
+                      + metadataKey
+                      + " was specified with an empty path. Please specify a path to the desired AOT shared library.");
+            } else {
+              maybeAddAotSharedLibraryNameArg(applicationContext, aotSharedLibraryPath, shellArgs);
+            }
+            continue;
+          }
+
+          // Add flag to shell args.
+          String arg = flag.engineArgument;
+
+          // Handle case where flag takes a value.
+          if (flag.hasCommandLineValue()) {
+            Object valueObj = applicationMetaData.get(metadataKey);
+            String value = valueObj != null ? valueObj.toString() : null;
+            if (value == null) {
+              Log.e(
+                  TAG,
+                  "Flag with metadata key "
+                      + metadataKey
+                      + " requires a value, but no value was found. Please specify a value.");
+              continue;
+            }
+            shellArgs.add(arg + value);
+            continue;
+          }
+
+          // Check if a boolean value is specified and if so, use it to determine if the
+          // flags should be added. If the value is missing or unparseable, default to
+          // false (disabled) to ensure flags are only enabled when explicitly requested.
+          if (applicationMetaData.getBoolean(metadataKey, false)) {
+            shellArgs.add(arg);
+          }
+        }
+
+        // Add engine flags specified by the command line that have been injected into
+        // the manifest. These settings will take precedent over any flag configurations
+        // specified by appplication manifest metadata.
+        if (isRelease) {
+          List<String> parsedArgs = getManifestEngineShellArgs(applicationMetaData);
+          if (parsedArgs != null) {
+            for (String arg : parsedArgs) {
+              FlutterEngineFlags.Flag flag = FlutterEngineFlags.getFlagByEngineArgument(arg);
+              if (flag == null) {
+                // TODO(camsim99): Reject unknown flags specified on the command line:
+                // https://github.com/flutter/flutter/issues/182557.
+                shellArgs.add(arg);
+                continue;
+              } else if (flag.equals(FlutterEngineFlags.TEST_FLAG)) {
+                Log.w(
+                    TAG,
+                    "For testing purposes only: test flag specified on the command line was loaded by the FlutterLoader.");
+                continue;
+              } else if (!flag.allowedInRelease) {
+                Log.e(
+                    TAG, "Flag " + arg + " is not allowed in release builds and will be ignored.");
+                continue;
+              } else if (flag.equals(FlutterEngineFlags.AOT_SHARED_LIBRARY_NAME)
+                  || flag.equals(FlutterEngineFlags.DEPRECATED_AOT_SHARED_LIBRARY_NAME)) {
+                // Perform security check for path containing application's compiled Dart
+                // code and potentially user-provided compiled native code.
+                String aotSharedLibraryPath = arg.substring(flag.engineArgument.length());
+                maybeAddAotSharedLibraryNameArg(
+                    applicationContext, aotSharedLibraryPath, shellArgs);
+                continue;
+              }
+
+              shellArgs.add(arg);
+            }
+          }
+        }
       }
+
+      // Add any remaining engine flags provided by the command line. These settings will take
+      // precedent over any flag settings specified by application manifest
+      // metadata and any defaults set below.
+      if (args != null) {
+        for (String arg : args) {
+          FlutterEngineFlags.Flag flag = FlutterEngineFlags.getFlagByEngineArgument(arg);
+          if (flag == null) {
+            // TODO(camsim99): Reject unknown flags specified on the command line:
+            // https://github.com/flutter/flutter/issues/182557.
+            shellArgs.add(arg);
+            continue;
+          } else if (flag.equals(FlutterEngineFlags.TEST_FLAG)) {
+            Log.w(
+                TAG,
+                "For testing purposes only: test flag specified on the command line was loaded by the FlutterLoader.");
+            continue;
+          } else if (flag.equals(FlutterEngineFlags.AOT_SHARED_LIBRARY_NAME)
+              || flag.equals(FlutterEngineFlags.DEPRECATED_AOT_SHARED_LIBRARY_NAME)) {
+            // Perform security check for path containing application's compiled Dart
+            // code and potentially user-provided compiled native code.
+            String aotSharedLibraryPath =
+                arg.substring(FlutterEngineFlags.AOT_SHARED_LIBRARY_NAME.engineArgument.length());
+            maybeAddAotSharedLibraryNameArg(applicationContext, aotSharedLibraryPath, shellArgs);
+            continue;
+          } else if (!flag.allowedInRelease && isRelease) {
+            // Flag is not allowed in release builds.
+            Log.e(
+                TAG,
+                "Command line argument "
+                    + arg
+                    + " is not allowed in release builds and will be ignored if specified in the application manifest or via the command line.");
+            continue;
+          }
+
+          shellArgs.add(arg);
+        }
+      }
+
+      // Add engine flags set by default internally. Some of these settings can be overridden
+      // by command line args or application manifest metadata.
 
       String kernelPath = null;
       if (BuildConfig.DEBUG || BuildConfig.JIT_RELEASE) {
@@ -284,20 +535,25 @@ public class FlutterLoader {
             result.dataDirPath + File.separator + flutterApplicationInfo.flutterAssetsDir;
         kernelPath = snapshotAssetPath + File.separator + DEFAULT_KERNEL_BLOB;
         shellArgs.add("--" + SNAPSHOT_ASSET_PATH_KEY + "=" + snapshotAssetPath);
-        shellArgs.add("--" + VM_SNAPSHOT_DATA_KEY + "=" + flutterApplicationInfo.vmSnapshotData);
         shellArgs.add(
-            "--" + ISOLATE_SNAPSHOT_DATA_KEY + "=" + flutterApplicationInfo.isolateSnapshotData);
+            FlutterEngineFlags.VM_SNAPSHOT_DATA.engineArgument
+                + flutterApplicationInfo.vmSnapshotData);
+        shellArgs.add(
+            FlutterEngineFlags.ISOLATE_SNAPSHOT_DATA.engineArgument
+                + flutterApplicationInfo.isolateSnapshotData);
       } else {
+        // Add default AOT shared library name arg. Note that if a different library
+        // is set in the manifest, that value will take precedence and the default
+        // libraries will be used as fallbacks in the order that they are added.
         shellArgs.add(
-            "--" + AOT_SHARED_LIBRARY_NAME + "=" + flutterApplicationInfo.aotSharedLibraryName);
+            FlutterEngineFlags.AOT_SHARED_LIBRARY_NAME.engineArgument
+                + flutterApplicationInfo.aotSharedLibraryName);
 
-        // Most devices can load the AOT shared library based on the library name
-        // with no directory path.  Provide a fully qualified path to the library
+        // Some devices cannot load the AOT shared library based on the library name
+        // with no directory path. So, we provide a fully qualified path to the default library
         // as a workaround for devices where that fails.
         shellArgs.add(
-            "--"
-                + AOT_SHARED_LIBRARY_NAME
-                + "="
+            FlutterEngineFlags.AOT_SHARED_LIBRARY_NAME.engineArgument
                 + flutterApplicationInfo.nativeLibraryDir
                 + File.separator
                 + flutterApplicationInfo.aotSharedLibraryName);
@@ -318,23 +574,16 @@ public class FlutterLoader {
         shellArgs.add("--log-tag=" + settings.getLogTag());
       }
 
-      ApplicationInfo applicationInfo =
-          applicationContext
-              .getPackageManager()
-              .getApplicationInfo(
-                  applicationContext.getPackageName(), PackageManager.GET_META_DATA);
-      Bundle metaData = applicationInfo.metaData;
-      int oldGenHeapSizeMegaBytes =
-          metaData != null ? metaData.getInt(OLD_GEN_HEAP_SIZE_META_DATA_KEY) : 0;
-      if (oldGenHeapSizeMegaBytes == 0) {
-        // default to half of total memory.
+      if (!oldGenHeapSizeSet) {
+        // Default to half of total memory.
         ActivityManager activityManager =
             (ActivityManager) applicationContext.getSystemService(Context.ACTIVITY_SERVICE);
         ActivityManager.MemoryInfo memInfo = new ActivityManager.MemoryInfo();
         activityManager.getMemoryInfo(memInfo);
-        oldGenHeapSizeMegaBytes = (int) (memInfo.totalMem / 1e6 / 2);
+        int oldGenHeapSizeMegaBytes = (int) (memInfo.totalMem / 1e6 / 2);
+        shellArgs.add(
+            FlutterEngineFlags.OLD_GEN_HEAP_SIZE.engineArgument + oldGenHeapSizeMegaBytes);
       }
-      shellArgs.add("--old-gen-heap-size=" + oldGenHeapSizeMegaBytes);
 
       DisplayMetrics displayMetrics = applicationContext.getResources().getDisplayMetrics();
       int screenWidth = displayMetrics.widthPixels;
@@ -346,41 +595,9 @@ public class FlutterLoader {
 
       shellArgs.add("--prefetched-default-font-manager");
 
-      if (metaData != null) {
-        if (metaData.containsKey(ENABLE_IMPELLER_META_DATA_KEY)) {
-          if (metaData.getBoolean(ENABLE_IMPELLER_META_DATA_KEY)) {
-            shellArgs.add("--enable-impeller=true");
-          } else {
-            shellArgs.add("--enable-impeller=false");
-          }
-        }
-        if (metaData.getBoolean(ENABLE_VULKAN_VALIDATION_META_DATA_KEY, false)) {
-          shellArgs.add("--enable-vulkan-validation");
-        }
-        if (metaData.getBoolean(IMPELLER_OPENGL_GPU_TRACING_DATA_KEY, false)) {
-          shellArgs.add("--enable-opengl-gpu-tracing");
-        }
-        if (metaData.getBoolean(IMPELLER_VULKAN_GPU_TRACING_DATA_KEY, false)) {
-          shellArgs.add("--enable-vulkan-gpu-tracing");
-        }
-        if (metaData.containsKey(DISABLE_MERGED_PLATFORM_UI_THREAD_KEY)) {
-          if (metaData.getBoolean(DISABLE_MERGED_PLATFORM_UI_THREAD_KEY)) {
-            shellArgs.add("--no-enable-merged-platform-ui-thread");
-          }
-        }
-
-        if (metaData.getBoolean(ENABLE_SURFACE_CONTROL, false)) {
-          shellArgs.add("--enable-surface-control");
-        }
-
-        String backend = metaData.getString(IMPELLER_BACKEND_META_DATA_KEY);
-        if (backend != null) {
-          shellArgs.add("--impeller-backend=" + backend);
-        }
+      if (!isLeakVMSet) {
+        shellArgs.add(FlutterEngineFlags.LEAK_VM.engineArgument + "true");
       }
-
-      final String leakVM = isLeakVM(metaData) ? "true" : "false";
-      shellArgs.add("--leak-vm=" + leakVM);
 
       long initTimeMillis = SystemClock.uptimeMillis() - initStartTimestampMillis;
 
@@ -390,7 +607,8 @@ public class FlutterLoader {
           kernelPath,
           result.appStoragePath,
           result.engineCachesPath,
-          initTimeMillis);
+          initTimeMillis,
+          Build.VERSION.SDK_INT);
 
       initialized = true;
     } catch (Exception e) {
@@ -399,12 +617,103 @@ public class FlutterLoader {
     }
   }
 
-  private static boolean isLeakVM(@Nullable Bundle metaData) {
-    final boolean leakVMDefaultValue = true;
-    if (metaData == null) {
-      return leakVMDefaultValue;
+  /**
+   * Adds the AOT shared library name argument to the shell args if the provided path is safe.
+   *
+   * <p>If the path is safe, it will be added to the beginning of the arguments list of arguments.
+   * The earlier specified path takes precedence over any later specified paths for the AOT shared
+   * library name argument.
+   */
+  private void maybeAddAotSharedLibraryNameArg(
+      @NonNull Context applicationContext,
+      @NonNull String aotSharedLibraryPath,
+      @NonNull List<String> shellArgs) {
+    String safeAotSharedLibraryName = null;
+    try {
+      safeAotSharedLibraryName =
+          getSafeAotSharedLibraryName(applicationContext, aotSharedLibraryPath);
+    } catch (IOException exception) {
+      Log.e(
+          TAG,
+          "Error while validating AOT shared library name flag: " + aotSharedLibraryPath,
+          exception);
     }
-    return metaData.getBoolean(LEAK_VM_META_DATA_KEY, leakVMDefaultValue);
+
+    if (safeAotSharedLibraryName != null) {
+      shellArgs.add(
+          0, FlutterEngineFlags.AOT_SHARED_LIBRARY_NAME.engineArgument + safeAotSharedLibraryName);
+    } else {
+      // If the library path is not safe, we will skip adding this argument.
+      Log.e(
+          TAG,
+          "Skipping unsafe AOT shared library name flag: "
+              + aotSharedLibraryPath
+              + ". Please ensure that the library is vetted and placed in your application's internal storage.");
+    }
+  }
+
+  /**
+   * Returns whether software rendering is enabled.
+   *
+   * <p>{@link #ensureInitializationComplete} must be called first in order to retrieve this value.
+   * Otherwise, this will return false.
+   */
+  public boolean getSofwareRenderingEnabledViaManifest() {
+    return enableSoftwareRendering;
+  }
+
+  /**
+   * Returns the canonical path to the AOT shared library that the engine will use to load the
+   * application's Dart code if it lives within a path we consider safe, which is a path within the
+   * application's internal storage. Otherwise, returns null.
+   *
+   * <p>If the library lives within the application's internal storage, this means that the
+   * application developer either explicitly placed the library there or set the Android Gradle
+   * Plugin jniLibs packaging option {@code useLegacyPackaging} to true; see
+   * https://developer.android.com/build/releases/past-releases/agp-4-2-0-release-notes#compress-native-libs-dsl
+   * for more information.
+   */
+  private String getSafeAotSharedLibraryName(
+      @NonNull Context applicationContext, @NonNull String aotSharedLibraryPath)
+      throws IOException {
+    // Canocalize path for safety analysis.
+    File aotSharedLibraryFile = getFileFromPath(aotSharedLibraryPath);
+
+    String aotSharedLibraryPathCanonicalPath;
+    try {
+      aotSharedLibraryPathCanonicalPath = aotSharedLibraryFile.getCanonicalPath();
+    } catch (IOException e) {
+      Log.e(
+          TAG,
+          "External path "
+              + aotSharedLibraryFile.getPath()
+              + " is not a valid path. Please ensure this shared AOT library exists.");
+      return null;
+    }
+
+    // Check if library lives within application's internal storage.
+    File internalStorageDirectory = applicationContext.getApplicationContext().getFilesDir();
+    String internalStorageDirectoryPathCanonicalPath = internalStorageDirectory.getCanonicalPath();
+    boolean livesWithinInternalStorage =
+        aotSharedLibraryPathCanonicalPath.startsWith(
+            internalStorageDirectoryPathCanonicalPath + File.separator);
+    boolean isSoFile = aotSharedLibraryPathCanonicalPath.endsWith(".so");
+
+    if (livesWithinInternalStorage && isSoFile) {
+      return aotSharedLibraryPathCanonicalPath;
+    }
+    // If the library does not live within the application's internal storage, we will not use it.
+    Log.e(
+        TAG,
+        "External path "
+            + aotSharedLibraryPathCanonicalPath
+            + " rejected; not overriding aot-shared-library-name.");
+    return null;
+  }
+
+  @VisibleForTesting
+  File getFileFromPath(String path) {
+    return new File(path);
   }
 
   /**
@@ -467,7 +776,8 @@ public class FlutterLoader {
       resourceExtractor
           .addResource(fullAssetPathFrom(flutterApplicationInfo.vmSnapshotData))
           .addResource(fullAssetPathFrom(flutterApplicationInfo.isolateSnapshotData))
-          .addResource(fullAssetPathFrom(DEFAULT_KERNEL_BLOB));
+          .addResource(fullAssetPathFrom(DEFAULT_KERNEL_BLOB))
+          .addResource(fullAssetPathFrom(VMSERVICE_SNAPSHOT_KERNEL));
 
       resourceExtractor.start();
     }

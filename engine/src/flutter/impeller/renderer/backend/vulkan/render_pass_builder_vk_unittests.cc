@@ -48,7 +48,7 @@ TEST(RenderPassBuilder, RenderPassWithLoadOpUsesCurrentLayout) {
   vk::AttachmentDescription color = maybe_color.value();
 
   EXPECT_EQ(color.initialLayout, vk::ImageLayout::eColorAttachmentOptimal);
-  EXPECT_EQ(color.finalLayout, vk::ImageLayout::eGeneral);
+  EXPECT_EQ(color.finalLayout, vk::ImageLayout::eShaderReadOnlyOptimal);
   EXPECT_EQ(color.loadOp, vk::AttachmentLoadOp::eLoad);
   EXPECT_EQ(color.storeOp, vk::AttachmentStoreOp::eStore);
 }
@@ -77,7 +77,7 @@ TEST(RenderPassBuilder, CreatesRenderPassWithCombinedDepthStencil) {
   vk::AttachmentDescription color = maybe_color.value();
 
   EXPECT_EQ(color.initialLayout, vk::ImageLayout::eUndefined);
-  EXPECT_EQ(color.finalLayout, vk::ImageLayout::eGeneral);
+  EXPECT_EQ(color.finalLayout, vk::ImageLayout::eShaderReadOnlyOptimal);
   EXPECT_EQ(color.loadOp, vk::AttachmentLoadOp::eClear);
   EXPECT_EQ(color.storeOp, vk::AttachmentStoreOp::eStore);
 
@@ -130,6 +130,46 @@ TEST(RenderPassBuilder, CreatesRenderPassWithOnlyStencil) {
   EXPECT_EQ(depth_stencil.stencilStoreOp, vk::AttachmentStoreOp::eDontCare);
 }
 
+TEST(RenderPassBuilder, DepthStencilLoadOpUsesCurrentLayout) {
+  auto const context = MockVulkanContextBuilder().Build();
+  constexpr vk::ImageLayout kLayout =
+      vk::ImageLayout::eDepthStencilAttachmentOptimal;
+
+  RenderPassBuilderVK depth_builder = RenderPassBuilderVK();
+  depth_builder.SetColorAttachment(0, PixelFormat::kR8G8B8A8UNormInt,
+                                   SampleCount::kCount1, LoadAction::kLoad,
+                                   StoreAction::kStore,
+                                   vk::ImageLayout::eShaderReadOnlyOptimal);
+  depth_builder.SetDepthStencilAttachment(
+      PixelFormat::kD24UnormS8Uint, SampleCount::kCount1, LoadAction::kLoad,
+      StoreAction::kStore, kLayout);
+  EXPECT_TRUE(!!depth_builder.Build(context->GetDevice()));
+  ASSERT_TRUE(depth_builder.GetDepthStencil().has_value());
+  EXPECT_EQ(depth_builder.GetDepthStencil()->initialLayout, kLayout);
+
+  RenderPassBuilderVK stencil_builder = RenderPassBuilderVK();
+  stencil_builder.SetColorAttachment(0, PixelFormat::kR8G8B8A8UNormInt,
+                                     SampleCount::kCount1, LoadAction::kClear,
+                                     StoreAction::kStore);
+  stencil_builder.SetStencilAttachment(PixelFormat::kS8UInt,
+                                       SampleCount::kCount1, LoadAction::kLoad,
+                                       StoreAction::kStore, kLayout);
+  ASSERT_TRUE(stencil_builder.GetDepthStencil().has_value());
+  EXPECT_EQ(stencil_builder.GetDepthStencil()->initialLayout, kLayout);
+
+  // A pass that does not load starts from an undefined layout.
+  RenderPassBuilderVK clear_builder = RenderPassBuilderVK();
+  clear_builder.SetColorAttachment(0, PixelFormat::kR8G8B8A8UNormInt,
+                                   SampleCount::kCount1, LoadAction::kClear,
+                                   StoreAction::kStore);
+  clear_builder.SetDepthStencilAttachment(
+      PixelFormat::kD24UnormS8Uint, SampleCount::kCount1, LoadAction::kClear,
+      StoreAction::kStore, kLayout);
+  ASSERT_TRUE(clear_builder.GetDepthStencil().has_value());
+  EXPECT_EQ(clear_builder.GetDepthStencil()->initialLayout,
+            vk::ImageLayout::eUndefined);
+}
+
 TEST(RenderPassBuilder, CreatesMSAAResolveWithCorrectStore) {
   RenderPassBuilderVK builder = RenderPassBuilderVK();
   auto const context = MockVulkanContextBuilder().Build();
@@ -165,7 +205,7 @@ TEST(RenderPassBuilder, CreatesMSAAResolveWithCorrectStore) {
 
   // MSAA Resolve Texture.
   EXPECT_EQ(resolve.initialLayout, vk::ImageLayout::eUndefined);
-  EXPECT_EQ(resolve.finalLayout, vk::ImageLayout::eGeneral);
+  EXPECT_EQ(resolve.finalLayout, vk::ImageLayout::eShaderReadOnlyOptimal);
   EXPECT_EQ(resolve.loadOp, vk::AttachmentLoadOp::eClear);
   EXPECT_EQ(resolve.storeOp, vk::AttachmentStoreOp::eStore);
 }

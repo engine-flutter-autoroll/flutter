@@ -4,6 +4,7 @@
 
 import '../base/common.dart';
 import '../base/logger.dart';
+import '../base/os.dart';
 import '../base/platform.dart';
 import '../cache.dart';
 import '../features.dart';
@@ -11,17 +12,8 @@ import '../runner/flutter_command.dart';
 
 /// The flutter precache command allows downloading of cache artifacts without
 /// the use of device/artifact autodetection.
-class PrecacheCommand extends FlutterCommand {
-  PrecacheCommand({
-    bool verboseHelp = false,
-    required Cache cache,
-    required Platform platform,
-    required Logger logger,
-    required FeatureFlags featureFlags,
-  }) : _cache = cache,
-       _platform = platform,
-       _logger = logger,
-       _featureFlags = featureFlags {
+class PrecacheCommand extends FlutterCommand<FlutterCommandContext> {
+  PrecacheCommand({super.verboseHelp = false, required super.context}) {
     argParser.addFlag(
       'all-platforms',
       abbr: 'a',
@@ -67,6 +59,13 @@ class PrecacheCommand extends FlutterCommand {
       help: 'Precache artifacts required for any development platform.',
     );
     argParser.addFlag(
+      'informative',
+      defaultsTo: true,
+      help: 'Precache engine_stamp.json.',
+      negatable: false,
+      hide: !verboseHelp,
+    );
+    argParser.addFlag(
       'flutter_runner',
       help: 'Precache the flutter runner artifacts.',
       hide: !verboseHelp,
@@ -76,21 +75,24 @@ class PrecacheCommand extends FlutterCommand {
       help: 'Precache the unsigned macOS binaries when available.',
       hide: !verboseHelp,
     );
+    argParser.addOption(
+      'host-arch',
+      allowed: const <String>['x64', 'arm64'],
+      help: 'Override the architecture of host artifacts to precache.',
+      hide: !verboseHelp,
+    );
   }
 
-  final Cache _cache;
-  final Logger _logger;
-  final Platform _platform;
-  final FeatureFlags _featureFlags;
+  @override
+  final name = 'precache';
 
   @override
-  final String name = 'precache';
-
-  @override
-  final String description =
+  final description =
       "Populate the Flutter tool's cache of binary artifacts.\n\n"
       'If no explicit platform flags are provided, this command will download the artifacts '
-      'for all currently enabled platforms';
+      'for every platform enabled by the current host and Flutter configuration. '
+      'Use "flutter config --list" to see explicit platform settings; "(Not set)" uses the '
+      'default for the current host.';
 
   @override
   final String category = FlutterCommandCategory.sdk;
@@ -99,7 +101,7 @@ class PrecacheCommand extends FlutterCommand {
   bool get shouldUpdateCache => false;
 
   /// Some flags are umbrella names that expand to include multiple artifacts.
-  static const Map<String, List<String>> _expandedArtifacts = <String, List<String>>{
+  static const _expandedArtifacts = <String, List<String>>{
     'android': <String>['android_gen_snapshot', 'android_maven', 'android_internal_build'],
   };
 
@@ -117,7 +119,7 @@ class PrecacheCommand extends FlutterCommand {
   /// If an umbrella is chosen, its children will be included as well.
   Set<String> _explicitArtifactSelections() {
     final Map<String, String> umbrellaForArtifact = _umbrellaForArtifactMap();
-    final Set<String> selections = <String>{};
+    final selections = <String>{};
     bool explicitlySelected(String name) => boolArg(name) && argResults!.wasParsed(name);
     for (final DevelopmentArtifact artifact in DevelopmentArtifact.values) {
       final String? umbrellaName = umbrellaForArtifact[artifact.name];
@@ -135,7 +137,7 @@ class PrecacheCommand extends FlutterCommand {
       if (!argResults!.arguments.contains('--no-$umbrellaName')) {
         return;
       }
-      for (final String childArtifactName in childArtifactNames) {
+      for (final childArtifactName in childArtifactNames) {
         if (argResults!.arguments.contains('--$childArtifactName')) {
           throwToolExit('--$childArtifactName requires --$umbrellaName');
         }
@@ -147,31 +149,50 @@ class PrecacheCommand extends FlutterCommand {
 
   @override
   Future<FlutterCommandResult> runCommand() async {
+    final FlutterCommandContext(
+      :Cache cache,
+      :FeatureFlags featureFlags,
+      :Logger logger,
+      :Platform platform,
+    ) = context;
     // Re-lock the cache.
-    if (_platform.environment['FLUTTER_ALREADY_LOCKED'] != 'true') {
-      await _cache.lock();
+    if (platform.environment['FLUTTER_ALREADY_LOCKED'] != 'true') {
+      await cache.lock();
     }
     if (boolArg('force')) {
-      _cache.clearStampFiles();
+      cache.clearStampFiles();
     }
 
     final bool includeAllPlatforms = boolArg('all-platforms');
     if (includeAllPlatforms) {
-      _cache.includeAllPlatforms = true;
+      cache.includeAllPlatforms = true;
     }
     if (boolArg('use-unsigned-mac-binaries')) {
-      _cache.useUnsignedMacBinaries = true;
+      cache.useUnsignedMacBinaries = true;
+    }
+    final String? hostArch = stringArg('host-arch');
+    if (hostArch != null) {
+      final HostPlatform? overridePlatform = HostPlatform.fromOsAndArch(
+        platform.operatingSystem,
+        hostArch,
+      );
+      if (overridePlatform == null) {
+        throwToolExit(
+          'Unsupported host architecture "$hostArch" for OS "${platform.operatingSystem}"',
+        );
+      }
+      cache.osUtils.hostPlatformOverride = overridePlatform;
     }
     final Set<String> explicitlyEnabled = _explicitArtifactSelections();
-    _cache.platformOverrideArtifacts = explicitlyEnabled;
+    cache.platformOverrideArtifacts = explicitlyEnabled;
 
     // If the user did not provide any artifact flags, then download
     // all artifacts that correspond to an enabled platform.
     final bool downloadDefaultArtifacts = explicitlyEnabled.isEmpty;
     final Map<String, String> umbrellaForArtifact = _umbrellaForArtifactMap();
-    final Set<DevelopmentArtifact> requiredArtifacts = <DevelopmentArtifact>{};
+    final requiredArtifacts = <DevelopmentArtifact>{};
     for (final DevelopmentArtifact artifact in DevelopmentArtifact.values) {
-      if (artifact.feature != null && !_featureFlags.isEnabled(artifact.feature!)) {
+      if (artifact.feature != null && !featureFlags.isEnabled(artifact.feature!)) {
         continue;
       }
 
@@ -180,10 +201,10 @@ class PrecacheCommand extends FlutterCommand {
         requiredArtifacts.add(artifact);
       }
     }
-    if (!await _cache.isUpToDate()) {
-      await _cache.updateAll(requiredArtifacts);
+    if (!await cache.isUpToDate()) {
+      await cache.updateAll(requiredArtifacts);
     } else {
-      _logger.printStatus('Already up-to-date.');
+      logger.printStatus('Already up-to-date.');
     }
     return FlutterCommandResult.success();
   }

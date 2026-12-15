@@ -10,9 +10,9 @@ import '../../src/common.dart';
 typedef _InstallationMessage = String Function(Platform);
 
 void main() {
-  final FakePlatform macPlatform = FakePlatform(operatingSystem: 'macos');
-  final FakePlatform linuxPlatform = FakePlatform();
-  final FakePlatform windowsPlatform = FakePlatform(operatingSystem: 'windows');
+  final macPlatform = FakePlatform(operatingSystem: 'macos');
+  final linuxPlatform = FakePlatform();
+  final windowsPlatform = FakePlatform(operatingSystem: 'windows');
 
   void checkInstallationURL(_InstallationMessage message) {
     expect(message(macPlatform), contains('https://flutter.dev/to/macos-android-setup'));
@@ -24,8 +24,16 @@ void main() {
     );
   }
 
-  testWithoutContext('Android installation instructions', () {
-    final UserMessages userMessages = UserMessages();
+  test('Flutter tool bug instructions should end with the issue URL', () {
+    final userMessages = UserMessages();
+    expect(
+      userMessages.flutterToolBugInstructions,
+      endsWith('https://github.com/flutter/flutter/issues'),
+    );
+  });
+
+  test('Android installation instructions', () {
+    final userMessages = UserMessages();
     checkInstallationURL(
       (Platform platform) => userMessages.androidMissingSdkInstructions(platform),
     );
@@ -42,8 +50,8 @@ void main() {
     checkInstallationURL((Platform platform) => userMessages.androidStudioInstallation(platform));
   });
 
-  testWithoutContext('Xcode installation instructions', () {
-    final UserMessages userMessages = UserMessages();
+  test('Xcode installation instructions', () {
+    final userMessages = UserMessages();
     expect(userMessages.xcodeMissing, contains('iOS and macOS'));
     expect(userMessages.xcodeIncomplete, contains('iOS and macOS'));
   });

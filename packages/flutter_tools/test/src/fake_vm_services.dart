@@ -14,11 +14,7 @@ export 'package:test/test.dart' hide isInstanceOf, test;
 /// A fake implementation of a vm_service that mocks the JSON-RPC request
 /// and response structure.
 class FakeVmServiceHost {
-  FakeVmServiceHost({
-    required List<VmServiceExpectation> requests,
-    Uri? httpAddress,
-    Uri? wsAddress,
-  }) : _requests = requests {
+  FakeVmServiceHost({required this._requests, Uri? httpAddress, Uri? wsAddress}) {
     _vmService = FlutterVmService(
       vm_service.VmService(_input.stream, _output.add),
       httpAddress: httpAddress,
@@ -26,11 +22,11 @@ class FakeVmServiceHost {
     );
     _applyStreamListen();
     _output.stream.listen((String data) {
-      final Map<String, Object?> request = json.decode(data) as Map<String, Object?>;
+      final request = json.decode(data) as Map<String, Object?>;
       if (_requests.isEmpty) {
         throw Exception('Unexpected request: $request');
       }
-      final FakeVmServiceRequest fakeRequest = _requests.removeAt(0) as FakeVmServiceRequest;
+      final fakeRequest = _requests.removeAt(0) as FakeVmServiceRequest;
       expect(
         request,
         isA<Map<String, Object?>>()
@@ -62,6 +58,7 @@ class FakeVmServiceHost {
             'error': <String, Object?>{
               'code': fakeRequest.error!.code,
               'message': fakeRequest.error!.error,
+              'data': ?fakeRequest.error!.data,
             },
           }),
         );
@@ -71,8 +68,8 @@ class FakeVmServiceHost {
   }
 
   final List<VmServiceExpectation> _requests;
-  final StreamController<String> _input = StreamController<String>();
-  final StreamController<String> _output = StreamController<String>();
+  final _input = StreamController<String>();
+  final _output = StreamController<String>();
 
   FlutterVmService get vmService => _vmService;
   late final FlutterVmService _vmService;
@@ -83,8 +80,7 @@ class FakeVmServiceHost {
   // or until we hit a FakeRequest
   void _applyStreamListen() {
     while (_requests.isNotEmpty && !_requests.first.isRequest) {
-      final FakeVmServiceStreamResponse response =
-          _requests.removeAt(0) as FakeVmServiceStreamResponse;
+      final response = _requests.removeAt(0) as FakeVmServiceStreamResponse;
       _input.add(
         json.encode(<String, Object>{
           'jsonrpc': '2.0',
@@ -104,9 +100,10 @@ abstract class VmServiceExpectation {
 }
 
 class FakeRPCError {
-  const FakeRPCError({required this.code, this.error = 'error'});
+  const FakeRPCError({required this.code, this.data, this.error = 'error'});
 
   final int code;
+  final Map<String, Object?>? data;
   final String error;
 }
 

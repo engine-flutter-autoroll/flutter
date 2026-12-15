@@ -226,18 +226,14 @@ class ProxyAnimation extends Animation<double>
 
   @override
   void didStartListening() {
-    if (_parent != null) {
-      _parent!.addListener(notifyListeners);
-      _parent!.addStatusListener(notifyStatusListeners);
-    }
+    _parent?.addListener(notifyListeners);
+    _parent?.addStatusListener(notifyStatusListeners);
   }
 
   @override
   void didStopListening() {
-    if (_parent != null) {
-      _parent!.removeListener(notifyListeners);
-      _parent!.removeStatusListener(notifyStatusListeners);
-    }
+    _parent?.removeListener(notifyListeners);
+    _parent?.removeStatusListener(notifyStatusListeners);
   }
 
   @override
@@ -338,6 +334,14 @@ class ReverseAnimation extends Animation<double>
 ///
 /// If you want to apply a [Curve] to a [Tween], consider using [CurveTween].
 ///
+/// A [CurvedAnimation] should be disposed when no longer needed to clean up
+/// any listeners that it may have added. Disposing the
+/// parent animation (typically the [AnimationController]) will also clean up
+/// this object. Do not create a [CurvedAnimation] inside a `build` method
+/// because it would leak any added listeners on every rebuild. If [reverseCurve] is
+/// not needed, prefer `parent.drive(CurveTween(curve: curve))` which does not
+/// require separate disposal.
+///
 /// {@tool snippet}
 ///
 /// The following code snippet shows how you can apply a curve to a linear
@@ -379,15 +383,7 @@ class ReverseAnimation extends Animation<double>
 class CurvedAnimation extends Animation<double> with AnimationWithParentMixin<double> {
   /// Creates a curved animation.
   CurvedAnimation({required this.parent, required this.curve, this.reverseCurve}) {
-    // TODO(polina-c): stop duplicating code across disposables
-    // https://github.com/flutter/flutter/issues/137435
-    if (kFlutterMemoryAllocationsEnabled) {
-      FlutterMemoryAllocations.instance.dispatchObjectCreated(
-        library: 'package:flutter/animation.dart',
-        className: '$CurvedAnimation',
-        object: this,
-      );
-    }
+    assert(debugMaybeDispatchCreated('animation', 'CurvedAnimation', this));
     _updateCurveDirection(parent.status);
     parent.addStatusListener(_updateCurveDirection);
   }
@@ -406,10 +402,12 @@ class CurvedAnimation extends Animation<double> with AnimationWithParentMixin<do
   /// [CurvedAnimation] stays on the same curve (albeit in the opposite
   /// direction) to avoid visual discontinuities.
   ///
-  /// If you use a non-null [reverseCurve], you might want to hold this object
-  /// in a [State] object rather than recreating it each time your widget builds
-  /// in order to take advantage of the state in this object that avoids visual
-  /// discontinuities.
+  /// Because [CurvedAnimation] may add listeners to its parent, it must be
+  /// created once (for example in [State.initState]) and disposed in
+  /// [State.dispose]. Do not recreate it on every build as it would leak any
+  /// added listeners on every rebuild. If [reverseCurve] is not needed, prefer
+  /// `parent.drive(CurveTween(curve: curve))` which does not require separate
+  /// disposal.
   ///
   /// If this field is null, uses [curve] in both directions.
   Curve? reverseCurve;
@@ -434,11 +432,7 @@ class CurvedAnimation extends Animation<double> with AnimationWithParentMixin<do
 
   /// Cleans up any listeners added by this CurvedAnimation.
   void dispose() {
-    // TODO(polina-c): stop duplicating code across disposables
-    // https://github.com/flutter/flutter/issues/137435
-    if (kFlutterMemoryAllocationsEnabled) {
-      FlutterMemoryAllocations.instance.dispatchObjectDisposed(object: this);
-    }
+    assert(debugMaybeDispatchDisposed(this));
     isDisposed = true;
     parent.removeStatusListener(_updateCurveDirection);
   }
@@ -500,7 +494,7 @@ enum _TrainHoppingMode { minimize, maximize }
 ///
 /// Since this object must track the two animations even when it has no
 /// listeners of its own, instead of shutting down when all its listeners are
-/// removed, it exposes a [dispose()] method. Call this method to shut this
+/// removed, it exposes a [dispose] method. Call this method to shut this
 /// object down.
 class TrainHoppingAnimation extends Animation<double>
     with
@@ -517,15 +511,7 @@ class TrainHoppingAnimation extends Animation<double>
     this._nextTrain, {
     this.onSwitchedTrain,
   }) {
-    // TODO(polina-c): stop duplicating code across disposables
-    // https://github.com/flutter/flutter/issues/137435
-    if (kFlutterMemoryAllocationsEnabled) {
-      FlutterMemoryAllocations.instance.dispatchObjectCreated(
-        library: 'package:flutter/animation.dart',
-        className: '$TrainHoppingAnimation',
-        object: this,
-      );
-    }
+    assert(debugMaybeDispatchCreated('animation', 'TrainHoppingAnimation', this));
     if (_nextTrain != null) {
       if (_currentTrain!.value == _nextTrain!.value) {
         _currentTrain = _nextTrain;
@@ -563,7 +549,7 @@ class TrainHoppingAnimation extends Animation<double>
   void _statusChangeHandler(AnimationStatus status) {
     assert(_currentTrain != null);
     if (status != _lastStatus) {
-      notifyListeners();
+      notifyStatusListeners(status);
       _lastStatus = status;
     }
     assert(_lastStatus != null);
@@ -575,7 +561,7 @@ class TrainHoppingAnimation extends Animation<double>
   double? _lastValue;
   void _valueChangeHandler() {
     assert(_currentTrain != null);
-    bool hop = false;
+    var hop = false;
     if (_nextTrain != null) {
       assert(_mode != null);
       hop = switch (_mode!) {
@@ -610,11 +596,7 @@ class TrainHoppingAnimation extends Animation<double>
   /// After this is called, this object is no longer usable.
   @override
   void dispose() {
-    // TODO(polina-c): stop duplicating code across disposables
-    // https://github.com/flutter/flutter/issues/137435
-    if (kFlutterMemoryAllocationsEnabled) {
-      FlutterMemoryAllocations.instance.dispatchObjectDisposed(object: this);
-    }
+    assert(debugMaybeDispatchDisposed(this));
     assert(_currentTrain != null);
     _currentTrain!.removeStatusListener(_statusChangeHandler);
     _currentTrain!.removeListener(_valueChangeHandler);

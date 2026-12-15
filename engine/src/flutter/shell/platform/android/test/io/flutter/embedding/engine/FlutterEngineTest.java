@@ -2,6 +2,7 @@ package test.io.flutter.embedding.engine;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.anyInt;
@@ -45,10 +46,8 @@ import org.mockito.invocation.InvocationOnMock;
 import org.mockito.stubbing.Answer;
 import org.robolectric.Robolectric;
 import org.robolectric.android.controller.ActivityController;
-import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowLog;
 
-@Config(manifest = Config.NONE)
 @RunWith(AndroidJUnit4.class)
 public class FlutterEngineTest {
   private final Context ctx = ApplicationProvider.getApplicationContext();
@@ -79,6 +78,7 @@ public class FlutterEngineTest {
         .when(flutterJNI)
         .attachToNative();
     GeneratedPluginRegistrant.clearRegisteredEngines();
+    FlutterEngine.resetNextEngineId();
   }
 
   @After
@@ -128,6 +128,23 @@ public class FlutterEngineTest {
 
     verify(mockFlutterJNI, times(1))
         .dispatchPlatformMessage(eq("flutter/localization"), any(), anyInt(), anyInt());
+  }
+
+  @Test
+  public void itCanBeRetrievedByHandle() {
+    FlutterJNI mockFlutterJNI = mock(FlutterJNI.class);
+    when(mockFlutterJNI.isAttached()).thenReturn(true);
+    FlutterLoader mockFlutterLoader = mock(FlutterLoader.class);
+    when(mockFlutterLoader.automaticallyRegisterPlugins()).thenReturn(true);
+    FlutterEngine flutterEngine1 = new FlutterEngine(ctx, mockFlutterLoader, mockFlutterJNI);
+    FlutterEngine flutterEngine2 = new FlutterEngine(ctx, mockFlutterLoader, mockFlutterJNI);
+    assertEquals(flutterEngine1, FlutterEngine.engineForId(1));
+    assertEquals(flutterEngine2, FlutterEngine.engineForId(2));
+    flutterEngine1.destroy();
+    assertNull(FlutterEngine.engineForId(1));
+    assertEquals(flutterEngine2, FlutterEngine.engineForId(2));
+    flutterEngine2.destroy();
+    assertNull(FlutterEngine.engineForId(2));
   }
 
   // Helps show the root cause of MissingPluginException type errors like

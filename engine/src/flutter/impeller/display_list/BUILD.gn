@@ -34,6 +34,10 @@ impeller_component("display_list") {
     "dl_dispatcher.h",
     "dl_image_impeller.cc",
     "dl_image_impeller.h",
+    "dl_runtime_effect_impeller.cc",
+    "dl_runtime_effect_impeller.h",
+    "dl_text_impeller.cc",
+    "dl_text_impeller.h",
     "dl_vertices_geometry.cc",
     "dl_vertices_geometry.h",
     "image_filter.cc",
@@ -53,6 +57,12 @@ impeller_component("display_list") {
     "//flutter/skia",
   ]
 
+  deps = [ "//third_party/abseil-cpp/absl/hash" ]
+
+  if (impeller_supports_rendering) {
+    public_deps += [ "//flutter/impeller/runtime_stage" ]
+  }
+
   if (!defined(defines)) {
     defines = []
   }
@@ -69,7 +79,9 @@ template("display_list_unittests_component") {
     "aiks_dl_gradient_unittests.cc",
     "aiks_dl_opacity_unittests.cc",
     "aiks_dl_path_unittests.cc",
+    "aiks_dl_primitive_shape_unittests.cc",
     "aiks_dl_runtime_effect_unittests.cc",
+    "aiks_dl_shadow_unittests.cc",
     "aiks_dl_text_unittests.cc",
     "aiks_dl_unittests.cc",
     "aiks_dl_vertices_unittests.cc",
@@ -78,6 +90,7 @@ template("display_list_unittests_component") {
     "dl_playground.cc",
     "dl_playground.h",
     "dl_unittests.cc",
+    "paint_unittests.cc",
     "testing/render_text_in_canvas.cc",
     "testing/render_text_in_canvas.h",
     "testing/rmse.cc",
@@ -87,6 +100,7 @@ template("display_list_unittests_component") {
   if (defined(invoker.sources)) {
     additional_sources = invoker.sources
   }
+
   impeller_component(target_name) {
     testonly = true
     if (defined(invoker.defines)) {
@@ -105,8 +119,10 @@ template("display_list_unittests_component") {
     deps += [
       ":display_list",
       "../playground:playground_test",
-      "//flutter/impeller/golden_tests:screenshot",
-      "//flutter/third_party/txt",
+      "//flutter/display_list/testing:display_list_testing",
+      "//flutter/impeller/renderer/testing:mocks",
+      "//flutter/impeller/testing:screenshot",
+      "//flutter/txt",
     ]
     if (defined(invoker.public_configs)) {
       public_configs = invoker.public_configs
@@ -148,7 +164,7 @@ impeller_component("aiks_playground") {
     ":display_list",
     "../playground:playground_test",
     "//flutter/display_list",
-    "//flutter/impeller/display_list:display_list",
+    "//flutter/impeller/display_list",
   ]
   public_deps = [
     "//flutter/impeller/typographer/backends/skia:typographer_skia_backend",
@@ -165,6 +181,7 @@ template("aiks_unittests_component") {
   if (defined(invoker.sources)) {
     additional_sources = invoker.sources
   }
+
   impeller_component(target_name) {
     testonly = true
     if (defined(invoker.defines)) {
@@ -175,14 +192,19 @@ template("aiks_unittests_component") {
     defines += [ "_USE_MATH_DEFINES" ]
 
     sources = predefined_sources + additional_sources
-    deps = [
+    if (defined(invoker.deps)) {
+      deps = invoker.deps
+    } else {
+      deps = []
+    }
+    deps += [
       ":aiks_playground",
       ":display_list",
       "//flutter/impeller/geometry:geometry_asserts",
       "//flutter/impeller/golden_tests:golden_playground_test",
       "//flutter/impeller/playground:playground_test",
       "//flutter/testing:testing_lib",
-      "//flutter/third_party/txt",
+      "//flutter/txt",
     ]
     if (defined(invoker.public_configs)) {
       public_configs = invoker.public_configs
@@ -192,6 +214,10 @@ template("aiks_unittests_component") {
 
 aiks_unittests_component("aiks_unittests") {
   sources = [ "canvas_unittests.cc" ]
+  if (impeller_enable_opengles) {
+    sources += [ "canvas_gles_unittests.cc" ]
+    deps = [ "//flutter/impeller/renderer/backend/gles:mock_gles" ]
+  }
 }
 
 aiks_unittests_component("aiks_unittests_golden") {

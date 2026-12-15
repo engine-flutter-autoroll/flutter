@@ -3,14 +3,17 @@
 // found in the LICENSE file.
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'semantics_tester.dart';
 
+const Color _debugEvenColor = Color(0xFF00FF00);
+const Color _debugOddColor = Color(0xFFFF0000);
+
 Future<void> test(WidgetTester tester, double offset, {double anchor = 0.0}) {
-  final ViewportOffset viewportOffset = ViewportOffset.fixed(offset);
+  final viewportOffset = ViewportOffset.fixed(offset);
   addTearDown(viewportOffset.dispose);
   return tester.pumpWidget(
     Directionality(
@@ -36,18 +39,16 @@ Future<void> testSliverFixedExtentList(WidgetTester tester, List<String> items) 
       textDirection: TextDirection.ltr,
       child: CustomScrollView(
         slivers: <Widget>[
-          SliverFixedExtentList(
+          SliverFixedExtentList.builder(
             itemExtent: 900,
-            delegate: SliverChildBuilderDelegate(
-              (BuildContext context, int index) {
-                return Center(key: ValueKey<String>(items[index]), child: KeepAlive(items[index]));
-              },
-              childCount: items.length,
-              findChildIndexCallback: (Key key) {
-                final ValueKey<String> valueKey = key as ValueKey<String>;
-                return items.indexOf(valueKey.value);
-              },
-            ),
+            itemCount: items.length,
+            itemBuilder: (BuildContext context, int index) {
+              return Center(key: ValueKey<String>(items[index]), child: KeepAlive(items[index]));
+            },
+            findChildIndexCallback: (Key key) {
+              final valueKey = key as ValueKey<String>;
+              return items.indexOf(valueKey.value);
+            },
           ),
         ],
       ),
@@ -56,20 +57,37 @@ Future<void> testSliverFixedExtentList(WidgetTester tester, List<String> items) 
 }
 
 void verify(WidgetTester tester, List<Offset> idealPositions, List<bool> idealVisibles) {
-  final List<Offset> actualPositions =
-      tester
-          .renderObjectList<RenderBox>(find.byType(SizedBox, skipOffstage: false))
-          .map<Offset>((RenderBox target) => target.localToGlobal(Offset.zero))
-          .toList();
-  final List<bool> actualVisibles =
-      tester
-          .renderObjectList<RenderSliverToBoxAdapter>(
-            find.byType(SliverToBoxAdapter, skipOffstage: false),
-          )
-          .map<bool>((RenderSliverToBoxAdapter target) => target.geometry!.visible)
-          .toList();
+  final List<Offset> actualPositions = tester
+      .renderObjectList<RenderBox>(find.byType(SizedBox, skipOffstage: false))
+      .map<Offset>((RenderBox target) => target.localToGlobal(Offset.zero))
+      .toList();
+  final List<bool> actualVisibles = tester
+      .renderObjectList<RenderSliverToBoxAdapter>(
+        find.byType(SliverToBoxAdapter, skipOffstage: false),
+      )
+      .map<bool>((RenderSliverToBoxAdapter target) => target.geometry!.visible)
+      .toList();
   expect(actualPositions, equals(idealPositions));
   expect(actualVisibles, equals(idealVisibles));
+}
+
+Widget _buildIndexedTapTarget({required int index, required VoidCallback onTap}) {
+  return GestureDetector(
+    behavior: HitTestBehavior.opaque,
+    onTap: onTap,
+    child: ColoredBox(
+      color: index.isEven ? _debugEvenColor : _debugOddColor,
+      child: Text('Index $index'),
+    ),
+  );
+}
+
+Widget _buildTapTarget({required String label, required Color color, required VoidCallback onTap}) {
+  return GestureDetector(
+    behavior: HitTestBehavior.opaque,
+    onTap: onTap,
+    child: ColoredBox(color: color, child: Text(label)),
+  );
 }
 
 void main() {
@@ -199,20 +217,16 @@ void main() {
             textDirection: TextDirection.ltr,
             child: CustomScrollView(
               slivers: <Widget>[
-                SliverList(
-                  delegate: SliverChildListDelegate(const <Widget>[
+                SliverList.list(
+                  children: const <Widget>[
                     SizedBox(height: 22.2, child: Text('TOP')),
                     SizedBox(height: 22.2),
                     SizedBox(height: 22.2),
-                  ]),
+                  ],
                 ),
-                SliverFixedExtentList(
+                SliverFixedExtentList.list(
                   itemExtent: 22.2,
-                  delegate: SliverChildListDelegate(const <Widget>[
-                    SizedBox(),
-                    Text('A'),
-                    SizedBox(),
-                  ]),
+                  children: const <Widget>[SizedBox(), Text('A'), SizedBox()],
                 ),
                 SliverGrid(
                   gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: 2),
@@ -222,12 +236,12 @@ void main() {
                     SizedBox(),
                   ]),
                 ),
-                SliverList(
-                  delegate: SliverChildListDelegate(const <Widget>[
+                SliverList.list(
+                  children: const <Widget>[
                     SizedBox(height: 22.2),
                     SizedBox(height: 22.2),
                     SizedBox(height: 22.2, child: Text('BOTTOM')),
-                  ]),
+                  ],
                 ),
               ],
             ),
@@ -264,37 +278,33 @@ void main() {
     // Regression test for https://github.com/flutter/flutter/issues/138749.
     // The bug happens when items in between first and last item changed while
     // the sliver layout only display a item in the middle of the list.
-    final List<int> items = <int>[0, 1, 2, 3, 4, 5];
-    final List<int> replacedItems = <int>[0, 2, 9, 10, 11, 12, 5];
+    final items = <int>[0, 1, 2, 3, 4, 5];
+    final replacedItems = <int>[0, 2, 9, 10, 11, 12, 5];
     Future<void> pumpSliverGrid(bool replace) async {
       await tester.pumpWidget(
         Center(
-          child: SizedBox(
-            width: 200,
-            height: 200,
+          child: SizedBox.square(
+            dimension: 200,
             child: Directionality(
               textDirection: TextDirection.ltr,
               child: CustomScrollView(
                 slivers: <Widget>[
-                  SliverGrid(
+                  SliverGrid.builder(
                     gridDelegate: TestGridDelegate(replace),
-                    delegate: SliverChildBuilderDelegate(
-                      (BuildContext context, int index) {
-                        final int item = replace ? replacedItems[index] : items[index];
-                        return Container(
-                          key: ValueKey<int>(item),
-                          alignment: Alignment.center,
-                          child: Text('item $item'),
-                        );
-                      },
-                      childCount: replace ? 7 : 6,
-                      findChildIndexCallback: (Key key) {
-                        final int item = (key as ValueKey<int>).value;
-                        final int index =
-                            replace ? replacedItems.indexOf(item) : items.indexOf(item);
-                        return index >= 0 ? index : null;
-                      },
-                    ),
+                    itemCount: replace ? 7 : 6,
+                    itemBuilder: (BuildContext context, int index) {
+                      final int item = replace ? replacedItems[index] : items[index];
+                      return Container(
+                        key: ValueKey<int>(item),
+                        alignment: Alignment.center,
+                        child: Text('item $item'),
+                      );
+                    },
+                    findChildIndexCallback: (Key key) {
+                      final int item = (key as ValueKey<int>).value;
+                      final int index = replace ? replacedItems.indexOf(item) : items.indexOf(item);
+                      return index >= 0 ? index : null;
+                    },
                   ),
                 ],
               ),
@@ -321,7 +331,7 @@ void main() {
   });
 
   testWidgets('SliverFixedExtentList correctly clears garbage', (WidgetTester tester) async {
-    final List<String> items = <String>['1', '2', '3', '4', '5', '6'];
+    final items = <String>['1', '2', '3', '4', '5', '6'];
     await testSliverFixedExtentList(tester, items);
     // Keep alive widgets require 1 frame to notify their parents. Pumps in between
     // drags to ensure widgets are kept alive.
@@ -364,13 +374,13 @@ void main() {
   testWidgets('SliverFixedExtentList handles underflow when its children changes', (
     WidgetTester tester,
   ) async {
-    final List<String> items = <String>['1', '2', '3', '4', '5', '6'];
-    final List<String> initializedChild = <String>[];
-    List<Widget> children = <Widget>[
+    final items = <String>['1', '2', '3', '4', '5', '6'];
+    final initializedChild = <String>[];
+    var children = <Widget>[
       for (final String item in items)
         StateInitSpy(item, () => initializedChild.add(item), key: ValueKey<String>(item)),
     ];
-    final ScrollController controller = ScrollController(initialScrollOffset: 5400);
+    final controller = ScrollController(initialScrollOffset: 5400);
     addTearDown(controller.dispose);
 
     await tester.pumpWidget(
@@ -378,9 +388,8 @@ void main() {
         textDirection: TextDirection.ltr,
         child: CustomScrollView(
           controller: controller,
-          slivers: <Widget>[
-            SliverFixedExtentList(itemExtent: 900, delegate: SliverChildListDelegate(children)),
-          ],
+          scrollCacheExtent: const ScrollCacheExtent.pixels(250.0),
+          slivers: <Widget>[SliverFixedExtentList.list(itemExtent: 900, children: children)],
         ),
       ),
     );
@@ -398,15 +407,14 @@ void main() {
     final Widget temp = children[5];
     children[5] = children[0];
     children[0] = temp;
-    children = List<Widget>.from(children);
+    children = List<Widget>.of(children);
     await tester.pumpWidget(
       Directionality(
         textDirection: TextDirection.ltr,
         child: CustomScrollView(
           controller: controller,
-          slivers: <Widget>[
-            SliverFixedExtentList(itemExtent: 900, delegate: SliverChildListDelegate(children)),
-          ],
+          scrollCacheExtent: const ScrollCacheExtent.pixels(250.0),
+          slivers: <Widget>[SliverFixedExtentList.list(itemExtent: 900, children: children)],
         ),
       ),
     );
@@ -460,9 +468,8 @@ void main() {
       Directionality(
         textDirection: TextDirection.ltr,
         child: Center(
-          child: SizedBox(
-            width: 4,
-            height: 4,
+          child: SizedBox.square(
+            dimension: 4,
             child: CustomScrollView(
               slivers: <Widget>[
                 SliverGrid(
@@ -492,22 +499,24 @@ void main() {
     WidgetTester tester,
   ) async {
     // Regression test for https://github.com/flutter/flutter/pull/59888.
-    bool skip = true;
+    var skip = true;
     Widget buildItem(BuildContext context, int index) {
       return !skip || index.isEven
-          ? Card(child: ListTile(title: Text('item$index', style: const TextStyle(fontSize: 80))))
-          : Container();
+          ? SizedBox(
+              height: 96.0,
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Text('item$index', style: const TextStyle(fontSize: 72)),
+              ),
+            )
+          : const SizedBox.shrink();
     }
 
     await tester.pumpWidget(
-      MaterialApp(
-        theme: ThemeData(useMaterial3: false),
-        home: Scaffold(
-          body: CustomScrollView(
-            slivers: <Widget>[
-              SliverList(delegate: SliverChildBuilderDelegate(buildItem, childCount: 30)),
-            ],
-          ),
+      TestWidgetsApp(
+        home: CustomScrollView(
+          scrollCacheExtent: const ScrollCacheExtent.pixels(250.0),
+          slivers: <Widget>[SliverList.builder(itemCount: 30, itemBuilder: buildItem)],
         ),
       ),
     );
@@ -525,13 +534,10 @@ void main() {
 
     skip = false;
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: CustomScrollView(
-            slivers: <Widget>[
-              SliverList(delegate: SliverChildBuilderDelegate(buildItem, childCount: 30)),
-            ],
-          ),
+      TestWidgetsApp(
+        home: CustomScrollView(
+          scrollCacheExtent: const ScrollCacheExtent.pixels(250.0),
+          slivers: <Widget>[SliverList.builder(itemCount: 30, itemBuilder: buildItem)],
         ),
       ),
     );
@@ -625,17 +631,16 @@ void main() {
   });
 
   testWidgets('Can override ErrorWidget.build', (WidgetTester tester) async {
-    const Text errorText = Text('error');
+    const errorText = Text('error');
     final ErrorWidgetBuilder oldBuilder = ErrorWidget.builder;
     ErrorWidget.builder = (FlutterErrorDetails details) => errorText;
-    final SliverChildBuilderDelegate builderThrowsDelegate = SliverChildBuilderDelegate(
+    final builderThrowsDelegate = SliverChildBuilderDelegate(
       (_, _) => throw 'builder',
       addAutomaticKeepAlives: false,
       addRepaintBoundaries: false,
       addSemanticIndexes: false,
     );
-    final KeyedSubtree wrapped =
-        builderThrowsDelegate.build(_NullBuildContext(), 0)! as KeyedSubtree;
+    final wrapped = builderThrowsDelegate.build(_NullBuildContext(), 0)! as KeyedSubtree;
     expect(wrapped.child, errorText);
     expect(tester.takeException(), 'builder');
     ErrorWidget.builder = oldBuilder;
@@ -644,7 +649,7 @@ void main() {
   testWidgets(
     'SliverFixedExtentList with SliverChildBuilderDelegate auto-correct scroll offset - super fast',
     (WidgetTester tester) async {
-      final ScrollController controller = ScrollController(initialScrollOffset: 600);
+      final controller = ScrollController(initialScrollOffset: 600);
       addTearDown(controller.dispose);
 
       await tester.pumpWidget(
@@ -654,14 +659,14 @@ void main() {
             controller: controller,
             cacheExtent: 0,
             slivers: <Widget>[
-              SliverFixedExtentList(
+              SliverFixedExtentList.builder(
                 itemExtent: 200,
-                delegate: SliverChildBuilderDelegate((BuildContext context, int index) {
+                itemBuilder: (BuildContext context, int index) {
                   if (index <= 6) {
                     return Center(child: Text('Page $index'));
                   }
                   return null;
-                }),
+                },
               ),
             ],
           ),
@@ -694,7 +699,7 @@ void main() {
   testWidgets(
     'SliverFixedExtentList with SliverChildBuilderDelegate auto-correct scroll offset - reasonable',
     (WidgetTester tester) async {
-      final ScrollController controller = ScrollController(initialScrollOffset: 600);
+      final controller = ScrollController(initialScrollOffset: 600);
       addTearDown(controller.dispose);
 
       await tester.pumpWidget(
@@ -704,14 +709,14 @@ void main() {
             controller: controller,
             cacheExtent: 0,
             slivers: <Widget>[
-              SliverFixedExtentList(
+              SliverFixedExtentList.builder(
                 itemExtent: 200,
-                delegate: SliverChildBuilderDelegate((BuildContext context, int index) {
+                itemBuilder: (BuildContext context, int index) {
                   if (index <= 6) {
                     return Center(child: Text('Page $index'));
                   }
                   return null;
-                }),
+                },
               ),
             ],
           ),
@@ -726,28 +731,15 @@ void main() {
     },
   );
 
-  Widget boilerPlate(Widget sliver) {
-    return Localizations(
-      locale: const Locale('en', 'us'),
-      delegates: const <LocalizationsDelegate<dynamic>>[
-        DefaultWidgetsLocalizations.delegate,
-        DefaultMaterialLocalizations.delegate,
-      ],
-      child: Directionality(
-        textDirection: TextDirection.ltr,
-        child: MediaQuery(
-          data: const MediaQueryData(),
-          child: CustomScrollView(slivers: <Widget>[sliver]),
-        ),
-      ),
-    );
-  }
-
   group('SliverOffstage - ', () {
     testWidgets('offstage true', (WidgetTester tester) async {
-      final SemanticsTester semantics = SemanticsTester(tester);
+      final semantics = SemanticsTester(tester);
       await tester.pumpWidget(
-        boilerPlate(const SliverOffstage(sliver: SliverToBoxAdapter(child: Text('a')))),
+        const TestWidgetsApp(
+          home: CustomScrollView(
+            slivers: <Widget>[SliverOffstage(sliver: SliverToBoxAdapter(child: Text('a')))],
+          ),
+        ),
       );
 
       expect(semantics.nodesWith(label: 'a'), hasLength(0));
@@ -760,10 +752,14 @@ void main() {
     });
 
     testWidgets('offstage false', (WidgetTester tester) async {
-      final SemanticsTester semantics = SemanticsTester(tester);
+      final semantics = SemanticsTester(tester);
       await tester.pumpWidget(
-        boilerPlate(
-          const SliverOffstage(offstage: false, sliver: SliverToBoxAdapter(child: Text('a'))),
+        const TestWidgetsApp(
+          home: CustomScrollView(
+            slivers: <Widget>[
+              SliverOffstage(offstage: false, sliver: SliverToBoxAdapter(child: Text('a'))),
+            ],
+          ),
         ),
       );
 
@@ -779,14 +775,18 @@ void main() {
 
   group('SliverOpacity - ', () {
     testWidgets('painting & semantics', (WidgetTester tester) async {
-      final SemanticsTester semantics = SemanticsTester(tester);
+      final semantics = SemanticsTester(tester);
 
       // Opacity 1.0: Semantics and painting
       await tester.pumpWidget(
-        boilerPlate(
-          const SliverOpacity(
-            sliver: SliverToBoxAdapter(child: Text('a', textDirection: TextDirection.rtl)),
-            opacity: 1.0,
+        const TestWidgetsApp(
+          home: CustomScrollView(
+            slivers: <Widget>[
+              SliverOpacity(
+                sliver: SliverToBoxAdapter(child: Text('a', textDirection: TextDirection.rtl)),
+                opacity: 1.0,
+              ),
+            ],
           ),
         ),
       );
@@ -796,10 +796,14 @@ void main() {
 
       // Opacity 0.0: Nothing
       await tester.pumpWidget(
-        boilerPlate(
-          const SliverOpacity(
-            sliver: SliverToBoxAdapter(child: Text('a', textDirection: TextDirection.rtl)),
-            opacity: 0.0,
+        const TestWidgetsApp(
+          home: CustomScrollView(
+            slivers: <Widget>[
+              SliverOpacity(
+                sliver: SliverToBoxAdapter(child: Text('a', textDirection: TextDirection.rtl)),
+                opacity: 0.0,
+              ),
+            ],
           ),
         ),
       );
@@ -809,11 +813,15 @@ void main() {
 
       // Opacity 0.0 with semantics: Just semantics
       await tester.pumpWidget(
-        boilerPlate(
-          const SliverOpacity(
-            sliver: SliverToBoxAdapter(child: Text('a', textDirection: TextDirection.rtl)),
-            opacity: 0.0,
-            alwaysIncludeSemantics: true,
+        const TestWidgetsApp(
+          home: CustomScrollView(
+            slivers: <Widget>[
+              SliverOpacity(
+                sliver: SliverToBoxAdapter(child: Text('a', textDirection: TextDirection.rtl)),
+                opacity: 0.0,
+                alwaysIncludeSemantics: true,
+              ),
+            ],
           ),
         ),
       );
@@ -823,10 +831,14 @@ void main() {
 
       // Opacity 0.0 without semantics: Nothing
       await tester.pumpWidget(
-        boilerPlate(
-          const SliverOpacity(
-            sliver: SliverToBoxAdapter(child: Text('a', textDirection: TextDirection.rtl)),
-            opacity: 0.0,
+        const TestWidgetsApp(
+          home: CustomScrollView(
+            slivers: <Widget>[
+              SliverOpacity(
+                sliver: SliverToBoxAdapter(child: Text('a', textDirection: TextDirection.rtl)),
+                opacity: 0.0,
+              ),
+            ],
           ),
         ),
       );
@@ -836,10 +848,14 @@ void main() {
 
       // Opacity 0.1: Semantics and painting
       await tester.pumpWidget(
-        boilerPlate(
-          const SliverOpacity(
-            sliver: SliverToBoxAdapter(child: Text('a', textDirection: TextDirection.rtl)),
-            opacity: 0.1,
+        const TestWidgetsApp(
+          home: CustomScrollView(
+            slivers: <Widget>[
+              SliverOpacity(
+                sliver: SliverToBoxAdapter(child: Text('a', textDirection: TextDirection.rtl)),
+                opacity: 0.1,
+              ),
+            ],
           ),
         ),
       );
@@ -849,10 +865,14 @@ void main() {
 
       // Opacity 0.1 without semantics: Still has semantics and painting
       await tester.pumpWidget(
-        boilerPlate(
-          const SliverOpacity(
-            sliver: SliverToBoxAdapter(child: Text('a', textDirection: TextDirection.rtl)),
-            opacity: 0.1,
+        const TestWidgetsApp(
+          home: CustomScrollView(
+            slivers: <Widget>[
+              SliverOpacity(
+                sliver: SliverToBoxAdapter(child: Text('a', textDirection: TextDirection.rtl)),
+                opacity: 0.1,
+              ),
+            ],
           ),
         ),
       );
@@ -862,11 +882,15 @@ void main() {
 
       // Opacity 0.1 with semantics: Semantics and painting
       await tester.pumpWidget(
-        boilerPlate(
-          const SliverOpacity(
-            sliver: SliverToBoxAdapter(child: Text('a', textDirection: TextDirection.rtl)),
-            opacity: 0.1,
-            alwaysIncludeSemantics: true,
+        const TestWidgetsApp(
+          home: CustomScrollView(
+            slivers: <Widget>[
+              SliverOpacity(
+                sliver: SliverToBoxAdapter(child: Text('a', textDirection: TextDirection.rtl)),
+                opacity: 0.1,
+                alwaysIncludeSemantics: true,
+              ),
+            ],
           ),
         ),
       );
@@ -880,20 +904,23 @@ void main() {
 
   group('SliverIgnorePointer - ', () {
     testWidgets('ignores pointer events', (WidgetTester tester) async {
-      final SemanticsTester semantics = SemanticsTester(tester);
-      final List<String> events = <String>[];
+      final semantics = SemanticsTester(tester);
+      final events = <String>[];
       await tester.pumpWidget(
-        boilerPlate(
-          SliverIgnorePointer(
-            ignoringSemantics: false,
-            sliver: SliverToBoxAdapter(
-              child: GestureDetector(
-                child: const Text('a'),
-                onTap: () {
-                  events.add('tap');
-                },
+        TestWidgetsApp(
+          home: CustomScrollView(
+            slivers: <Widget>[
+              SliverIgnorePointer(
+                sliver: SliverToBoxAdapter(
+                  child: GestureDetector(
+                    child: const Text('a'),
+                    onTap: () {
+                      events.add('tap');
+                    },
+                  ),
+                ),
               ),
-            ),
+            ],
           ),
         ),
       );
@@ -903,39 +930,18 @@ void main() {
       semantics.dispose();
     });
 
-    testWidgets('ignores semantics', (WidgetTester tester) async {
-      final SemanticsTester semantics = SemanticsTester(tester);
-      final List<String> events = <String>[];
-      await tester.pumpWidget(
-        boilerPlate(
-          SliverIgnorePointer(
-            ignoring: false,
-            ignoringSemantics: true,
-            sliver: SliverToBoxAdapter(
-              child: GestureDetector(
-                child: const Text('a'),
-                onTap: () {
-                  events.add('tap');
-                },
-              ),
-            ),
-          ),
-        ),
-      );
-      expect(semantics.nodesWith(label: 'a'), hasLength(0));
-      await tester.tap(find.byType(GestureDetector));
-      expect(events, equals(<String>['tap']));
-      semantics.dispose();
-    });
-
     testWidgets('ignoring only block semantics actions', (WidgetTester tester) async {
-      final SemanticsTester semantics = SemanticsTester(tester);
+      final semantics = SemanticsTester(tester);
       await tester.pumpWidget(
-        boilerPlate(
-          SliverIgnorePointer(
-            sliver: SliverToBoxAdapter(
-              child: GestureDetector(child: const Text('a'), onTap: () {}),
-            ),
+        TestWidgetsApp(
+          home: CustomScrollView(
+            slivers: <Widget>[
+              SliverIgnorePointer(
+                sliver: SliverToBoxAdapter(
+                  child: GestureDetector(child: const Text('a'), onTap: () {}),
+                ),
+              ),
+            ],
           ),
         ),
       );
@@ -943,46 +949,25 @@ void main() {
       semantics.dispose();
     });
 
-    testWidgets('ignores pointer events & semantics', (WidgetTester tester) async {
-      final SemanticsTester semantics = SemanticsTester(tester);
-      final List<String> events = <String>[];
-      await tester.pumpWidget(
-        boilerPlate(
-          SliverIgnorePointer(
-            ignoringSemantics: true,
-            sliver: SliverToBoxAdapter(
-              child: GestureDetector(
-                child: const Text('a'),
-                onTap: () {
-                  events.add('tap');
-                },
-              ),
-            ),
-          ),
-        ),
-      );
-      expect(semantics.nodesWith(label: 'a'), hasLength(0));
-      await tester.tap(find.byType(GestureDetector), warnIfMissed: false);
-      expect(events, equals(<String>[]));
-      semantics.dispose();
-    });
-
     testWidgets('ignores nothing', (WidgetTester tester) async {
-      final SemanticsTester semantics = SemanticsTester(tester);
-      final List<String> events = <String>[];
+      final semantics = SemanticsTester(tester);
+      final events = <String>[];
       await tester.pumpWidget(
-        boilerPlate(
-          SliverIgnorePointer(
-            ignoring: false,
-            ignoringSemantics: false,
-            sliver: SliverToBoxAdapter(
-              child: GestureDetector(
-                child: const Text('a'),
-                onTap: () {
-                  events.add('tap');
-                },
+        TestWidgetsApp(
+          home: CustomScrollView(
+            slivers: <Widget>[
+              SliverIgnorePointer(
+                ignoring: false,
+                sliver: SliverToBoxAdapter(
+                  child: GestureDetector(
+                    child: const Text('a'),
+                    onTap: () {
+                      events.add('tap');
+                    },
+                  ),
+                ),
               ),
-            ),
+            ],
           ),
         ),
       );
@@ -993,20 +978,52 @@ void main() {
     });
   });
 
+  group('SliverEnsureSemantics - ', () {
+    testWidgets('ensure semantics', (WidgetTester tester) async {
+      final semantics = SemanticsTester(tester);
+      await tester.pumpWidget(
+        TestWidgetsApp(
+          home: CustomScrollView(
+            slivers: <Widget>[
+              const SliverEnsureSemantics(sliver: SliverToBoxAdapter(child: Text('a'))),
+              SliverList(
+                delegate: SliverChildBuilderDelegate(
+                  (BuildContext context, int index) {
+                    return Padding(
+                      padding: const EdgeInsets.all(8.0),
+                      child: Text('Lorem Ipsum $index'),
+                    );
+                  },
+                  childCount: 50,
+                  semanticIndexOffset: 1,
+                ),
+              ),
+              const SliverEnsureSemantics(sliver: SliverToBoxAdapter(child: Text('b'))),
+            ],
+          ),
+        ),
+      );
+
+      // Even though 'b' is outside of the Viewport and cacheExtent, since it is
+      // wrapped with a `SliverEnsureSemantics` it will still be included in the
+      // semantics tree.
+      expect(semantics.nodesWith(label: 'b'), hasLength(1));
+      expect(find.text('b'), findsNothing);
+      expect(find.byType(SliverEnsureSemantics, skipOffstage: false), findsNWidgets(2));
+      semantics.dispose();
+    });
+  });
+
   testWidgets('SliverList handles 0 scrollOffsetCorrection', (WidgetTester tester) async {
     // Regression test for https://github.com/flutter/flutter/issues/62198
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: CustomScrollView(
+      TestWidgetsApp(
+        home: SizedBox.expand(
+          child: CustomScrollView(
             physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
             slivers: <Widget>[
-              SliverList(
-                delegate: SliverChildListDelegate(const <Widget>[
-                  SizedBox.shrink(),
-                  Text('index 1'),
-                  Text('index 2'),
-                ]),
+              SliverList.list(
+                children: const <Widget>[SizedBox.shrink(), Text('index 1'), Text('index 2')],
               ),
             ],
           ),
@@ -1020,25 +1037,22 @@ void main() {
 
   testWidgets('SliverGrid children can be arbitrarily placed', (WidgetTester tester) async {
     // Regression test for https://github.com/flutter/flutter/issues/64006
-    int firstTapped = 0;
-    int secondTapped = 0;
+    var firstTapped = 0;
+    var secondTapped = 0;
     final Key key = UniqueKey();
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
+      TestWidgetsApp(
+        home: SizedBox.expand(
           key: key,
-          body: CustomScrollView(
+          child: CustomScrollView(
             slivers: <Widget>[
               SliverGrid(
                 delegate: SliverChildBuilderDelegate((BuildContext context, int index) {
-                  return Material(
-                    color: index.isEven ? Colors.yellow : Colors.red,
-                    child: InkWell(
-                      onTap: () {
-                        index.isEven ? firstTapped++ : secondTapped++;
-                      },
-                      child: Text('Index $index'),
-                    ),
+                  return _buildIndexedTapTarget(
+                    index: index,
+                    onTap: () {
+                      index.isEven ? firstTapped++ : secondTapped++;
+                    },
                   );
                 }, childCount: 2),
                 gridDelegate: _TestArbitrarySliverGridDelegate(),
@@ -1075,27 +1089,62 @@ void main() {
     expect(secondTapped, 1);
   });
 
-  testWidgets('SliverList.builder can build children', (WidgetTester tester) async {
-    int firstTapped = 0;
-    int secondTapped = 0;
-    final Key key = UniqueKey();
+  testWidgets('SliverFixedExtentList.builder should respect semanticIndexOffset', (
+    WidgetTester tester,
+  ) async {
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          key: key,
-          body: CustomScrollView(
+      TestWidgetsApp(
+        home: SizedBox(
+          height: 200,
+          child: CustomScrollView(
+            slivers: <Widget>[
+              SliverFixedExtentList.builder(
+                itemExtent: 50,
+                itemCount: 3,
+                semanticIndexOffset: 10,
+                itemBuilder: (BuildContext context, int index) {
+                  return SizedBox(height: 50, child: Text('Item $index'));
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    IndexedSemantics semanticsFor(String text) {
+      return tester.widget<IndexedSemantics>(
+        find.ancestor(of: find.text(text), matching: find.byType(IndexedSemantics)).first,
+      );
+    }
+
+    IndexedSemantics semanticsForItem(int index) => semanticsFor('Item $index');
+
+    final IndexedSemantics s0 = semanticsForItem(0);
+    final IndexedSemantics s1 = semanticsForItem(1);
+    final IndexedSemantics s2 = semanticsForItem(2);
+
+    expect(s0.index, 10);
+    expect(s1.index, 11);
+    expect(s2.index, 12);
+  });
+
+  testWidgets('SliverList.builder can build children', (WidgetTester tester) async {
+    var firstTapped = 0;
+    var secondTapped = 0;
+    await tester.pumpWidget(
+      TestWidgetsApp(
+        home: SizedBox.expand(
+          child: CustomScrollView(
             slivers: <Widget>[
               SliverList.builder(
                 itemCount: 2,
                 itemBuilder: (BuildContext context, int index) {
-                  return Material(
-                    color: index.isEven ? Colors.yellow : Colors.red,
-                    child: InkWell(
-                      onTap: () {
-                        index.isEven ? firstTapped++ : secondTapped++;
-                      },
-                      child: Text('Index $index'),
-                    ),
+                  return _buildIndexedTapTarget(
+                    index: index,
+                    onTap: () {
+                      index.isEven ? firstTapped++ : secondTapped++;
+                    },
                   );
                 },
               ),
@@ -1116,26 +1165,21 @@ void main() {
   });
 
   testWidgets('SliverList.builder can build children', (WidgetTester tester) async {
-    int firstTapped = 0;
-    int secondTapped = 0;
-    final Key key = UniqueKey();
+    var firstTapped = 0;
+    var secondTapped = 0;
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          key: key,
-          body: CustomScrollView(
+      TestWidgetsApp(
+        home: SizedBox.expand(
+          child: CustomScrollView(
             slivers: <Widget>[
               SliverList.builder(
                 itemCount: 2,
                 itemBuilder: (BuildContext context, int index) {
-                  return Material(
-                    color: index.isEven ? Colors.yellow : Colors.red,
-                    child: InkWell(
-                      onTap: () {
-                        index.isEven ? firstTapped++ : secondTapped++;
-                      },
-                      child: Text('Index $index'),
-                    ),
+                  return _buildIndexedTapTarget(
+                    index: index,
+                    onTap: () {
+                      index.isEven ? firstTapped++ : secondTapped++;
+                    },
                   );
                 },
               ),
@@ -1156,26 +1200,21 @@ void main() {
   });
 
   testWidgets('SliverList.separated can build children', (WidgetTester tester) async {
-    int firstTapped = 0;
-    int secondTapped = 0;
-    final Key key = UniqueKey();
+    var firstTapped = 0;
+    var secondTapped = 0;
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          key: key,
-          body: CustomScrollView(
+      TestWidgetsApp(
+        home: SizedBox.expand(
+          child: CustomScrollView(
             slivers: <Widget>[
               SliverList.separated(
                 itemCount: 2,
                 itemBuilder: (BuildContext context, int index) {
-                  return Material(
-                    color: index.isEven ? Colors.yellow : Colors.red,
-                    child: InkWell(
-                      onTap: () {
-                        index.isEven ? firstTapped++ : secondTapped++;
-                      },
-                      child: Text('Index $index'),
-                    ),
+                  return _buildIndexedTapTarget(
+                    index: index,
+                    onTap: () {
+                      index.isEven ? firstTapped++ : secondTapped++;
+                    },
                   );
                 },
                 separatorBuilder: (BuildContext context, int index) => Text('Separator $index'),
@@ -1197,12 +1236,10 @@ void main() {
   });
 
   testWidgets('SliverList.separated has correct number of children', (WidgetTester tester) async {
-    final Key key = UniqueKey();
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          key: key,
-          body: CustomScrollView(
+      TestWidgetsApp(
+        home: SizedBox.expand(
+          child: CustomScrollView(
             slivers: <Widget>[
               SliverList.separated(
                 itemCount: 2,
@@ -1219,24 +1256,24 @@ void main() {
   });
 
   testWidgets('SliverList.list can build children', (WidgetTester tester) async {
-    int firstTapped = 0;
-    int secondTapped = 0;
-    final Key key = UniqueKey();
+    var firstTapped = 0;
+    var secondTapped = 0;
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          key: key,
-          body: CustomScrollView(
+      TestWidgetsApp(
+        home: SizedBox.expand(
+          child: CustomScrollView(
             slivers: <Widget>[
               SliverList.list(
                 children: <Widget>[
-                  Material(
-                    color: Colors.yellow,
-                    child: InkWell(onTap: () => firstTapped++, child: const Text('Index 0')),
+                  _buildTapTarget(
+                    label: 'Index 0',
+                    color: _debugEvenColor,
+                    onTap: () => firstTapped++,
                   ),
-                  Material(
-                    color: Colors.red,
-                    child: InkWell(onTap: () => secondTapped++, child: const Text('Index 1')),
+                  _buildTapTarget(
+                    label: 'Index 1',
+                    color: _debugOddColor,
+                    onTap: () => secondTapped++,
                   ),
                 ],
               ),
@@ -1257,27 +1294,22 @@ void main() {
   });
 
   testWidgets('SliverFixedExtentList.builder can build children', (WidgetTester tester) async {
-    int firstTapped = 0;
-    int secondTapped = 0;
-    final Key key = UniqueKey();
+    var firstTapped = 0;
+    var secondTapped = 0;
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          key: key,
-          body: CustomScrollView(
+      TestWidgetsApp(
+        home: SizedBox.expand(
+          child: CustomScrollView(
             slivers: <Widget>[
               SliverFixedExtentList.builder(
                 itemCount: 2,
                 itemExtent: 100,
                 itemBuilder: (BuildContext context, int index) {
-                  return Material(
-                    color: index.isEven ? Colors.yellow : Colors.red,
-                    child: InkWell(
-                      onTap: () {
-                        index.isEven ? firstTapped++ : secondTapped++;
-                      },
-                      child: Text('Index $index'),
-                    ),
+                  return _buildIndexedTapTarget(
+                    index: index,
+                    onTap: () {
+                      index.isEven ? firstTapped++ : secondTapped++;
+                    },
                   );
                 },
               ),
@@ -1297,25 +1329,25 @@ void main() {
   });
 
   testWidgets('SliverList.list can build children', (WidgetTester tester) async {
-    int firstTapped = 0;
-    int secondTapped = 0;
-    final Key key = UniqueKey();
+    var firstTapped = 0;
+    var secondTapped = 0;
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          key: key,
-          body: CustomScrollView(
+      TestWidgetsApp(
+        home: SizedBox.expand(
+          child: CustomScrollView(
             slivers: <Widget>[
               SliverFixedExtentList.list(
                 itemExtent: 100,
                 children: <Widget>[
-                  Material(
-                    color: Colors.yellow,
-                    child: InkWell(onTap: () => firstTapped++, child: const Text('Index 0')),
+                  _buildTapTarget(
+                    label: 'Index 0',
+                    color: _debugEvenColor,
+                    onTap: () => firstTapped++,
                   ),
-                  Material(
-                    color: Colors.red,
-                    child: InkWell(onTap: () => secondTapped++, child: const Text('Index 1')),
+                  _buildTapTarget(
+                    label: 'Index 1',
+                    color: _debugOddColor,
+                    onTap: () => secondTapped++,
                   ),
                 ],
               ),
@@ -1336,26 +1368,21 @@ void main() {
   });
 
   testWidgets('SliverGrid.builder can build children', (WidgetTester tester) async {
-    int firstTapped = 0;
-    int secondTapped = 0;
-    final Key key = UniqueKey();
+    var firstTapped = 0;
+    var secondTapped = 0;
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          key: key,
-          body: CustomScrollView(
+      TestWidgetsApp(
+        home: SizedBox.expand(
+          child: CustomScrollView(
             slivers: <Widget>[
               SliverGrid.builder(
                 itemCount: 2,
                 itemBuilder: (BuildContext context, int index) {
-                  return Material(
-                    color: index.isEven ? Colors.yellow : Colors.red,
-                    child: InkWell(
-                      onTap: () {
-                        index.isEven ? firstTapped++ : secondTapped++;
-                      },
-                      child: Text('Index $index'),
-                    ),
+                  return _buildIndexedTapTarget(
+                    index: index,
+                    onTap: () {
+                      index.isEven ? firstTapped++ : secondTapped++;
+                    },
                   );
                 },
                 gridDelegate: _TestArbitrarySliverGridDelegate(),
@@ -1376,18 +1403,114 @@ void main() {
     expect(secondTapped, 1);
   });
 
+  testWidgets('SliverGrid.list can display children', (WidgetTester tester) async {
+    var firstTapped = 0;
+    var secondTapped = 0;
+    await tester.pumpWidget(
+      TestWidgetsApp(
+        home: SizedBox.expand(
+          child: CustomScrollView(
+            slivers: <Widget>[
+              SliverGrid.list(
+                gridDelegate: _TestArbitrarySliverGridDelegate(),
+                children: <Widget>[
+                  _buildTapTarget(
+                    label: 'First',
+                    color: _debugEvenColor,
+                    onTap: () => firstTapped++,
+                  ),
+                  _buildTapTarget(
+                    label: 'Second',
+                    color: _debugOddColor,
+                    onTap: () => secondTapped++,
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    // Verify correct hit testing
+    await tester.tap(find.text('First'));
+    expect(firstTapped, 1);
+    expect(secondTapped, 0);
+    firstTapped = 0;
+    await tester.tap(find.text('Second'));
+    expect(firstTapped, 0);
+    expect(secondTapped, 1);
+  });
+
+  testWidgets('SliverGrid.list with empty children list', (WidgetTester tester) async {
+    await tester.pumpWidget(
+      TestWidgetsApp(
+        home: SizedBox.expand(
+          child: CustomScrollView(
+            slivers: <Widget>[
+              SliverGrid.list(
+                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: 2),
+                children: const <Widget>[],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    // Should render without errors - the SliverGrid should be present even with empty children
+    expect(find.byType(CustomScrollView), findsOneWidget);
+  });
+
+  testWidgets('SliverGrid.builder respects semanticIndexOffset', (WidgetTester tester) async {
+    await tester.pumpWidget(
+      TestWidgetsApp(
+        home: SizedBox.expand(
+          child: CustomScrollView(
+            slivers: <Widget>[
+              SliverGrid.builder(
+                itemCount: 3,
+                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: 2),
+                semanticIndexOffset: 7,
+                itemBuilder: (BuildContext context, int index) {
+                  return Center(child: Text('G $index'));
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    IndexedSemantics semanticsFor(String text) {
+      return tester.widget<IndexedSemantics>(
+        find.ancestor(of: find.text(text), matching: find.byType(IndexedSemantics)).first,
+      );
+    }
+
+    IndexedSemantics semanticsForGridItem(int index) => semanticsFor('G $index');
+
+    final IndexedSemantics s0 = semanticsForGridItem(0);
+    final IndexedSemantics s1 = semanticsForGridItem(1);
+    final IndexedSemantics s2 = semanticsForGridItem(2);
+
+    expect(s0.index, 7);
+    expect(s1.index, 8);
+    expect(s2.index, 9);
+  });
+
   testWidgets('SliverGridRegularTileLayout.computeMaxScrollOffset handles 0 children', (
     WidgetTester tester,
   ) async {
     // Regression test for https://github.com/flutter/flutter/issues/59663
-    final ScrollController controller = ScrollController();
+    final controller = ScrollController();
     addTearDown(controller.dispose);
 
     // SliverGridDelegateWithFixedCrossAxisCount
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: CustomScrollView(
+      TestWidgetsApp(
+        home: SizedBox.expand(
+          child: CustomScrollView(
             controller: controller,
             slivers: <Widget>[
               SliverGrid.builder(
@@ -1410,9 +1533,9 @@ void main() {
 
     // SliverGridDelegateWithMaxCrossAxisExtent
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: CustomScrollView(
+      TestWidgetsApp(
+        home: SizedBox.expand(
+          child: CustomScrollView(
             controller: controller,
             slivers: <Widget>[
               SliverGrid.builder(
@@ -1431,6 +1554,47 @@ void main() {
     // Verify correct scroll extent
     expect(controller.position.maxScrollExtent, 0.0);
   });
+
+  testWidgets(
+    'RenderSliverFixedExtentBoxAdaptor.layoutDimensions reflects the current constraints',
+    (WidgetTester tester) async {
+      final controller = ScrollController();
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: CustomScrollView(
+            controller: controller,
+            slivers: <Widget>[
+              SliverFixedExtentList(
+                itemExtent: 100.0,
+                delegate: SliverChildBuilderDelegate(
+                  (BuildContext context, int index) =>
+                      SizedBox(height: 100.0, child: Text('Item $index')),
+                  childCount: 20,
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+
+      final RenderSliverFixedExtentBoxAdaptor renderSliver = tester
+          .renderObject<RenderSliverFixedExtentBoxAdaptor>(find.byType(SliverFixedExtentList));
+      expect(renderSliver.layoutDimensions.scrollOffset, 0.0);
+      expect(renderSliver.layoutDimensions.precedingScrollExtent, 0.0);
+      expect(renderSliver.layoutDimensions.viewportMainAxisExtent, 600.0);
+      expect(renderSliver.layoutDimensions.crossAxisExtent, 800.0);
+
+      controller.jumpTo(150.0);
+      await tester.pump();
+
+      expect(renderSliver.layoutDimensions.scrollOffset, 150.0);
+      expect(renderSliver.layoutDimensions.precedingScrollExtent, 0.0);
+      expect(renderSliver.layoutDimensions.viewportMainAxisExtent, 600.0);
+      expect(renderSliver.layoutDimensions.crossAxisExtent, 800.0);
+    },
+  );
 }
 
 bool isRight(Offset a, Offset b) => b.dx > a.dx;
@@ -1502,9 +1666,7 @@ class TestSliverFixedExtentList extends StatelessWidget {
     return Directionality(
       textDirection: TextDirection.ltr,
       child: CustomScrollView(
-        slivers: <Widget>[
-          SliverFixedExtentList(itemExtent: 10.0, delegate: SliverChildListDelegate(children)),
-        ],
+        slivers: <Widget>[SliverFixedExtentList.list(itemExtent: 10.0, children: children)],
       ),
     );
   }

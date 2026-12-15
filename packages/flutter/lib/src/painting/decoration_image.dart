@@ -49,6 +49,7 @@ class DecorationImage {
   /// Creates an image to show in a [BoxDecoration].
   const DecorationImage({
     required this.image,
+    this.placeholder,
     this.onError,
     this.colorFilter,
     this.fit,
@@ -69,7 +70,18 @@ class DecorationImage {
   /// application) or a [NetworkImage] (for an image obtained from the network).
   final ImageProvider image;
 
-  /// An optional error callback for errors emitted when loading [image].
+  /// An optional image to paint while [image] is loading.
+  ///
+  /// This is typically a cheap, locally available image, such as an
+  /// [AssetImage], used to avoid showing an empty box while [image] is being
+  /// fetched.
+  ///
+  /// Once [image] has loaded, the placeholder is no longer painted and its
+  /// resources are released.
+  final ImageProvider? placeholder;
+
+  /// An optional error callback for errors emitted when loading [image] or
+  /// [placeholder].
   final ImageErrorListener? onError;
 
   /// A color filter to apply to the image before painting it.
@@ -193,6 +205,7 @@ class DecorationImage {
     }
     return other is DecorationImage &&
         other.image == image &&
+        other.placeholder == placeholder &&
         other.colorFilter == colorFilter &&
         other.fit == fit &&
         other.alignment == alignment &&
@@ -209,6 +222,7 @@ class DecorationImage {
   @override
   int get hashCode => Object.hash(
     image,
+    placeholder,
     colorFilter,
     fit,
     alignment,
@@ -224,8 +238,9 @@ class DecorationImage {
 
   @override
   String toString() {
-    final List<String> properties = <String>[
+    final properties = <String>[
       '$image',
+      if (placeholder != null) 'placeholder: $placeholder',
       if (colorFilter != null) '$colorFilter',
       if (fit != null &&
           !(fit == BoxFit.fill && centerSlice != null) &&
@@ -319,15 +334,7 @@ abstract interface class DecorationImagePainter {
 
 class _DecorationImagePainter implements DecorationImagePainter {
   _DecorationImagePainter._(this._details, this._onChanged) {
-    // TODO(polina-c): stop duplicating code across disposables
-    // https://github.com/flutter/flutter/issues/137435
-    if (kFlutterMemoryAllocationsEnabled) {
-      FlutterMemoryAllocations.instance.dispatchObjectCreated(
-        library: 'package:flutter/painting.dart',
-        className: '$_DecorationImagePainter',
-        object: this,
-      );
-    }
+    assert(debugMaybeDispatchCreated('painting', '_DecorationImagePainter', this));
   }
 
   final DecorationImage _details;
@@ -335,6 +342,9 @@ class _DecorationImagePainter implements DecorationImagePainter {
 
   ImageStream? _imageStream;
   ImageInfo? _image;
+
+  ImageStream? _placeholderStream;
+  ImageInfo? _placeholderImage;
 
   @override
   void paint(
@@ -345,7 +355,7 @@ class _DecorationImagePainter implements DecorationImagePainter {
     double blend = 1.0,
     BlendMode blendMode = BlendMode.srcOver,
   }) {
-    bool flipHorizontally = false;
+    var flipHorizontally = false;
     if (_details.matchTextDirection) {
       assert(() {
         // We check this first so that the assert will fire immediately, not just
@@ -378,17 +388,25 @@ class _DecorationImagePainter implements DecorationImagePainter {
       }
     }
 
+    if (_image == null && _details.placeholder != null) {
+      final ImageStream newPlaceholderStream = _details.placeholder!.resolve(configuration);
+      if (newPlaceholderStream.key != _placeholderStream?.key) {
+        final listener = ImageStreamListener(_handlePlaceholderImage, onError: _details.onError);
+        _placeholderStream?.removeListener(listener);
+        _placeholderStream = newPlaceholderStream;
+        _placeholderStream!.addListener(listener);
+      }
+    }
+
     final ImageStream newImageStream = _details.image.resolve(configuration);
     if (newImageStream.key != _imageStream?.key) {
-      final ImageStreamListener listener = ImageStreamListener(
-        _handleImage,
-        onError: _details.onError,
-      );
+      final listener = ImageStreamListener(_handleImage, onError: _details.onError);
       _imageStream?.removeListener(listener);
       _imageStream = newImageStream;
       _imageStream!.addListener(listener);
     }
-    if (_image == null) {
+    final ImageInfo? imageInfo = _image ?? _placeholderImage;
+    if (imageInfo == null) {
       return;
     }
 
@@ -400,9 +418,9 @@ class _DecorationImagePainter implements DecorationImagePainter {
     paintImage(
       canvas: canvas,
       rect: rect,
-      image: _image!.image,
-      debugImageLabel: _image!.debugLabel,
-      scale: _details.scale * _image!.scale,
+      image: imageInfo.image,
+      debugImageLabel: imageInfo.debugLabel,
+      scale: _details.scale * imageInfo.scale,
       colorFilter: _details.colorFilter,
       fit: _details.fit,
       alignment: _details.alignment.resolve(configuration.textDirection),
@@ -431,19 +449,48 @@ class _DecorationImagePainter implements DecorationImagePainter {
     }
     _image?.dispose();
     _image = value;
+    _disposePlaceholder();
     if (!synchronousCall) {
       _onChanged();
     }
   }
 
+  void _handlePlaceholderImage(ImageInfo value, bool synchronousCall) {
+    if (_image != null) {
+      // The image finished loading first; the placeholder is no longer needed.
+      value.dispose();
+      return;
+    }
+    if (_placeholderImage == value) {
+      return;
+    }
+    if (_placeholderImage != null && _placeholderImage!.isCloneOf(value)) {
+      value.dispose();
+      return;
+    }
+    _placeholderImage?.dispose();
+    _placeholderImage = value;
+    if (!synchronousCall) {
+      _onChanged();
+    }
+  }
+
+  void _disposePlaceholder() {
+    _placeholderStream?.removeListener(
+      ImageStreamListener(_handlePlaceholderImage, onError: _details.onError),
+    );
+    _placeholderStream = null;
+    _placeholderImage?.dispose();
+    _placeholderImage = null;
+  }
+
   @override
   void dispose() {
-    if (kFlutterMemoryAllocationsEnabled) {
-      FlutterMemoryAllocations.instance.dispatchObjectDisposed(object: this);
-    }
+    assert(debugMaybeDispatchDisposed(this));
     _imageStream?.removeListener(ImageStreamListener(_handleImage, onError: _details.onError));
     _image?.dispose();
     _image = null;
+    _disposePlaceholder();
   }
 
   @override
@@ -564,12 +611,18 @@ void paintImage({
     return;
   }
   Size outputSize = rect.size;
-  Size inputSize = Size(image.width.toDouble(), image.height.toDouble());
+  var inputSize = Size(image.width.toDouble(), image.height.toDouble());
   Offset? sliceBorder;
+  // Tracks whether the destination rect is large enough to fit the
+  // centerSlice's outer borders. When it is not, [applyBoxFit] is called with
+  // a non-positive size and degenerates to [Size.zero], which would otherwise
+  // trip the source/input-size assertion below for an unrelated reason.
+  var sliceFits = true;
   if (centerSlice != null) {
     sliceBorder = inputSize / scale - centerSlice.size as Offset;
     outputSize = outputSize - sliceBorder as Size;
     inputSize = inputSize - sliceBorder * scale as Size;
+    sliceFits = outputSize.width > 0.0 && outputSize.height > 0.0;
   }
   fit ??= centerSlice == null ? BoxFit.scaleDown : BoxFit.fill;
   assert(centerSlice == null || (fit != BoxFit.none && fit != BoxFit.cover));
@@ -580,9 +633,14 @@ void paintImage({
     outputSize += sliceBorder!;
     destinationSize += sliceBorder;
     // We don't have the ability to draw a subset of the image at the same time
-    // as we apply a nine-patch stretch.
+    // as we apply a nine-patch stretch. A tolerance is used to absorb
+    // floating-point rounding from the `inputSize / scale * scale` round trip
+    // when the image's pixel dimensions are not evenly divisible by `scale`.
+    final sourceInputDelta = (sourceSize - inputSize) as Offset;
     assert(
-      sourceSize == inputSize,
+      !sliceFits ||
+          (sourceInputDelta.dx.abs() <= precisionErrorTolerance &&
+              sourceInputDelta.dy.abs() <= precisionErrorTolerance),
       'centerSlice was used with a BoxFit that does not guarantee that the image is fully visible.',
     );
   }
@@ -592,7 +650,7 @@ void paintImage({
     // output rect with the image.
     repeat = ImageRepeat.noRepeat;
   }
-  final Paint paint = Paint()..isAntiAlias = isAntiAlias;
+  final paint = Paint()..isAntiAlias = isAntiAlias;
   if (colorFilter != null) {
     paint.colorFilter = colorFilter;
   }
@@ -609,7 +667,7 @@ void paintImage({
   final Rect destinationRect = destinationPosition & destinationSize;
 
   // Set to true if we added a saveLayer to the canvas to invert/flip the image.
-  bool invertedCanvas = false;
+  var invertedCanvas = false;
   // Output size and destination rect are fully calculated.
 
   // Implement debug-mode and profile-mode features:
@@ -628,7 +686,7 @@ void paintImage({
       0.0,
       (double previousValue, ui.FlutterView view) => math.max(previousValue, view.devicePixelRatio),
     );
-    final ImageSizeInfo sizeInfo = ImageSizeInfo(
+    final sizeInfo = ImageSizeInfo(
       // Some ImageProvider implementations may not have given this.
       source: debugImageLabel ?? '<Unknown Image(${image.width}×${image.height})>',
       imageSize: Size(image.width.toDouble(), image.height.toDouble()),
@@ -766,10 +824,10 @@ void paintImage({
 }
 
 Iterable<Rect> _generateImageTileRects(Rect outputRect, Rect fundamentalRect, ImageRepeat repeat) {
-  int startX = 0;
-  int startY = 0;
-  int stopX = 0;
-  int stopY = 0;
+  var startX = 0;
+  var startY = 0;
+  var stopX = 0;
+  var stopY = 0;
   final double strideX = fundamentalRect.width;
   final double strideY = fundamentalRect.height;
 
@@ -806,6 +864,8 @@ class _BlendedDecorationImage implements DecorationImage {
 
   @override
   ImageProvider get image => b?.image ?? a!.image;
+  @override
+  ImageProvider? get placeholder => b?.placeholder ?? a!.placeholder;
   @override
   ImageErrorListener? get onError => b?.onError ?? a!.onError;
   @override
@@ -862,15 +922,7 @@ class _BlendedDecorationImage implements DecorationImage {
 
 class _BlendedDecorationImagePainter implements DecorationImagePainter {
   _BlendedDecorationImagePainter._(this.a, this.b, this.t) {
-    // TODO(polina-c): stop duplicating code across disposables
-    // https://github.com/flutter/flutter/issues/137435
-    if (kFlutterMemoryAllocationsEnabled) {
-      FlutterMemoryAllocations.instance.dispatchObjectCreated(
-        library: 'package:flutter/painting.dart',
-        className: '$_BlendedDecorationImagePainter',
-        object: this,
-      );
-    }
+    assert(debugMaybeDispatchCreated('painting', '_BlendedDecorationImagePainter', this));
   }
 
   final DecorationImagePainter? a;
@@ -901,9 +953,7 @@ class _BlendedDecorationImagePainter implements DecorationImagePainter {
 
   @override
   void dispose() {
-    if (kFlutterMemoryAllocationsEnabled) {
-      FlutterMemoryAllocations.instance.dispatchObjectDisposed(object: this);
-    }
+    assert(debugMaybeDispatchDisposed(this));
     a?.dispose();
     b?.dispose();
   }

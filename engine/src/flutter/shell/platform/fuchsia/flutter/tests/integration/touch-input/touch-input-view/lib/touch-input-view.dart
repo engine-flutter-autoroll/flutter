@@ -20,6 +20,16 @@ class TestApp {
   Color _backgroundColor = _pink;
 
   void run() {
+    final policyMessage = ByteData.sublistView(
+      utf8.encode(
+        json.encode(<String, Object>{
+          'method': 'View.setGestureResponsePolicy',
+          'args': <String, Object>{'defaultResponse': 'YES'},
+        }),
+      ),
+    );
+    PlatformDispatcher.instance.sendPlatformMessage('flutter/platform_views', policyMessage, null);
+
     // Set up window callbacks.
     window.onPointerDataPacket = (PointerDataPacket packet) {
       this.pointerDataPacket(packet);
@@ -51,11 +61,10 @@ class TestApp {
     canvas.drawRect(windowBounds, paint);
     // Build the scene
     final picture = recorder.endRecording();
-    final sceneBuilder =
-        SceneBuilder()
-          ..pushClipRect(physicalBounds)
-          ..addPicture(Offset.zero, picture)
-          ..pop();
+    final sceneBuilder = SceneBuilder()
+      ..pushClipRect(physicalBounds)
+      ..addPicture(Offset.zero, picture)
+      ..pop();
     window.render(sceneBuilder.build());
   }
 
@@ -83,19 +92,18 @@ class TestApp {
     required int timeReceived,
   }) {
     print('touch-input-view reporting touch input to TouchInputListener');
-    final message =
-        utf8
-            .encode(
-              json.encode({
-                'method': 'TouchInputListener.ReportTouchInput',
-                'local_x': localX,
-                'local_y': localY,
-                'time_received': timeReceived,
-                'component_name': 'touch-input-view',
-              }),
-            )
-            .buffer
-            .asByteData();
+    final message = utf8
+        .encode(
+          json.encode({
+            'method': 'TouchInputListener.ReportTouchInput',
+            'local_x': localX,
+            'local_y': localY,
+            'time_received': timeReceived,
+            'component_name': 'touch-input-view',
+          }),
+        )
+        .buffer
+        .asByteData();
     PlatformDispatcher.instance.sendPlatformMessage('fuchsia/input_test', message, null);
   }
 }

@@ -38,6 +38,7 @@ static constexpr char kDeltaEndKey[] = "deltaEnd";
 static constexpr char kDeltasKey[] = "deltas";
 static constexpr char kEnableDeltaModel[] = "enableDeltaModel";
 static constexpr char kTextInputAction[] = "inputAction";
+static constexpr char kViewId[] = "viewId";
 static constexpr char kTextInputType[] = "inputType";
 static constexpr char kTextInputTypeName[] = "name";
 static constexpr char kComposingBaseKey[] = "composingBase";
@@ -194,6 +195,17 @@ void TextInputPlugin::ComposeChangeHook(const std::u16string& text,
   if (active_model_ == nullptr) {
     return;
   }
+  // The IME can send composition updates while the model is not composing:
+  // the text client may be swapped mid-composition, and the engine's request
+  // to cancel the composition (ImmNotifyIME with CPS_CANCEL) is advisory, so
+  // an IME is free to ignore it. Re-enter composing at the caret; otherwise
+  // AddText and UpdateComposingText below both insert |text|, and the
+  // composing range stays anchored at offset 0, so subsequent updates
+  // overwrite the beginning of the text instead of the composing region.
+  // See https://github.com/flutter/flutter/issues/191196.
+  if (!active_model_->composing()) {
+    active_model_->BeginComposing();
+  }
   std::string text_before_change = active_model_->GetText();
   TextRange composing_before_change = active_model_->composing_range();
   active_model_->AddText(text);
@@ -216,12 +228,12 @@ void TextInputPlugin::HandleMethodCall(
   if (method.compare(kShowMethod) == 0 || method.compare(kHideMethod) == 0) {
     // These methods are no-ops.
   } else if (method.compare(kClearClientMethod) == 0) {
-    // TODO(loicsharma): Remove implicit view assumption.
-    // https://github.com/flutter/flutter/issues/142845
-    FlutterWindowsView* view = engine_->view(kImplicitViewId);
+    FlutterWindowsView* view = engine_->view(view_id_);
     if (view == nullptr) {
-      result->Error(kInternalConsistencyError,
-                    "Text input is not available in Windows headless mode");
+      std::stringstream ss;
+      ss << "Text input is not available because view with view_id=" << view_id_
+         << " cannot be found";
+      result->Error(kInternalConsistencyError, ss.str());
       return;
     }
     if (active_model_ != nullptr && active_model_->composing()) {
@@ -254,6 +266,15 @@ void TextInputPlugin::HandleMethodCall(
     if (enable_delta_model_json != client_config.MemberEnd() &&
         enable_delta_model_json->value.IsBool()) {
       enable_delta_model = enable_delta_model_json->value.GetBool();
+    }
+    auto view_id_json = client_config.FindMember(kViewId);
+    if (view_id_json != client_config.MemberEnd() &&
+        view_id_json->value.IsInt()) {
+      view_id_ = view_id_json->value.GetInt();
+    } else {
+      result->Error(kBadArgumentError,
+                    "Could not set client, view ID is null.");
+      return;
     }
     input_action_ = "";
     auto input_action_json = client_config.FindMember(kTextInputAction);
@@ -306,9 +327,6 @@ void TextInputPlugin::HandleMethodCall(
     if (selection_base == -1 && selection_extent == -1) {
       selection_base = selection_extent = 0;
     }
-    active_model_->SetText(text->value.GetString());
-    active_model_->SetSelection(TextRange(selection_base, selection_extent));
-
     base = args.FindMember(kComposingBaseKey);
     extent = args.FindMember(kComposingExtentKey);
     if (base == args.MemberEnd() || base->value.IsNull() ||
@@ -318,22 +336,21 @@ void TextInputPlugin::HandleMethodCall(
       return;
     }
     int composing_base = base->value.GetInt();
-    int composing_extent = base->value.GetInt();
+    int composing_extent = extent->value.GetInt();
     if (composing_base == -1 && composing_extent == -1) {
-      active_model_->EndComposing();
-    } else {
-      int composing_start = std::min(composing_base, composing_extent);
-      int cursor_offset = selection_base - composing_start;
-      active_model_->SetComposingRange(
-          TextRange(composing_base, composing_extent), cursor_offset);
+      composing_base = composing_extent = 0;
     }
+
+    active_model_->SetText(text->value.GetString(),
+                           TextRange(selection_base, selection_extent),
+                           TextRange(composing_base, composing_extent));
   } else if (method.compare(kSetMarkedTextRect) == 0) {
-    // TODO(loicsharma): Remove implicit view assumption.
-    // https://github.com/flutter/flutter/issues/142845
-    FlutterWindowsView* view = engine_->view(kImplicitViewId);
+    FlutterWindowsView* view = engine_->view(view_id_);
     if (view == nullptr) {
-      result->Error(kInternalConsistencyError,
-                    "Text input is not available in Windows headless mode");
+      std::stringstream ss;
+      ss << "Text input is not available because view with view_id=" << view_id_
+         << " cannot be found";
+      result->Error(kInternalConsistencyError, ss.str());
       return;
     }
     if (!method_call.arguments() || method_call.arguments()->IsNull()) {
@@ -359,12 +376,12 @@ void TextInputPlugin::HandleMethodCall(
     Rect transformed_rect = GetCursorRect();
     view->OnCursorRectUpdated(transformed_rect);
   } else if (method.compare(kSetEditableSizeAndTransform) == 0) {
-    // TODO(loicsharma): Remove implicit view assumption.
-    // https://github.com/flutter/flutter/issues/142845
-    FlutterWindowsView* view = engine_->view(kImplicitViewId);
+    FlutterWindowsView* view = engine_->view(view_id_);
     if (view == nullptr) {
-      result->Error(kInternalConsistencyError,
-                    "Text input is not available in Windows headless mode");
+      std::stringstream ss;
+      ss << "Text input is not available because view with view_id=" << view_id_
+         << " cannot be found";
+      result->Error(kInternalConsistencyError, ss.str());
       return;
     }
     if (!method_call.arguments() || method_call.arguments()->IsNull()) {
@@ -490,6 +507,22 @@ void TextInputPlugin::EnterPressed(TextInputModel* model) {
   args->PushBack(rapidjson::Value(input_action_, allocator).Move(), allocator);
 
   channel_->InvokeMethod(kPerformActionMethod, std::move(args));
+}
+
+void TextInputPlugin::OnViewRemoved(FlutterViewId view_id) {
+  if (view_id == kImplicitViewId || view_id_ != view_id) {
+    return;
+  }
+
+  // If composing, commit and end composing. Skip sending state updates and
+  // IME reset since the view is being removed.
+  if (active_model_ != nullptr && active_model_->composing()) {
+    active_model_->CommitComposing();
+    active_model_->EndComposing();
+  }
+
+  active_model_ = nullptr;
+  view_id_ = 0;
 }
 
 }  // namespace flutter

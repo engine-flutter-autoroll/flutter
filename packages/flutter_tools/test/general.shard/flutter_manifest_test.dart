@@ -8,7 +8,6 @@ import 'package:flutter_tools/src/base/deferred_component.dart';
 import 'package:flutter_tools/src/base/file_system.dart';
 import 'package:flutter_tools/src/base/logger.dart';
 import 'package:flutter_tools/src/base/yaml.dart';
-import 'package:flutter_tools/src/cache.dart';
 import 'package:flutter_tools/src/flutter_manifest.dart';
 
 import '../src/common.dart';
@@ -16,15 +15,11 @@ import '../src/common.dart';
 void main() {
   late BufferLogger logger;
 
-  setUpAll(() {
-    Cache.flutterRoot = getFlutterRoot();
-  });
-
   setUp(() {
     logger = BufferLogger.test();
   });
 
-  testWithoutContext('FlutterManifest is empty when the pubspec.yaml file is empty', () async {
+  test('FlutterManifest is empty when the pubspec.yaml file is empty', () async {
     final FlutterManifest flutterManifest = FlutterManifest.createFromString('', logger: logger)!;
 
     expect(flutterManifest.isEmpty, true);
@@ -37,36 +32,35 @@ void main() {
     expect(flutterManifest.defaultFlavor, null);
   });
 
-  testWithoutContext('FlutterManifest is null when the pubspec.yaml file is not a map', () async {
+  test('FlutterManifest is null when the pubspec.yaml file is not a map', () async {
     expect(FlutterManifest.createFromString('Not a map', logger: logger), isNull);
 
     expect(logger.errorText, contains('Expected YAML map'));
   });
 
-  testWithoutContext(
-    'FlutterManifest has no fonts or assets when the "flutter" section is empty',
-    () async {
-      const String manifest = '''
+  test('FlutterManifest has no fonts or assets when the "flutter" section is empty', () async {
+    const manifest = '''
 name: test
 dependencies:
   flutter:
     sdk: flutter
 ''';
-      final FlutterManifest flutterManifest =
-          FlutterManifest.createFromString(manifest, logger: logger)!;
+    final FlutterManifest flutterManifest = FlutterManifest.createFromString(
+      manifest,
+      logger: logger,
+    )!;
 
-      expect(flutterManifest, isNotNull);
-      expect(flutterManifest.isEmpty, false);
-      expect(flutterManifest.appName, 'test');
-      expect(flutterManifest.usesMaterialDesign, false);
-      expect(flutterManifest.fontsDescriptor, isEmpty);
-      expect(flutterManifest.fonts, isEmpty);
-      expect(flutterManifest.assets, isEmpty);
-    },
-  );
+    expect(flutterManifest, isNotNull);
+    expect(flutterManifest.isEmpty, false);
+    expect(flutterManifest.appName, 'test');
+    expect(flutterManifest.usesMaterialDesign, false);
+    expect(flutterManifest.fontsDescriptor, isEmpty);
+    expect(flutterManifest.fonts, isEmpty);
+    expect(flutterManifest.assets, isEmpty);
+  });
 
-  testWithoutContext('FlutterManifest knows if Material Design is used', () async {
-    const String manifest = '''
+  test('FlutterManifest knows if Material Design is used', () async {
+    const manifest = '''
 name: test
 dependencies:
   flutter:
@@ -74,14 +68,16 @@ dependencies:
 flutter:
   uses-material-design: true
 ''';
-    final FlutterManifest flutterManifest =
-        FlutterManifest.createFromString(manifest, logger: logger)!;
+    final FlutterManifest flutterManifest = FlutterManifest.createFromString(
+      manifest,
+      logger: logger,
+    )!;
 
     expect(flutterManifest.usesMaterialDesign, true);
   });
 
-  testWithoutContext('FlutterManifest knows if generate is provided', () async {
-    const String manifest = '''
+  test('FlutterManifest knows if generate is provided', () async {
+    const manifest = '''
 name: test
 dependencies:
   flutter:
@@ -89,14 +85,16 @@ dependencies:
 flutter:
   generate: true
 ''';
-    final FlutterManifest flutterManifest =
-        FlutterManifest.createFromString(manifest, logger: logger)!;
+    final FlutterManifest flutterManifest = FlutterManifest.createFromString(
+      manifest,
+      logger: logger,
+    )!;
 
     expect(flutterManifest.generateLocalizations, true);
   });
 
-  testWithoutContext('FlutterManifest can parse invalid generate key', () async {
-    const String manifest = '''
+  test('FlutterManifest can parse invalid generate key', () async {
+    const manifest = '''
 name: test
 dependencies:
   flutter:
@@ -104,14 +102,16 @@ dependencies:
 flutter:
   generate: "invalid"
 ''';
-    final FlutterManifest flutterManifest =
-        FlutterManifest.createFromString(manifest, logger: logger)!;
+    final FlutterManifest flutterManifest = FlutterManifest.createFromString(
+      manifest,
+      logger: logger,
+    )!;
 
     expect(flutterManifest.generateLocalizations, false);
   });
 
-  testWithoutContext('FlutterManifest knows if generate is disabled', () async {
-    const String manifest = '''
+  test('FlutterManifest knows if generate is disabled', () async {
+    const manifest = '''
 name: test
 dependencies:
   flutter:
@@ -119,14 +119,16 @@ dependencies:
 flutter:
   generate: false
 ''';
-    final FlutterManifest flutterManifest =
-        FlutterManifest.createFromString(manifest, logger: logger)!;
+    final FlutterManifest flutterManifest = FlutterManifest.createFromString(
+      manifest,
+      logger: logger,
+    )!;
 
     expect(flutterManifest.generateLocalizations, false);
   });
 
-  testWithoutContext('FlutterManifest has one font family with one asset', () async {
-    const String manifest = '''
+  test('FlutterManifest has one font family with one asset', () async {
+    const manifest = '''
 name: test
 dependencies:
   flutter:
@@ -139,8 +141,10 @@ flutter:
         - asset: a/bar
 ''';
 
-    final FlutterManifest flutterManifest =
-        FlutterManifest.createFromString(manifest, logger: logger)!;
+    final FlutterManifest flutterManifest = FlutterManifest.createFromString(
+      manifest,
+      logger: logger,
+    )!;
 
     expect(flutterManifest.fonts, hasLength(1));
     expect(
@@ -158,9 +162,9 @@ flutter:
     );
   });
 
-  testWithoutContext('FlutterManifest has one font family with a simple asset '
+  test('FlutterManifest has one font family with a simple asset '
       'and one with weight', () async {
-    const String manifest = '''
+    const manifest = '''
 name: test
 dependencies:
   flutter:
@@ -175,8 +179,10 @@ flutter:
           weight: 400
 ''';
 
-    final FlutterManifest flutterManifest =
-        FlutterManifest.createFromString(manifest, logger: logger)!;
+    final FlutterManifest flutterManifest = FlutterManifest.createFromString(
+      manifest,
+      logger: logger,
+    )!;
 
     expect(flutterManifest.fonts, hasLength(1));
     expect(
@@ -198,9 +204,9 @@ flutter:
     );
   });
 
-  testWithoutContext('FlutterManifest has one font family with a simple asset '
+  test('FlutterManifest has one font family with a simple asset '
       'and one with weight and style', () {
-    const String manifest = '''
+    const manifest = '''
 name: test
 dependencies:
   flutter:
@@ -216,8 +222,10 @@ flutter:
           style: italic
 ''';
 
-    final FlutterManifest flutterManifest =
-        FlutterManifest.createFromString(manifest, logger: logger)!;
+    final FlutterManifest flutterManifest = FlutterManifest.createFromString(
+      manifest,
+      logger: logger,
+    )!;
 
     expect(flutterManifest.fonts, hasLength(1));
     expect(
@@ -239,9 +247,9 @@ flutter:
     );
   });
 
-  testWithoutContext('FlutterManifest has two font families, each with one '
+  test('FlutterManifest has two font families, each with one '
       'simple asset and one with weight and style', () {
-    const String manifest = '''
+    const manifest = '''
 name: test
 dependencies:
   flutter:
@@ -263,8 +271,10 @@ flutter:
           style: italic
 ''';
 
-    final FlutterManifest flutterManifest =
-        FlutterManifest.createFromString(manifest, logger: logger)!;
+    final FlutterManifest flutterManifest = FlutterManifest.createFromString(
+      manifest,
+      logger: logger,
+    )!;
 
     expect(flutterManifest.fonts, hasLength(2));
     expect(
@@ -302,9 +312,9 @@ flutter:
     );
   });
 
-  testWithoutContext('FlutterManifest.fontsDescriptor combines descriptors from '
+  test('FlutterManifest.fontsDescriptor combines descriptors from '
       'individual fonts', () {
-    const String manifest = '''
+    const manifest = '''
 name: test
 dependencies:
   flutter:
@@ -326,8 +336,10 @@ flutter:
           style: italic
 ''';
 
-    final FlutterManifest flutterManifest =
-        FlutterManifest.createFromString(manifest, logger: logger)!;
+    final FlutterManifest flutterManifest = FlutterManifest.createFromString(
+      manifest,
+      logger: logger,
+    )!;
 
     expect(flutterManifest.fontsDescriptor, <Object>[
       <String, Object>{
@@ -347,9 +359,9 @@ flutter:
     ]);
   });
 
-  testWithoutContext('FlutterManifest has only one of two font families when '
+  test('FlutterManifest has only one of two font families when '
       'one declaration is missing the "family" option', () async {
-    const String manifest = '''
+    const manifest = '''
 name: test
 dependencies:
   flutter:
@@ -370,8 +382,10 @@ flutter:
           style: italic
 ''';
 
-    final FlutterManifest flutterManifest =
-        FlutterManifest.createFromString(manifest, logger: logger)!;
+    final FlutterManifest flutterManifest = FlutterManifest.createFromString(
+      manifest,
+      logger: logger,
+    )!;
 
     expect(flutterManifest.fonts, hasLength(1));
     expect(
@@ -395,9 +409,9 @@ flutter:
     );
   });
 
-  testWithoutContext('FlutterManifest has only one of two font families when '
+  test('FlutterManifest has only one of two font families when '
       'one declaration is missing the "fonts" option', () async {
-    const String manifest = '''
+    const manifest = '''
 name: test
 dependencies:
   flutter:
@@ -414,8 +428,10 @@ flutter:
     - family: bar
 ''';
 
-    final FlutterManifest flutterManifest =
-        FlutterManifest.createFromString(manifest, logger: logger)!;
+    final FlutterManifest flutterManifest = FlutterManifest.createFromString(
+      manifest,
+      logger: logger,
+    )!;
 
     expect(flutterManifest.fonts, hasLength(1));
     expect(
@@ -439,9 +455,9 @@ flutter:
     );
   });
 
-  testWithoutContext('FlutterManifest has no font family when declaration is '
+  test('FlutterManifest has no font family when declaration is '
       'missing the "asset" option', () async {
-    const String manifest = '''
+    const manifest = '''
 name: test
 dependencies:
   flutter:
@@ -454,15 +470,17 @@ flutter:
         - weight: 400
 ''';
 
-    final FlutterManifest flutterManifest =
-        FlutterManifest.createFromString(manifest, logger: logger)!;
+    final FlutterManifest flutterManifest = FlutterManifest.createFromString(
+      manifest,
+      logger: logger,
+    )!;
 
     expect(flutterManifest.fontsDescriptor, isEmpty);
     expect(flutterManifest.fonts, isEmpty);
   });
 
-  testWithoutContext('FlutterManifest allows a blank flutter section', () {
-    const String manifest = '''
+  test('FlutterManifest allows a blank flutter section', () {
+    const manifest = '''
 name: test
 dependencies:
   flutter:
@@ -470,8 +488,10 @@ dependencies:
 flutter:
 ''';
 
-    final FlutterManifest flutterManifest =
-        FlutterManifest.createFromString(manifest, logger: logger)!;
+    final FlutterManifest flutterManifest = FlutterManifest.createFromString(
+      manifest,
+      logger: logger,
+    )!;
 
     expect(flutterManifest.isEmpty, false);
     expect(flutterManifest.isModule, false);
@@ -480,8 +500,8 @@ flutter:
     expect(flutterManifest.usesAndroidX, false);
   });
 
-  testWithoutContext('FlutterManifest allows a module declaration', () {
-    const String manifest = '''
+  test('FlutterManifest allows a module declaration', () {
+    const manifest = '''
 name: test
 flutter:
   module:
@@ -489,32 +509,36 @@ flutter:
     androidX: true
 ''';
 
-    final FlutterManifest flutterManifest =
-        FlutterManifest.createFromString(manifest, logger: logger)!;
+    final FlutterManifest flutterManifest = FlutterManifest.createFromString(
+      manifest,
+      logger: logger,
+    )!;
 
     expect(flutterManifest.isModule, true);
     expect(flutterManifest.androidPackage, 'com.example');
     expect(flutterManifest.usesAndroidX, true);
   });
 
-  testWithoutContext('FlutterManifest allows a legacy plugin declaration', () {
-    const String manifest = '''
+  test('FlutterManifest allows a legacy plugin declaration', () {
+    const manifest = '''
 name: test
 flutter:
   plugin:
     androidPackage: com.example
 ''';
 
-    final FlutterManifest flutterManifest =
-        FlutterManifest.createFromString(manifest, logger: logger)!;
+    final FlutterManifest flutterManifest = FlutterManifest.createFromString(
+      manifest,
+      logger: logger,
+    )!;
 
     expect(flutterManifest.isPlugin, true);
     expect(flutterManifest.androidPackage, 'com.example');
   });
 
-  testWithoutContext('FlutterManifest allows a multi-plat plugin declaration '
+  test('FlutterManifest allows a multi-plat plugin declaration '
       'with android only', () {
-    const String manifest = '''
+    const manifest = '''
 name: test
 flutter:
     plugin:
@@ -524,16 +548,18 @@ flutter:
           pluginClass: TestPlugin
 ''';
 
-    final FlutterManifest flutterManifest =
-        FlutterManifest.createFromString(manifest, logger: logger)!;
+    final FlutterManifest flutterManifest = FlutterManifest.createFromString(
+      manifest,
+      logger: logger,
+    )!;
 
     expect(flutterManifest.isPlugin, true);
     expect(flutterManifest.androidPackage, 'com.example');
   });
 
-  testWithoutContext('FlutterManifest allows a multi-plat plugin declaration '
+  test('FlutterManifest allows a multi-plat plugin declaration '
       'with ios only', () {
-    const String manifest = '''
+    const manifest = '''
 name: test
 flutter:
     plugin:
@@ -542,15 +568,75 @@ flutter:
           pluginClass: HelloPlugin
 ''';
 
-    final FlutterManifest flutterManifest =
-        FlutterManifest.createFromString(manifest, logger: logger)!;
+    final FlutterManifest flutterManifest = FlutterManifest.createFromString(
+      manifest,
+      logger: logger,
+    )!;
 
     expect(flutterManifest.isPlugin, true);
     expect(flutterManifest.androidPackage, isNull);
   });
 
-  testWithoutContext('FlutterManifest handles an invalid plugin declaration', () {
-    const String manifest = '''
+  test('sharedDarwinSource is parsed correctly from plugin config', () {
+    const manifest = '''
+name: test
+flutter:
+  plugin:
+    implements: test
+    platforms:
+      ios:
+        pluginClass: HelloPlugin
+        sharedDarwinSource: true
+      macos:
+        pluginClass: HelloPlugin
+        sharedDarwinSource: true
+''';
+    final FlutterManifest flutterManifest = FlutterManifest.createFromString(
+      manifest,
+      logger: logger,
+    )!;
+
+    expect(flutterManifest.isPlugin, isTrue);
+    final Map<String, dynamic>? validSupportedPlatforms = flutterManifest.validSupportedPlatforms;
+    expect(validSupportedPlatforms, isNotNull);
+
+    expect(validSupportedPlatforms!['ios'], <String, dynamic>{
+      'pluginClass': 'HelloPlugin',
+      'sharedDarwinSource': true,
+    });
+
+    expect(validSupportedPlatforms['macos'], <String, dynamic>{
+      'pluginClass': 'HelloPlugin',
+      'sharedDarwinSource': true,
+    });
+  });
+
+  test('sharedDarwinSource is false when not present in plugin config', () {
+    const manifest = '''
+name: test
+flutter:
+  plugin:
+    implements: test
+    platforms:
+      ios:
+        pluginClass: MyPlugin
+''';
+    final FlutterManifest flutterManifest = FlutterManifest.createFromString(
+      manifest,
+      logger: logger,
+    )!;
+
+    expect(flutterManifest.isPlugin, isTrue);
+    final Map<String, dynamic>? validSupportedPlatforms = flutterManifest.validSupportedPlatforms;
+    expect(validSupportedPlatforms, isNotNull);
+
+    expect(validSupportedPlatforms!['ios'], <String, dynamic>{'pluginClass': 'MyPlugin'});
+
+    expect(validSupportedPlatforms['macos'], isNull);
+  });
+
+  test('FlutterManifest handles an invalid plugin declaration', () {
+    const manifest = '''
 name: test
 flutter:
     plugin:
@@ -565,8 +651,8 @@ flutter:
     expect(logger.errorText, contains('Expected "plugin" to be an object, but got null'));
   });
 
-  testWithoutContext('FlutterManifest parses major.minor.patch+build version clause 1', () {
-    const String manifest = '''
+  test('FlutterManifest parses major.minor.patch+build version clause 1', () {
+    const manifest = '''
 name: test
 version: 1.0.0+2
 dependencies:
@@ -586,8 +672,8 @@ flutter:
     );
   });
 
-  testWithoutContext('FlutterManifest parses major.minor.patch with no build version', () {
-    const String manifest = '''
+  test('FlutterManifest parses major.minor.patch with no build version', () {
+    const manifest = '''
 name: test
 version: 0.0.1
 dependencies:
@@ -604,8 +690,8 @@ flutter:
     expect(flutterManifest, matchesManifest(appVersion: '0.0.1', buildName: '0.0.1'));
   });
 
-  testWithoutContext('FlutterManifest parses major.minor.patch+build version clause 2', () {
-    const String manifest = '''
+  test('FlutterManifest parses major.minor.patch+build version clause 2', () {
+    const manifest = '''
 name: test
 version: 1.0.0-beta+exp.sha.5114f85
 dependencies:
@@ -629,8 +715,8 @@ flutter:
     );
   });
 
-  testWithoutContext('FlutterManifest parses major.minor+build version clause', () {
-    const String manifest = '''
+  test('FlutterManifest parses major.minor+build version clause', () {
+    const manifest = '''
 name: test
 version: 1.0.0+2
 dependencies:
@@ -650,8 +736,8 @@ flutter:
     );
   });
 
-  testWithoutContext('FlutterManifest parses empty version clause', () {
-    const String manifest = '''
+  test('FlutterManifest parses empty version clause', () {
+    const manifest = '''
 name: test
 version:
 dependencies:
@@ -668,8 +754,8 @@ flutter:
     expect(flutterManifest, matchesManifest());
   });
 
-  testWithoutContext('FlutterManifest parses no version clause', () {
-    const String manifest = '''
+  test('FlutterManifest parses no version clause', () {
+    const manifest = '''
 name: test
 dependencies:
   flutter:
@@ -686,8 +772,8 @@ flutter:
   });
 
   // Regression test for https://github.com/flutter/flutter/issues/31764
-  testWithoutContext('FlutterManifest returns proper error when font detail is malformed', () {
-    const String manifest = '''
+  test('FlutterManifest returns proper error when font detail is malformed', () {
+    const manifest = '''
 name: test
 dependencies:
   flutter:
@@ -708,8 +794,8 @@ flutter:
     expect(logger.errorText, contains('Expected "fonts" to either be null or a list.'));
   });
 
-  testWithoutContext('FlutterManifest ignores empty list of fonts', () {
-    const String manifest = '''
+  test('FlutterManifest ignores empty list of fonts', () {
+    const manifest = '''
 name: test
 dependencies:
   flutter:
@@ -727,9 +813,9 @@ flutter:
     expect(flutterManifest!.fonts.length, 0);
   });
 
-  testWithoutContext('FlutterManifest returns proper error when font detail is '
+  test('FlutterManifest returns proper error when font detail is '
       'not a list of maps', () {
-    const String manifest = '''
+    const manifest = '''
 name: test
 dependencies:
   flutter:
@@ -750,9 +836,9 @@ flutter:
     expect(logger.errorText, contains('Expected "fonts" to be a list of maps.'));
   });
 
-  testWithoutContext('FlutterManifest returns proper error when font is a map '
+  test('FlutterManifest returns proper error when font is a map '
       'instead of a list', () {
-    const String manifest = '''
+    const manifest = '''
 name: test
 dependencies:
   flutter:
@@ -773,9 +859,9 @@ flutter:
     expect(logger.errorText, contains('Expected "fonts" to be a list'));
   });
 
-  testWithoutContext('FlutterManifest returns proper error when second font '
+  test('FlutterManifest returns proper error when second font '
       'family is invalid', () {
-    const String manifest = '''
+    const manifest = '''
 name: test
 dependencies:
   flutter:
@@ -798,9 +884,9 @@ flutter:
     expect(logger.errorText, contains('Expected a map.'));
   });
 
-  testWithoutContext('FlutterManifest returns proper error when flutter is a '
+  test('FlutterManifest returns proper error when flutter is a '
       'list instead of a map', () {
-    const String manifest = '''
+    const manifest = '''
 name: test
 dependencies:
   flutter:
@@ -824,8 +910,8 @@ flutter:
     );
   });
 
-  testWithoutContext('FlutterManifest can parse manifest on posix filesystem', () {
-    const String manifest = '''
+  test('FlutterManifest can parse manifest on posix filesystem', () {
+    const manifest = '''
 name: test
 dependencies:
   flutter:
@@ -835,14 +921,17 @@ flutter:
     final FileSystem fileSystem = MemoryFileSystem.test();
     fileSystem.file('pubspec.yaml').writeAsStringSync(manifest);
 
-    final FlutterManifest flutterManifest =
-        FlutterManifest.createFromPath('pubspec.yaml', fileSystem: fileSystem, logger: logger)!;
+    final FlutterManifest flutterManifest = FlutterManifest.createFromPath(
+      'pubspec.yaml',
+      fileSystem: fileSystem,
+      logger: logger,
+    )!;
 
     expect(flutterManifest.isEmpty, false);
   });
 
-  testWithoutContext('FlutterManifest can parse manifest on windows filesystem', () {
-    const String manifest = '''
+  test('FlutterManifest can parse manifest on windows filesystem', () {
+    const manifest = '''
 name: test
 dependencies:
   flutter:
@@ -853,34 +942,36 @@ flutter:
     final FileSystem fileSystem = MemoryFileSystem.test(style: FileSystemStyle.windows);
     fileSystem.file('pubspec.yaml').writeAsStringSync(manifest);
 
-    final FlutterManifest flutterManifest =
-        FlutterManifest.createFromPath('pubspec.yaml', fileSystem: fileSystem, logger: logger)!;
+    final FlutterManifest flutterManifest = FlutterManifest.createFromPath(
+      'pubspec.yaml',
+      fileSystem: fileSystem,
+      logger: logger,
+    )!;
 
     expect(flutterManifest.isEmpty, false);
   });
 
-  testWithoutContext(
-    'FlutterManifest getSupportedPlatforms return null if runs on legacy format',
-    () {
-      const String manifest = '''
+  test('FlutterManifest getSupportedPlatforms return null if runs on legacy format', () {
+    const manifest = '''
 name: test
 flutter:
   plugin:
     androidPackage: com.example
 ''';
 
-      final FlutterManifest flutterManifest =
-          FlutterManifest.createFromString(manifest, logger: logger)!;
+    final FlutterManifest flutterManifest = FlutterManifest.createFromString(
+      manifest,
+      logger: logger,
+    )!;
 
-      expect(flutterManifest.isPlugin, true);
-      expect(flutterManifest.supportedPlatforms, null);
-    },
-  );
+    expect(flutterManifest.isPlugin, true);
+    expect(flutterManifest.supportedPlatforms, null);
+  });
 
-  testWithoutContext(
+  test(
     'FlutterManifest validSupportedPlatforms return null if the platform keys are not valid',
     () {
-      const String manifest = '''
+      const manifest = '''
 name: test
 flutter:
   plugin:
@@ -889,16 +980,18 @@ flutter:
         pluginClass: SomeClass
 ''';
 
-      final FlutterManifest flutterManifest =
-          FlutterManifest.createFromString(manifest, logger: logger)!;
+      final FlutterManifest flutterManifest = FlutterManifest.createFromString(
+        manifest,
+        logger: logger,
+      )!;
 
       expect(flutterManifest.isPlugin, true);
       expect(flutterManifest.validSupportedPlatforms, null);
     },
   );
 
-  testWithoutContext('FlutterManifest validSupportedPlatforms only returns valid platforms', () {
-    const String manifest = '''
+  test('FlutterManifest validSupportedPlatforms only returns valid platforms', () {
+    const manifest = '''
 name: test
 flutter:
   plugin:
@@ -909,8 +1002,10 @@ flutter:
         pluginClass: SomeClass
 ''';
 
-    final FlutterManifest flutterManifest =
-        FlutterManifest.createFromString(manifest, logger: logger)!;
+    final FlutterManifest flutterManifest = FlutterManifest.createFromString(
+      manifest,
+      logger: logger,
+    )!;
 
     expect(flutterManifest.isPlugin, true);
     final Map<String, dynamic> validSupportedPlatforms = flutterManifest.validSupportedPlatforms!;
@@ -918,8 +1013,8 @@ flutter:
     expect(validSupportedPlatforms['some_platform'], isNull);
   });
 
-  testWithoutContext('FlutterManifest getSupportedPlatforms returns valid platforms.', () {
-    const String manifest = '''
+  test('FlutterManifest getSupportedPlatforms returns valid platforms.', () {
+    const manifest = '''
 name: test
 flutter:
   plugin:
@@ -931,8 +1026,10 @@ flutter:
         pluginClass: SomeClass
 ''';
 
-    final FlutterManifest flutterManifest =
-        FlutterManifest.createFromString(manifest, logger: logger)!;
+    final FlutterManifest flutterManifest = FlutterManifest.createFromString(
+      manifest,
+      logger: logger,
+    )!;
 
     expect(flutterManifest.isPlugin, true);
     final Map<String, dynamic> validSupportedPlatforms = flutterManifest.validSupportedPlatforms!;
@@ -943,9 +1040,9 @@ flutter:
     });
   });
 
-  testWithoutContext('FlutterManifest validates a platform section that is a list '
+  test('FlutterManifest validates a platform section that is a list '
       'instead of a map', () {
-    const String manifest = '''
+    const manifest = '''
 name: test
 flutter:
     plugin:
@@ -965,8 +1062,8 @@ flutter:
     );
   });
 
-  testWithoutContext('FlutterManifest validates plugin format not support.', () {
-    const String manifest = '''
+  test('FlutterManifest validates plugin format not support.', () {
+    const manifest = '''
 name: test
 flutter:
   plugin:
@@ -989,8 +1086,32 @@ flutter:
     );
   });
 
-  testWithoutContext('FlutterManifest handles empty licenses list', () async {
-    const String manifest = '''
+  test('FlutterManifest validates web plugin section and reports package name', () {
+    const manifest = '''
+name: my_web_plugin
+flutter:
+  plugin:
+    platforms:
+      web:
+        pluginClass: MyWebPlugin
+''';
+
+    final FlutterManifest? flutterManifest = FlutterManifest.createFromString(
+      manifest,
+      logger: logger,
+    );
+
+    expect(flutterManifest, isNull);
+    expect(
+      logger.errorText,
+      contains(
+        'The plugin `my_web_plugin` is missing the required field `fileName` in pubspec.yaml',
+      ),
+    );
+  });
+
+  test('FlutterManifest handles empty licenses list', () async {
+    const manifest = '''
 name: test
 dependencies:
   flutter:
@@ -1008,8 +1129,8 @@ flutter:
     expect(flutterManifest!.additionalLicenses.length, 0);
   });
 
-  testWithoutContext('FlutterManifest can specify additional LICENSE files', () async {
-    const String manifest = '''
+  test('FlutterManifest can specify additional LICENSE files', () async {
+    const manifest = '''
 name: test
 dependencies:
   flutter:
@@ -1019,14 +1140,16 @@ flutter:
     - foo.txt
 ''';
 
-    final FlutterManifest flutterManifest =
-        FlutterManifest.createFromString(manifest, logger: logger)!;
+    final FlutterManifest flutterManifest = FlutterManifest.createFromString(
+      manifest,
+      logger: logger,
+    )!;
 
     expect(flutterManifest.additionalLicenses, <String>['foo.txt']);
   });
 
-  testWithoutContext('FlutterManifest can validate incorrect licenses key', () async {
-    const String manifest = '''
+  test('FlutterManifest can validate incorrect licenses key', () async {
+    const manifest = '''
 name: test
 dependencies:
   flutter:
@@ -1047,8 +1170,8 @@ flutter:
     );
   });
 
-  testWithoutContext('FlutterManifest validates individual list items', () async {
-    const String manifest = '''
+  test('FlutterManifest validates individual list items', () async {
+    const manifest = '''
 name: test
 dependencies:
   flutter:
@@ -1072,8 +1195,8 @@ flutter:
     );
   });
 
-  testWithoutContext('FlutterManifest parses single deferred components', () async {
-    const String manifest = '''
+  test('FlutterManifest parses single deferred components', () async {
+    const manifest = '''
 name: test
 dependencies:
   flutter:
@@ -1087,8 +1210,10 @@ flutter:
         - path/to/asset.jpg
 ''';
 
-    final FlutterManifest flutterManifest =
-        FlutterManifest.createFromString(manifest, logger: logger)!;
+    final FlutterManifest flutterManifest = FlutterManifest.createFromString(
+      manifest,
+      logger: logger,
+    )!;
 
     expect(flutterManifest, isNotNull);
     final List<DeferredComponent> deferredComponents = flutterManifest.deferredComponents!;
@@ -1100,8 +1225,8 @@ flutter:
     expect(deferredComponents[0].assets[0].uri.path, 'path/to/asset.jpg');
   });
 
-  testWithoutContext('FlutterManifest parses multiple deferred components', () async {
-    const String manifest = '''
+  test('FlutterManifest parses multiple deferred components', () async {
+    const manifest = '''
 name: test
 dependencies:
   flutter:
@@ -1121,8 +1246,10 @@ flutter:
         - path/to/asset2.jpg
 ''';
 
-    final FlutterManifest flutterManifest =
-        FlutterManifest.createFromString(manifest, logger: logger)!;
+    final FlutterManifest flutterManifest = FlutterManifest.createFromString(
+      manifest,
+      logger: logger,
+    )!;
 
     expect(flutterManifest, isNotNull);
     final List<DeferredComponent> deferredComponents = flutterManifest.deferredComponents!;
@@ -1141,8 +1268,8 @@ flutter:
     expect(deferredComponents[1].assets[0].uri.path, 'path/to/asset2.jpg');
   });
 
-  testWithoutContext('FlutterManifest parses empty deferred components', () async {
-    const String manifest = '''
+  test('FlutterManifest parses empty deferred components', () async {
+    const manifest = '''
 name: test
 dependencies:
   flutter:
@@ -1151,15 +1278,17 @@ flutter:
   deferred-components:
 ''';
 
-    final FlutterManifest flutterManifest =
-        FlutterManifest.createFromString(manifest, logger: logger)!;
+    final FlutterManifest flutterManifest = FlutterManifest.createFromString(
+      manifest,
+      logger: logger,
+    )!;
 
     expect(flutterManifest, isNotNull);
     expect(flutterManifest.deferredComponents!.length, 0);
   });
 
-  testWithoutContext('FlutterManifest deferred component requires name', () async {
-    const String manifest = '''
+  test('FlutterManifest deferred component requires name', () async {
+    const manifest = '''
 name: test
 dependencies:
   flutter:
@@ -1182,8 +1311,8 @@ flutter:
     );
   });
 
-  testWithoutContext('FlutterManifest deferred component is list', () async {
-    const String manifest = '''
+  test('FlutterManifest deferred component is list', () async {
+    const manifest = '''
 name: test
 dependencies:
   flutter:
@@ -1204,8 +1333,8 @@ flutter:
     );
   });
 
-  testWithoutContext('FlutterManifest deferred component libraries is list', () async {
-    const String manifest = '''
+  test('FlutterManifest deferred component libraries is list', () async {
+    const manifest = '''
 name: test
 dependencies:
   flutter:
@@ -1230,8 +1359,8 @@ flutter:
     );
   });
 
-  testWithoutContext('FlutterManifest deferred component libraries is string', () async {
-    const String manifest = '''
+  test('FlutterManifest deferred component libraries is string', () async {
+    const manifest = '''
 name: test
 dependencies:
   flutter:
@@ -1257,8 +1386,8 @@ flutter:
     );
   });
 
-  testWithoutContext('FlutterManifest deferred component assets is string', () async {
-    const String manifest = '''
+  test('FlutterManifest deferred component assets is string', () async {
+    const manifest = '''
 name: test
 dependencies:
   flutter:
@@ -1282,8 +1411,8 @@ flutter:
     );
   });
 
-  testWithoutContext('FlutterManifest deferred component multiple assets is string', () async {
-    const String manifest = '''
+  test('FlutterManifest deferred component multiple assets is string', () async {
+    const manifest = '''
 name: test
 dependencies:
   flutter:
@@ -1309,8 +1438,8 @@ flutter:
     );
   });
 
-  testWithoutContext('FlutterManifest multiple deferred components assets is string', () async {
-    const String manifest = '''
+  test('FlutterManifest multiple deferred components assets is string', () async {
+    const manifest = '''
 name: test
 dependencies:
   flutter:
@@ -1339,8 +1468,8 @@ flutter:
     );
   });
 
-  testWithoutContext('FlutterManifest deferred component assets is list', () async {
-    const String manifest = '''
+  test('FlutterManifest deferred component assets is list', () async {
+    const manifest = '''
 name: test
 dependencies:
   flutter:
@@ -1360,8 +1489,8 @@ flutter:
     expect(logger.errorText, 'Expected "assets" to be a list, but got blah (String).\n');
   });
 
-  testWithoutContext('FlutterManifest parses asset-only deferred components', () async {
-    const String manifest = '''
+  test('FlutterManifest parses asset-only deferred components', () async {
+    const manifest = '''
 name: test
 dependencies:
   flutter:
@@ -1375,8 +1504,10 @@ flutter:
         - path/to/asset3.jpg
 ''';
 
-    final FlutterManifest flutterManifest =
-        FlutterManifest.createFromString(manifest, logger: logger)!;
+    final FlutterManifest flutterManifest = FlutterManifest.createFromString(
+      manifest,
+      logger: logger,
+    )!;
 
     expect(flutterManifest, isNotNull);
     final List<DeferredComponent> deferredComponents = flutterManifest.deferredComponents!;
@@ -1389,8 +1520,8 @@ flutter:
     expect(deferredComponents[0].assets[2].uri.path, 'path/to/asset3.jpg');
   });
 
-  testWithoutContext('FlutterManifest can parse empty dependencies', () async {
-    const String manifest = '''
+  test('FlutterManifest can parse empty dependencies', () async {
+    const manifest = '''
 name: test
 ''';
     final FlutterManifest? flutterManifest = FlutterManifest.createFromString(
@@ -1400,10 +1531,47 @@ name: test
 
     expect(flutterManifest, isNotNull);
     expect(flutterManifest!.dependencies, isEmpty);
+    expect(flutterManifest.devDependencies, isEmpty);
   });
 
-  testWithoutContext('FlutterManifest knows if Swift Package Manager is disabled', () async {
-    const String manifest = '''
+  test('FlutterManifest can parse devDependencies', () async {
+    const manifest = '''
+name: test
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  my_ext: ^1.0.0
+''';
+    final FlutterManifest? flutterManifest = FlutterManifest.createFromString(
+      manifest,
+      logger: BufferLogger.test(),
+    );
+
+    expect(flutterManifest, isNotNull);
+    expect(flutterManifest!.devDependencies, <String>{'flutter_test', 'my_ext'});
+  });
+
+  test('FlutterManifest falls back to empty sets for non-map dependencies', () async {
+    const manifest = '''
+name: test
+dependencies: invalid
+dev_dependencies:
+  - invalid
+''';
+    final FlutterManifest? flutterManifest = FlutterManifest.createFromString(
+      manifest,
+      logger: BufferLogger.test(),
+    );
+
+    expect(flutterManifest, isNotNull);
+    expect(flutterManifest!.dependencies, isEmpty);
+    expect(flutterManifest.devDependencies, isEmpty);
+  });
+
+  test(
+    'FlutterManifest provides a guided error to migrate disable-swift-package-manager',
+    () async {
+      const manifest = '''
 name: test
 dependencies:
   flutter:
@@ -1411,28 +1579,20 @@ dependencies:
 flutter:
   disable-swift-package-manager: true
 ''';
-    final FlutterManifest flutterManifest =
-        FlutterManifest.createFromString(manifest, logger: logger)!;
+      final FlutterManifest? flutterManifest = FlutterManifest.createFromString(
+        manifest,
+        logger: logger,
+      );
+      expect(flutterManifest, isNull);
+      expect(
+        logger.errorText,
+        contains('The "disable-swift-package-manager" configuration has moved'),
+      );
+    },
+  );
 
-    expect(flutterManifest.disabledSwiftPackageManager, true);
-  });
-
-  testWithoutContext('FlutterManifest does not disable Swift Package Manager if missing', () async {
-    const String manifest = '''
-name: test
-dependencies:
-  flutter:
-    sdk: flutter
-flutter:
-''';
-    final FlutterManifest flutterManifest =
-        FlutterManifest.createFromString(manifest, logger: logger)!;
-
-    expect(flutterManifest.disabledSwiftPackageManager, false);
-  });
-
-  testWithoutContext('FlutterManifest can parse default flavor', () async {
-    const String manifest = '''
+  test('FlutterManifest can parse default flavor', () async {
+    const manifest = '''
 name: test
 flutter:
     default-flavor: prod
@@ -1446,8 +1606,8 @@ flutter:
     expect(flutterManifest!.defaultFlavor, 'prod');
   });
 
-  testWithoutContext('FlutterManifest fails on invalid default flavor', () async {
-    const String manifest = '''
+  test('FlutterManifest fails on invalid default flavor', () async {
+    const manifest = '''
 name: test
 flutter:
     default-flavor: 3
@@ -1462,8 +1622,97 @@ flutter:
     expect(logger.errorText, 'Expected "default-flavor" to be a string, but got 3 (int).\n');
   });
 
-  testWithoutContext('FlutterManifest.copyWith generates a valid manifest', () async {
-    const String manifest = '''
+  test('FlutterManifest parses asset with platforms', () async {
+    const manifest = '''
+name: test
+dependencies:
+  flutter:
+    sdk: flutter
+flutter:
+  assets:
+    - path: assets/test.png
+      platforms:
+        - web
+        - android
+''';
+
+    final FlutterManifest flutterManifest = FlutterManifest.createFromString(
+      manifest,
+      logger: logger,
+    )!;
+
+    expect(flutterManifest.assets, hasLength(1));
+    final AssetsEntry entry = flutterManifest.assets.single;
+    expect(entry.uri.path, 'assets/test.png');
+    expect(entry.platforms, containsAll(<String>['web', 'android']));
+  });
+
+  test('FlutterManifest fails when platforms contains invalid platform name', () async {
+    const manifest = '''
+name: test
+flutter:
+  assets:
+    - path: assets/test.png
+      platforms:
+        - toasterOS
+        - windows
+''';
+
+    final FlutterManifest? flutterManifest = FlutterManifest.createFromString(
+      manifest,
+      logger: logger,
+    );
+
+    expect(flutterManifest, isNull);
+    expect(logger.errorText, contains('Invalid platform'));
+  });
+
+  test('FlutterManifest supports empty platforms list', () async {
+    const manifest = '''
+name: test
+flutter:
+  assets:
+    - path: assets/test.png
+      platforms: []
+''';
+
+    final FlutterManifest flutterManifest = FlutterManifest.createFromString(
+      manifest,
+      logger: logger,
+    )!;
+
+    expect(flutterManifest.assets, hasLength(1));
+    final AssetsEntry entry = flutterManifest.assets.single;
+    expect(entry.uri.path, 'assets/test.png');
+    expect(entry.platforms, isEmpty);
+  });
+
+  test('FlutterManifest parses shaders with transformers', () async {
+    const manifest = '''
+name: test
+flutter:
+  shaders:
+    - path: shaders/test.frag
+      transformers:
+        - package: my_transformer
+          args: ["--foo", "bar"]
+''';
+
+    final FlutterManifest flutterManifest = FlutterManifest.createFromString(
+      manifest,
+      logger: logger,
+    )!;
+
+    expect(flutterManifest.shaders, hasLength(1));
+    final AssetsEntry shader = flutterManifest.shaders.single;
+    expect(shader.uri.path, 'shaders/test.frag');
+    expect(shader.transformers, hasLength(1));
+    expect(shader.transformers.single.package, 'my_transformer');
+    expect(shader.transformers.single.args, <String>['--foo', 'bar']);
+  });
+
+  test('FlutterManifest.copyWith generates a valid manifest', () async {
+    const manifest = '''
 name: test
 dependencies:
   flutter:
@@ -1471,8 +1720,10 @@ dependencies:
 flutter:
   uses-material-design: true
 ''';
-    final FlutterManifest flutterManifest =
-        FlutterManifest.createFromString(manifest, logger: logger)!;
+    final FlutterManifest flutterManifest = FlutterManifest.createFromString(
+      manifest,
+      logger: logger,
+    )!;
 
     final FlutterManifest updatedManifest = flutterManifest.copyWith(
       logger: logger,
@@ -1480,6 +1731,7 @@ flutter:
         AssetsEntry(
           uri: Uri(path: 'foo'),
           flavors: const <String>{'flavor'},
+          platforms: const <String>{'web', 'android', 'ios'},
           transformers: const <AssetTransformerEntry>[
             AssetTransformerEntry(package: 'package:foo', args: <String>['arg']),
           ],
@@ -1490,8 +1742,7 @@ flutter:
           FontAsset(Uri(path: 'assetUri'), weight: 100, style: 'normal'),
         ]),
       ],
-      models: <Uri>[Uri(path: 'modelUri')],
-      shaders: <Uri>[Uri(path: 'shaderUri')],
+      shaders: <AssetsEntry>[AssetsEntry(uri: Uri(path: 'shaderUri'))],
       deferredComponents: <DeferredComponent>[
         DeferredComponent(
           name: 'deferredComponent',
@@ -1500,6 +1751,7 @@ flutter:
             AssetsEntry(
               uri: Uri(path: 'deferredComponentUri'),
               flavors: const <String>{'deferredComponentFlavor'},
+              platforms: const <String>{'macos'},
               transformers: const <AssetTransformerEntry>[
                 AssetTransformerEntry(
                   package: 'package:deferredComponent',
@@ -1523,6 +1775,10 @@ flutter:
     - path: foo
       flavors:
         - flavor
+      platforms:
+        - web
+        - android
+        - ios
       transformers:
         - package: package:foo
           args:
@@ -1535,8 +1791,6 @@ flutter:
           asset: assetUri
   shaders:
     - shaderUri
-  models:
-    - modelUri
   deferred-components:
     - name: deferredComponent
       libraries:
@@ -1545,10 +1799,55 @@ flutter:
         - path: deferredComponentUri
           flavors:
             - deferredComponentFlavor
+          platforms:
+            - macos
           transformers:
             - package: package:deferredComponent
               args:
                 - deferredComponentArg''');
+  });
+
+  test('FlutterManifest can parse workspace', () async {
+    const manifest = '''
+name: test
+workspace:
+- pkgs/bar
+- pkgs/foo
+''';
+    final FlutterManifest? flutterManifest = FlutterManifest.createFromString(
+      manifest,
+      logger: BufferLogger.test(),
+    );
+
+    expect(flutterManifest, isNotNull);
+    expect(flutterManifest!.workspace, <String>['pkgs/bar', 'pkgs/foo']);
+  });
+
+  test('FlutterManifest can parse empty workspace', () async {
+    const manifest = '''
+name: test
+''';
+    final FlutterManifest? flutterManifest = FlutterManifest.createFromString(
+      manifest,
+      logger: BufferLogger.test(),
+    );
+
+    expect(flutterManifest, isNotNull);
+    expect(flutterManifest!.workspace, isEmpty);
+  });
+
+  test('FlutterManifest falls back to empty list for non-list workspace', () async {
+    const manifest = '''
+name: test
+workspace: invalid
+''';
+    final FlutterManifest? flutterManifest = FlutterManifest.createFromString(
+      manifest,
+      logger: BufferLogger.test(),
+    );
+
+    expect(flutterManifest, isNotNull);
+    expect(flutterManifest!.workspace, isEmpty);
   });
 }
 

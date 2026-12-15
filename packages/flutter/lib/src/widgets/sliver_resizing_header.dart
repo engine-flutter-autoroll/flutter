@@ -90,7 +90,11 @@ class SliverResizingHeader extends StatelessWidget {
     return _SliverResizingHeader(
       minExtentPrototype: _excludeFocus(minExtentPrototype),
       maxExtentPrototype: _excludeFocus(maxExtentPrototype),
-      child: child ?? const SizedBox.shrink(),
+      child: Semantics(
+        container: true,
+        explicitChildNodes: true,
+        child: child ?? const SizedBox.shrink(),
+      ),
     );
   }
 }
@@ -133,11 +137,7 @@ class _RenderSliverResizingHeader extends RenderSliver
   RenderBox? get child => childForSlot(_Slot.child);
 
   @override
-  Iterable<RenderBox> get children => <RenderBox>[
-    if (minExtentPrototype != null) minExtentPrototype!,
-    if (maxExtentPrototype != null) maxExtentPrototype!,
-    if (child != null) child!,
-  ];
+  Iterable<RenderBox> get children => <RenderBox>[?minExtentPrototype, ?maxExtentPrototype, ?child];
 
   double boxExtent(RenderBox box) {
     assert(box.hasSize);
@@ -162,7 +162,7 @@ class _RenderSliverResizingHeader extends RenderSliver
     SliverConstraints constraints,
     SliverGeometry geometry,
   ) {
-    final SliverPhysicalParentData childParentData = child.parentData! as SliverPhysicalParentData;
+    final childParentData = child.parentData! as SliverPhysicalParentData;
     final AxisDirection direction = applyGrowthDirectionToAxisDirection(
       constraints.axisDirection,
       constraints.growthDirection,
@@ -223,7 +223,7 @@ class _RenderSliverResizingHeader extends RenderSliver
       paintExtent: math.min(childExtent, remainingPaintExtent),
       layoutExtent: clampDouble(layoutExtent, 0, remainingPaintExtent),
       maxPaintExtent: childExtent,
-      maxScrollObstructionExtent: childExtent,
+      maxScrollObstructionExtent: minExtent,
       cacheExtent: calculateCacheOffset(constraints, from: 0.0, to: childExtent),
       hasVisualOverflow: true, // Conservatively say we do have overflow to avoid complexity.
     );
@@ -231,15 +231,14 @@ class _RenderSliverResizingHeader extends RenderSliver
 
   @override
   void applyPaintTransform(RenderObject child, Matrix4 transform) {
-    final SliverPhysicalParentData childParentData = child.parentData! as SliverPhysicalParentData;
+    final childParentData = child.parentData! as SliverPhysicalParentData;
     childParentData.applyPaintTransform(transform);
   }
 
   @override
   void paint(PaintingContext context, Offset offset) {
     if (child != null && geometry!.visible) {
-      final SliverPhysicalParentData childParentData =
-          child!.parentData! as SliverPhysicalParentData;
+      final childParentData = child!.parentData! as SliverPhysicalParentData;
       context.paintChild(child!, offset + childParentData.paintOffset);
     }
   }
@@ -260,5 +259,14 @@ class _RenderSliverResizingHeader extends RenderSliver
       );
     }
     return false;
+  }
+
+  @override
+  void describeSemanticsConfiguration(SemanticsConfiguration config) {
+    super.describeSemanticsConfiguration(config);
+
+    if (geometry != null && geometry!.layoutExtent < childExtent) {
+      config.addTagForChildren(RenderViewport.excludeFromScrolling);
+    }
   }
 }

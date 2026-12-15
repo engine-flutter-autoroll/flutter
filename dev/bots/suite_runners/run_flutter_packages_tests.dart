@@ -49,7 +49,7 @@ Future<void> flutterPackagesRunner() async {
       // purposes of this test using old dependencies is fine. See
       // https://github.com/flutter/flutter/issues/129633
       '--downgrade',
-      '--custom-analysis=script/configs/custom_analysis.yaml',
+      '--base-branch=$packagesCommit',
     ], workingDirectory: checkout.path);
   }
 
@@ -65,7 +65,7 @@ Future<void> flutterPackagesRunner() async {
 ///
 /// The `filesystem` parameter specified filesystem to read the packages version file from.
 /// The `packagesVersionFile` parameter allows specifying an alternative path for the
-/// packages version file, when null [flutterPackagesVersionFile] is used.
+/// packages version file, when null `flutterPackagesVersionFile` is used.
 Future<String> getFlutterPackagesVersion({
   fs.FileSystem fileSystem = const LocalFileSystem(),
   String? packagesVersionFile,

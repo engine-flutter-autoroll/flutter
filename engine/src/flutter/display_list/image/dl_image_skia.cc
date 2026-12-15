@@ -4,7 +4,23 @@
 
 #include "flutter/display_list/image/dl_image_skia.h"
 
+#include "flutter/display_list/geometry/dl_geometry_conversions.h"
+
 namespace flutter {
+
+sk_sp<DlImage> DlImageSkia::Make(const SkImage* image) {
+  if (!image) {
+    return nullptr;
+  }
+  return sk_make_sp<DlImageSkia>(sk_ref_sp(image));
+}
+
+sk_sp<DlImage> DlImageSkia::Make(sk_sp<SkImage> image) {
+  if (!image) {
+    return nullptr;
+  }
+  return sk_make_sp<DlImageSkia>(std::move(image));
+}
 
 DlImageSkia::DlImageSkia(sk_sp<SkImage> image) : image_(std::move(image)) {}
 
@@ -17,18 +33,13 @@ sk_sp<SkImage> DlImageSkia::skia_image() const {
 };
 
 // |DlImage|
-std::shared_ptr<impeller::Texture> DlImageSkia::impeller_texture() const {
-  return nullptr;
+bool DlImageSkia::isTextureBacked() const {
+  return image_ ? image_->isTextureBacked() : false;
 }
 
 // |DlImage|
 bool DlImageSkia::isOpaque() const {
   return image_ ? image_->isOpaque() : false;
-}
-
-// |DlImage|
-bool DlImageSkia::isTextureBacked() const {
-  return image_ ? image_->isTextureBacked() : false;
 }
 
 // |DlImage|
@@ -43,8 +54,8 @@ bool DlImageSkia::isUIThreadSafe() const {
 }
 
 // |DlImage|
-SkISize DlImageSkia::dimensions() const {
-  return image_ ? image_->dimensions() : SkISize::MakeEmpty();
+DlISize DlImageSkia::GetSize() const {
+  return image_ ? ToDlISize(image_->dimensions()) : DlISize();
 }
 
 // |DlImage|
@@ -57,6 +68,11 @@ size_t DlImageSkia::GetApproximateByteSize() const {
     size += image_byte_size;
   }
   return size;
+}
+
+// |DlImage|
+DlColorSpace DlImageSkia::GetColorSpace() const {
+  return DlColorSpace::kSRGB;
 }
 
 }  // namespace flutter

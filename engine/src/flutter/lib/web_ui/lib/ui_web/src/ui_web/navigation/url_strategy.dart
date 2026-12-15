@@ -11,10 +11,9 @@ import 'package:ui/ui.dart' as ui;
 import '../testing.dart';
 import 'platform_location.dart';
 
-UrlStrategy _realDefaultUrlStrategy =
-    debugEmulateFlutterTesterEnvironment
-        ? TestUrlStrategy.fromEntry(const TestHistoryEntry('default', null, '/'))
-        : const HashUrlStrategy();
+UrlStrategy _realDefaultUrlStrategy = TestEnvironment.instance.defaultToTestUrlStrategy
+    ? TestUrlStrategy.fromEntry(const TestHistoryEntry('default', null, '/'))
+    : const HashUrlStrategy();
 
 UrlStrategy get _defaultUrlStrategy => debugDefaultUrlStrategyOverride ?? _realDefaultUrlStrategy;
 
@@ -113,12 +112,12 @@ abstract class UrlStrategy {
   /// Moves forwards or backwards through the history stack.
   ///
   /// A negative [count] value causes a backward move in the history stack. And
-  /// a positive [count] value causs a forward move.
+  /// a positive [count] value causes a forward move.
   ///
   /// Examples:
   ///
   /// * `go(-2)` moves back 2 steps in history.
-  /// * `go(3)` moves forward 3 steps in hisotry.
+  /// * `go(3)` moves forward 3 steps in history.
   ///
   /// See: https://developer.mozilla.org/en-US/docs/Web/API/History/go
   Future<void> go(int count);
@@ -214,7 +213,7 @@ class HashUrlStrategy implements UrlStrategy {
   /// This is useful, for example, to wait until the browser has handled the
   /// `history.back` transition.
   Future<void> _waitForPopState() {
-    final Completer<void> completer = Completer<void>();
+    final completer = Completer<void>();
     late ui.VoidCallback unsubscribe;
     unsubscribe = addPopStateListener((_) {
       unsubscribe();

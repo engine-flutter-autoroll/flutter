@@ -5,13 +5,13 @@
 #ifndef FLUTTER_SHELL_PLATFORM_ANDROID_PLATFORM_VIEW_ANDROID_H_
 #define FLUTTER_SHELL_PLATFORM_ANDROID_PLATFORM_VIEW_ANDROID_H_
 
+#include <atomic>
+#include <cstdint>
 #include <memory>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 #include <android/hardware_buffer_jni.h>
-#include "flutter/fml/memory/weak_ptr.h"
 #include "flutter/fml/platform/android/scoped_java_ref.h"
 #include "flutter/lib/ui/window/platform_message.h"
 #include "flutter/shell/common/platform_view.h"
@@ -22,13 +22,15 @@
 #include "flutter/shell/platform/android/platform_view_android_delegate/platform_view_android_delegate.h"
 #include "flutter/shell/platform/android/surface/android_native_window.h"
 #include "flutter/shell/platform/android/surface/android_surface.h"
+#include "shell/platform/android/image_external_texture.h"
 
 namespace flutter {
 
 class AndroidSurfaceFactoryImpl : public AndroidSurfaceFactory {
  public:
   AndroidSurfaceFactoryImpl(const std::shared_ptr<AndroidContext>& context,
-                            bool enable_impeller);
+                            bool enable_impeller,
+                            bool lazy_shader_mode);
 
   ~AndroidSurfaceFactoryImpl() override;
 
@@ -37,16 +39,23 @@ class AndroidSurfaceFactoryImpl : public AndroidSurfaceFactory {
  private:
   const std::shared_ptr<AndroidContext>& android_context_;
   const bool enable_impeller_;
+  const bool lazy_shader_mode_;
 };
 
 class PlatformViewAndroid final : public PlatformView {
  public:
   static bool Register(JNIEnv* env);
 
+  /// @brief Creates the AndroidContext::ContextSettings from engine Settings,
+  ///        gating SurfaceControl swapchain usage on Android API 34+ (HCPP).
+  static AndroidContext::ContextSettings CreateContextSettings(
+      const Settings& p_settings,
+      int api_level);
+
   PlatformViewAndroid(PlatformView::Delegate& delegate,
                       const flutter::TaskRunners& task_runners,
                       const std::shared_ptr<PlatformViewAndroidJNI>& jni_facade,
-                      bool use_software_rendering);
+                      AndroidRenderingAPI rendering_api);
 
   //----------------------------------------------------------------------------
   /// @brief      Creates a new PlatformViewAndroid but using an existing
@@ -66,7 +75,7 @@ class PlatformViewAndroid final : public PlatformView {
   void NotifySurfaceWindowChanged(
       fml::RefPtr<AndroidNativeWindow> native_window);
 
-  void NotifyChanged(const SkISize& size);
+  void NotifyChanged(const DlISize& size);
 
   // |PlatformView|
   void NotifyDestroyed() override;
@@ -93,7 +102,8 @@ class PlatformViewAndroid final : public PlatformView {
 
   void RegisterImageTexture(
       int64_t texture_id,
-      const fml::jni::ScopedJavaGlobalRef<jobject>& image_texture_entry);
+      const fml::jni::ScopedJavaGlobalRef<jobject>& image_texture_entry,
+      ImageExternalTexture::ImageLifecycle lifecycle);
 
   // |PlatformView|
   void LoadDartDeferredLibrary(
@@ -119,6 +129,12 @@ class PlatformViewAndroid final : public PlatformView {
     return platform_message_handler_;
   }
 
+  /// @brief Whether the SurfaceControl based swapchain is enabled and active.
+  bool IsSurfaceControlEnabled() const;
+
+  // |PlatformView|
+  void SetupImpellerContext() override;
+
  private:
   const std::shared_ptr<PlatformViewAndroidJNI> jni_facade_;
   std::shared_ptr<AndroidContext> android_context_;
@@ -128,11 +144,25 @@ class PlatformViewAndroid final : public PlatformView {
 
   std::unique_ptr<AndroidSurface> android_surface_;
   std::shared_ptr<PlatformMessageHandlerAndroid> platform_message_handler_;
+  // Incremented on the platform thread in NotifyCreated, NotifyDestroyed, and
+  // the destructor so deferred raster tasks from a superseded or destroyed
+  // surface are skipped. Shared with those tasks because a resize task can
+  // outlive this object.
+  const std::shared_ptr<std::atomic<uint64_t>> surface_generation_ =
+      std::make_shared<std::atomic<uint64_t>>(0);
+  bool android_meets_hcpp_criteria_ = false;
 
   // |PlatformView|
   void UpdateSemantics(
+      int64_t view_id,
       flutter::SemanticsNodeUpdates update,
       flutter::CustomAccessibilityActionUpdates actions) override;
+
+  // |PlatformView|
+  void SetApplicationLocale(std::string locale) override;
+
+  // |PlatformView|
+  void SetSemanticsTreeEnabled(bool enabled) override;
 
   // |PlatformView|
   void HandlePlatformMessage(

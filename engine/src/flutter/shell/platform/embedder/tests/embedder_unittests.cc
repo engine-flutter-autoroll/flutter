@@ -38,7 +38,7 @@
 #include <pthread.h>
 #endif
 
-// CREATE_NATIVE_ENTRY is leaky by design
+// CREATE_FFI_LAMBDA is leaky by design
 // NOLINTBEGIN(clang-analyzer-core.StackAddressEscape)
 
 namespace {
@@ -69,7 +69,7 @@ TEST_F(EmbedderTest, CanLaunchAndShutdownWithValidProjectArgs) {
   fml::AutoResetWaitableEvent latch;
   context.AddIsolateCreateCallback([&latch]() { latch.Signal(); });
   EmbedderConfigBuilder builder(context);
-  builder.SetSurface(SkISize::Make(1, 1));
+  builder.SetSurface(DlISize(1, 1));
   auto engine = builder.LaunchEngine();
   ASSERT_TRUE(engine.is_valid());
   // Wait for the root isolate to launch.
@@ -81,7 +81,7 @@ TEST_F(EmbedderTest, CanLaunchAndShutdownWithValidProjectArgs) {
 TEST_F(EmbedderTest, DISABLED_CanLaunchAndShutdownMultipleTimes) {
   auto& context = GetEmbedderContext<EmbedderTestContextSoftware>();
   EmbedderConfigBuilder builder(context);
-  builder.SetSurface(SkISize::Make(1, 1));
+  builder.SetSurface(DlISize(1, 1));
   for (size_t i = 0; i < 3; ++i) {
     auto engine = builder.LaunchEngine();
     ASSERT_TRUE(engine.is_valid());
@@ -92,12 +92,11 @@ TEST_F(EmbedderTest, DISABLED_CanLaunchAndShutdownMultipleTimes) {
 TEST_F(EmbedderTest, CanInvokeCustomEntrypoint) {
   auto& context = GetEmbedderContext<EmbedderTestContextSoftware>();
   static fml::AutoResetWaitableEvent latch;
-  Dart_NativeFunction entrypoint = [](Dart_NativeArguments args) {
-    latch.Signal();
-  };
-  context.AddNativeCallback("SayHiFromCustomEntrypoint", entrypoint);
+  auto entrypoint = []() { latch.Signal(); };
+  context.AddFfiNativeCallback("SayHiFromCustomEntrypoint",
+                               reinterpret_cast<void*>(+entrypoint));
   EmbedderConfigBuilder builder(context);
-  builder.SetSurface(SkISize::Make(1, 1));
+  builder.SetSurface(DlISize(1, 1));
   builder.SetDartEntrypoint("customEntrypoint");
   auto engine = builder.LaunchEngine();
   latch.Wait();
@@ -112,31 +111,30 @@ TEST_F(EmbedderTest, CanInvokeCustomEntrypointMacro) {
   fml::AutoResetWaitableEvent latch3;
 
   // Can be defined separately.
-  auto entry1 = [&latch1](Dart_NativeArguments args) {
+  auto entry1 = [&latch1]() {
     FML_LOG(INFO) << "In Callback 1";
     latch1.Signal();
   };
-  auto native_entry1 = CREATE_NATIVE_ENTRY(entry1);
-  context.AddNativeCallback("SayHiFromCustomEntrypoint1", native_entry1);
+  auto native_entry1 = CREATE_FFI_LAMBDA(entry1);
+  context.AddFfiNativeCallback("SayHiFromCustomEntrypoint1", native_entry1);
 
   // Can be wrapped in the args.
-  auto entry2 = [&latch2](Dart_NativeArguments args) {
+  auto entry2 = [&latch2]() {
     FML_LOG(INFO) << "In Callback 2";
     latch2.Signal();
   };
-  context.AddNativeCallback("SayHiFromCustomEntrypoint2",
-                            CREATE_NATIVE_ENTRY(entry2));
+  context.AddFfiNativeCallback("SayHiFromCustomEntrypoint2",
+                               CREATE_FFI_LAMBDA(entry2));
 
   // Everything can be inline.
-  context.AddNativeCallback(
-      "SayHiFromCustomEntrypoint3",
-      CREATE_NATIVE_ENTRY([&latch3](Dart_NativeArguments args) {
-        FML_LOG(INFO) << "In Callback 3";
-        latch3.Signal();
-      }));
+  context.AddFfiNativeCallback("SayHiFromCustomEntrypoint3",
+                               CREATE_FFI_LAMBDA([&latch3]() {
+                                 FML_LOG(INFO) << "In Callback 3";
+                                 latch3.Signal();
+                               }));
 
   EmbedderConfigBuilder builder(context);
-  builder.SetSurface(SkISize::Make(1, 1));
+  builder.SetSurface(DlISize(1, 1));
   builder.SetDartEntrypoint("customEntrypoint1");
   auto engine = builder.LaunchEngine();
   latch1.Wait();
@@ -148,7 +146,7 @@ TEST_F(EmbedderTest, CanInvokeCustomEntrypointMacro) {
 TEST_F(EmbedderTest, CanTerminateCleanly) {
   auto& context = GetEmbedderContext<EmbedderTestContextSoftware>();
   EmbedderConfigBuilder builder(context);
-  builder.SetSurface(SkISize::Make(1, 1));
+  builder.SetSurface(DlISize(1, 1));
   builder.SetDartEntrypoint("terminateExitCodeHandler");
   auto engine = builder.LaunchEngine();
   ASSERT_TRUE(engine.is_valid());
@@ -160,16 +158,16 @@ TEST_F(EmbedderTest, ExecutableNameNotNull) {
   // Supply a callback to Dart for the test fixture to pass Platform.executable
   // back to us.
   fml::AutoResetWaitableEvent latch;
-  context.AddNativeCallback(
-      "NotifyStringValue", CREATE_NATIVE_ENTRY([&](Dart_NativeArguments args) {
-        const auto dart_string = tonic::DartConverter<std::string>::FromDart(
-            Dart_GetNativeArgument(args, 0));
+  context.AddFfiNativeCallback(
+      "NotifyStringValue", CREATE_FFI_LAMBDA([&](Dart_Handle value) {
+        const auto dart_string =
+            tonic::DartConverter<std::string>::FromDart(value);
         EXPECT_EQ("/path/to/binary", dart_string);
         latch.Signal();
       }));
 
   EmbedderConfigBuilder builder(context);
-  builder.SetSurface(SkISize::Make(1, 1));
+  builder.SetSurface(DlISize(1, 1));
   builder.SetDartEntrypoint("executableNameNotNull");
   builder.SetExecutableName("/path/to/binary");
   auto engine = builder.LaunchEngine();
@@ -184,15 +182,14 @@ TEST_F(EmbedderTest, ImplicitViewNotNull) {
 
   bool implicitViewNotNull = false;
   fml::AutoResetWaitableEvent latch;
-  context.AddNativeCallback(
-      "NotifyBoolValue", CREATE_NATIVE_ENTRY([&](Dart_NativeArguments args) {
-        implicitViewNotNull = tonic::DartConverter<bool>::FromDart(
-            Dart_GetNativeArgument(args, 0));
-        latch.Signal();
-      }));
+  context.AddFfiNativeCallback("NotifyBoolValue",
+                               CREATE_FFI_LAMBDA([&](bool value) {
+                                 implicitViewNotNull = value;
+                                 latch.Signal();
+                               }));
 
   EmbedderConfigBuilder builder(context);
-  builder.SetSurface(SkISize::Make(1, 1));
+  builder.SetSurface(DlISize(1, 1));
   builder.SetDartEntrypoint("implicitViewNotNull");
   auto engine = builder.LaunchEngine();
   latch.Wait();
@@ -201,6 +198,250 @@ TEST_F(EmbedderTest, ImplicitViewNotNull) {
 }
 
 std::atomic_size_t EmbedderTestTaskRunner::sEmbedderTaskRunnerIdentifiers = {};
+
+TEST_F(EmbedderTest, CanSpecifyCustomUITaskRunner) {
+  auto& context = GetEmbedderContext<EmbedderTestContextSoftware>();
+  auto ui_thread = std::make_unique<fml::Thread>("test_ui_thread");
+  auto ui_task_runner = ui_thread->GetTaskRunner();
+  std::mutex ui_task_runner_mutex;
+  bool ui_task_runner_destroyed = false;
+  auto platform_thread = std::make_unique<fml::Thread>("test_platform_thread");
+  auto platform_task_runner = platform_thread->GetTaskRunner();
+  UniqueEngine engine;
+
+  EmbedderTestTaskRunner test_ui_task_runner =
+      EmbedderTestTaskRunnerBuilder()
+          .SetRealTaskRunner(ui_task_runner)
+          .SetTaskExpiryCallback([&](FlutterTask task) {
+            // The UI task runner will be destroyed during engine shutdown.  It
+            // should continue dispatching tasks until the engine invokes the
+            // destruction callback.  After that it must stop using the engine.
+            std::scoped_lock lock(ui_task_runner_mutex);
+            if (ui_task_runner_destroyed) {
+              return;
+            }
+            FlutterEngineRunTask(engine.get(), &task);
+          })
+          .SetDestructionCallback([&]() {
+            std::scoped_lock lock(ui_task_runner_mutex);
+            ui_task_runner_destroyed = true;
+          })
+          .Build();
+
+  EmbedderTestTaskRunner test_platform_task_runner =
+      EmbedderTestTaskRunnerBuilder()
+          .SetRealTaskRunner(platform_task_runner)
+          .SetTaskExpiryCallback([&](FlutterTask task) {
+            if (!engine.is_valid()) {
+              return;
+            }
+            FlutterEngineRunTask(engine.get(), &task);
+          })
+          .Build();
+
+  fml::AutoResetWaitableEvent signal_latch_ui;
+  fml::AutoResetWaitableEvent signal_latch_platform;
+
+  context.AddFfiNativeCallback(
+      "SignalNativeTest", CREATE_FFI_LAMBDA([&]() {
+        // Assert that the UI isolate is running on platform thread.
+        ASSERT_TRUE(ui_task_runner->RunsTasksOnCurrentThread());
+        signal_latch_ui.Signal();
+      }));
+
+  platform_task_runner->PostTask([&]() {
+    EmbedderConfigBuilder builder(context);
+    const auto ui_task_runner_description =
+        test_ui_task_runner.GetFlutterTaskRunnerDescription();
+    const auto platform_task_runner_description =
+        test_platform_task_runner.GetFlutterTaskRunnerDescription();
+    builder.SetSurface(DlISize(1, 1));
+    builder.SetUITaskRunner(&ui_task_runner_description);
+    builder.SetPlatformTaskRunner(&platform_task_runner_description);
+    builder.SetDartEntrypoint("canSpecifyCustomUITaskRunner");
+    builder.SetPlatformMessageCallback(
+        [&](const FlutterPlatformMessage* message) {
+          ASSERT_TRUE(platform_task_runner->RunsTasksOnCurrentThread());
+          signal_latch_platform.Signal();
+        });
+    engine = builder.InitializeEngine();
+    ASSERT_EQ(FlutterEngineRunInitialized(engine.get()), kSuccess);
+    ASSERT_TRUE(engine.is_valid());
+  });
+  signal_latch_ui.Wait();
+  signal_latch_platform.Wait();
+
+  fml::AutoResetWaitableEvent kill_latch;
+  platform_task_runner->PostTask([&] {
+    engine.reset();
+    platform_task_runner->PostTask([&kill_latch] { kill_latch.Signal(); });
+  });
+  kill_latch.Wait();
+
+  // Shut down the threads before exiting the test.  There may still be
+  // pending tasks queued to the task runners, and they must not run
+  // after the engine goes out of scope.
+  ui_thread.reset();
+  platform_thread.reset();
+}
+
+TEST_F(EmbedderTest, IgnoresStaleTasks) {
+  auto& context = GetEmbedderContext<EmbedderTestContextSoftware>();
+  auto ui_task_runner = CreateNewThread("test_ui_thread");
+  auto platform_task_runner = CreateNewThread("test_platform_thread");
+  static std::mutex engine_mutex;
+  UniqueEngine engine;
+  FlutterEngine engine_ptr;
+
+  EmbedderTestTaskRunner test_ui_task_runner(
+      ui_task_runner, [&](FlutterTask task) {
+        // The check for engine.is_valid() is intentionally absent here.
+        // FlutterEngineRunTask must be able to detect and ignore stale tasks
+        // without crashing even if the engine pointer is not null.
+        // Because the engine is destroyed on platform thread,
+        // relying solely on engine.is_valid() in UI thread is not safe.
+        FlutterEngineRunTask(engine_ptr, &task);
+      });
+  EmbedderTestTaskRunner test_platform_task_runner(
+      platform_task_runner, [&](FlutterTask task) {
+        std::scoped_lock lock(engine_mutex);
+        if (!engine.is_valid()) {
+          return;
+        }
+        FlutterEngineRunTask(engine.get(), &task);
+      });
+
+  fml::AutoResetWaitableEvent init_latch;
+
+  platform_task_runner->PostTask([&]() {
+    EmbedderConfigBuilder builder(context);
+    const auto ui_task_runner_description =
+        test_ui_task_runner.GetFlutterTaskRunnerDescription();
+    const auto platform_task_runner_description =
+        test_platform_task_runner.GetFlutterTaskRunnerDescription();
+    builder.SetUITaskRunner(&ui_task_runner_description);
+    builder.SetPlatformTaskRunner(&platform_task_runner_description);
+    {
+      std::scoped_lock lock(engine_mutex);
+      engine = builder.InitializeEngine();
+    }
+    init_latch.Signal();
+  });
+
+  init_latch.Wait();
+  engine_ptr = engine.get();
+
+  auto flutter_engine = reinterpret_cast<EmbedderEngine*>(engine.get());
+
+  // Schedule task on UI thread that will likely run after the engine has shut
+  // down.
+  flutter_engine->GetTaskRunners().GetUITaskRunner()->PostDelayedTask(
+      []() {}, fml::TimeDelta::FromMilliseconds(50));
+
+  fml::AutoResetWaitableEvent kill_latch;
+  platform_task_runner->PostTask([&] {
+    engine.reset();
+    platform_task_runner->PostTask([&kill_latch] { kill_latch.Signal(); });
+  });
+  kill_latch.Wait();
+
+  // Ensure that the schedule task indeed runs.
+  kill_latch.Reset();
+  ui_task_runner->PostDelayedTask([&]() { kill_latch.Signal(); },
+                                  fml::TimeDelta::FromMilliseconds(50));
+  kill_latch.Wait();
+}
+
+TEST_F(EmbedderTest, MergedPlatformUIThread) {
+  auto& context = GetEmbedderContext<EmbedderTestContextSoftware>();
+  auto task_runner = CreateNewThread("test_thread");
+  UniqueEngine engine;
+
+  EmbedderTestTaskRunner test_task_runner(task_runner, [&](FlutterTask task) {
+    if (!engine.is_valid()) {
+      return;
+    }
+    FlutterEngineRunTask(engine.get(), &task);
+  });
+
+  fml::AutoResetWaitableEvent signal_latch_ui;
+  fml::AutoResetWaitableEvent signal_latch_platform;
+
+  context.AddFfiNativeCallback(
+      "SignalNativeTest", CREATE_FFI_LAMBDA([&]() {
+        // Assert that the UI isolate is running on platform thread.
+        ASSERT_TRUE(task_runner->RunsTasksOnCurrentThread());
+        signal_latch_ui.Signal();
+      }));
+
+  task_runner->PostTask([&]() {
+    EmbedderConfigBuilder builder(context);
+    const auto task_runner_description =
+        test_task_runner.GetFlutterTaskRunnerDescription();
+    builder.SetSurface(DlISize(1, 1));
+    builder.SetUITaskRunner(&task_runner_description);
+    builder.SetPlatformTaskRunner(&task_runner_description);
+    builder.SetDartEntrypoint("mergedPlatformUIThread");
+    builder.SetPlatformMessageCallback(
+        [&](const FlutterPlatformMessage* message) {
+          ASSERT_TRUE(task_runner->RunsTasksOnCurrentThread());
+          signal_latch_platform.Signal();
+        });
+    engine = builder.LaunchEngine();
+    ASSERT_TRUE(engine.is_valid());
+  });
+  signal_latch_ui.Wait();
+  signal_latch_platform.Wait();
+
+  fml::AutoResetWaitableEvent kill_latch;
+  task_runner->PostTask([&] {
+    engine.reset();
+    task_runner->PostTask([&kill_latch] { kill_latch.Signal(); });
+  });
+  kill_latch.Wait();
+}
+
+TEST_F(EmbedderTest, UITaskRunnerFlushesMicrotasks) {
+  auto& context = GetEmbedderContext<EmbedderTestContextSoftware>();
+  auto ui_task_runner = CreateNewThread("test_ui_thread");
+  UniqueEngine engine;
+
+  EmbedderTestTaskRunner test_task_runner(
+      // Assert that the UI isolate is running on platform thread.
+      ui_task_runner, [&](FlutterTask task) {
+        if (!engine.is_valid()) {
+          return;
+        }
+        FlutterEngineRunTask(engine.get(), &task);
+      });
+
+  fml::AutoResetWaitableEvent signal_latch;
+
+  context.AddFfiNativeCallback(
+      "SignalNativeTest", CREATE_FFI_LAMBDA([&]() {
+        ASSERT_TRUE(ui_task_runner->RunsTasksOnCurrentThread());
+        signal_latch.Signal();
+      }));
+
+  ui_task_runner->PostTask([&]() {
+    EmbedderConfigBuilder builder(context);
+    const auto task_runner_description =
+        test_task_runner.GetFlutterTaskRunnerDescription();
+    builder.SetSurface(DlISize(1, 1));
+    builder.SetUITaskRunner(&task_runner_description);
+    builder.SetDartEntrypoint("uiTaskRunnerFlushesMicrotasks");
+    engine = builder.LaunchEngine();
+    ASSERT_TRUE(engine.is_valid());
+  });
+  signal_latch.Wait();
+
+  fml::AutoResetWaitableEvent kill_latch;
+  ui_task_runner->PostTask([&] {
+    engine.reset();
+    ui_task_runner->PostTask([&kill_latch] { kill_latch.Signal(); });
+  });
+  kill_latch.Wait();
+}
 
 TEST_F(EmbedderTest, CanSpecifyCustomPlatformTaskRunner) {
   auto& context = GetEmbedderContext<EmbedderTestContextSoftware>();
@@ -211,35 +452,38 @@ TEST_F(EmbedderTest, CanSpecifyCustomPlatformTaskRunner) {
   auto platform_task_runner = CreateNewThread("test_platform_thread");
   static std::mutex engine_mutex;
   static bool signaled_once = false;
-  static std::atomic<bool> destruction_callback_called = false;
+  std::atomic<bool> destruction_callback_called = false;
   UniqueEngine engine;
 
-  EmbedderTestTaskRunner test_task_runner(
-      platform_task_runner, [&](FlutterTask task) {
-        std::scoped_lock lock(engine_mutex);
-        if (!engine.is_valid()) {
-          return;
-        }
-        // There may be multiple tasks posted but we only need to check
-        // assertions once.
-        if (signaled_once) {
-          FlutterEngineRunTask(engine.get(), &task);
-          return;
-        }
+  EmbedderTestTaskRunner test_task_runner =
+      EmbedderTestTaskRunnerBuilder()
+          .SetRealTaskRunner(platform_task_runner)
+          .SetTaskExpiryCallback([&](FlutterTask task) {
+            std::scoped_lock lock(engine_mutex);
+            if (!engine.is_valid()) {
+              return;
+            }
+            // There may be multiple tasks posted but we only need to check
+            // assertions once.
+            if (signaled_once) {
+              FlutterEngineRunTask(engine.get(), &task);
+              return;
+            }
 
-        signaled_once = true;
-        ASSERT_TRUE(engine.is_valid());
-        ASSERT_EQ(FlutterEngineRunTask(engine.get(), &task), kSuccess);
-        latch.Signal();
-      });
-  test_task_runner.SetDestructionCallback(
-      [](void* user_data) { destruction_callback_called = true; });
+            signaled_once = true;
+            ASSERT_TRUE(engine.is_valid());
+            ASSERT_EQ(FlutterEngineRunTask(engine.get(), &task), kSuccess);
+            latch.Signal();
+          })
+          .SetDestructionCallback(
+              [&]() { destruction_callback_called.store(true); })
+          .Build();
 
   platform_task_runner->PostTask([&]() {
     EmbedderConfigBuilder builder(context);
     const auto task_runner_description =
         test_task_runner.GetFlutterTaskRunnerDescription();
-    builder.SetSurface(SkISize::Make(1, 1));
+    builder.SetSurface(DlISize(1, 1));
     builder.SetPlatformTaskRunner(&task_runner_description);
     builder.SetDartEntrypoint("invokePlatformTaskRunner");
     std::scoped_lock lock(engine_mutex);
@@ -268,7 +512,7 @@ TEST_F(EmbedderTest, CanSpecifyCustomPlatformTaskRunner) {
   ASSERT_TRUE(signaled_once);
   signaled_once = false;
 
-  ASSERT_TRUE(destruction_callback_called);
+  ASSERT_TRUE(destruction_callback_called.load());
   destruction_callback_called = false;
 }
 
@@ -283,7 +527,7 @@ TEST(EmbedderTestNoFixture, CanGetCurrentTimeInNanoseconds) {
 TEST_F(EmbedderTest, CanReloadSystemFonts) {
   auto& context = GetEmbedderContext<EmbedderTestContextSoftware>();
   EmbedderConfigBuilder builder(context);
-  builder.SetSurface(SkISize::Make(1, 1));
+  builder.SetSurface(DlISize(1, 1));
   auto engine = builder.LaunchEngine();
   ASSERT_TRUE(engine.is_valid());
 
@@ -301,7 +545,7 @@ TEST_F(EmbedderTest, IsolateServiceIdSent) {
 
   thread.GetTaskRunner()->PostTask([&]() {
     EmbedderConfigBuilder builder(context);
-    builder.SetSurface(SkISize::Make(1, 1));
+    builder.SetSurface(DlISize(1, 1));
     builder.SetDartEntrypoint("main");
     builder.SetPlatformMessageCallback(
         [&](const FlutterPlatformMessage* message) {
@@ -337,11 +581,9 @@ TEST_F(EmbedderTest, IsolateServiceIdSent) {
 TEST_F(EmbedderTest, CanCreateAndCollectCallbacks) {
   auto& context = GetEmbedderContext<EmbedderTestContextSoftware>();
   EmbedderConfigBuilder builder(context);
-  builder.SetSurface(SkISize::Make(1, 1));
+  builder.SetSurface(DlISize(1, 1));
   builder.SetDartEntrypoint("platform_messages_response");
-  context.AddNativeCallback(
-      "SignalNativeTest",
-      CREATE_NATIVE_ENTRY([](Dart_NativeArguments args) {}));
+  context.AddFfiNativeCallback("SignalNativeTest", CREATE_FFI_LAMBDA([]() {}));
 
   auto engine = builder.LaunchEngine();
   ASSERT_TRUE(engine.is_valid());
@@ -375,14 +617,12 @@ TEST_F(EmbedderTest, PlatformMessagesCanReceiveResponse) {
     captures.thread_id = std::this_thread::get_id();
     auto& context = GetEmbedderContext<EmbedderTestContextSoftware>();
     EmbedderConfigBuilder builder(context);
-    builder.SetSurface(SkISize::Make(1, 1));
+    builder.SetSurface(DlISize(1, 1));
     builder.SetDartEntrypoint("platform_messages_response");
 
     fml::AutoResetWaitableEvent ready;
-    context.AddNativeCallback(
-        "SignalNativeTest",
-        CREATE_NATIVE_ENTRY(
-            [&ready](Dart_NativeArguments args) { ready.Signal(); }));
+    context.AddFfiNativeCallback(
+        "SignalNativeTest", CREATE_FFI_LAMBDA([&ready]() { ready.Signal(); }));
 
     auto engine = builder.LaunchEngine();
     ASSERT_TRUE(engine.is_valid());
@@ -431,25 +671,22 @@ TEST_F(EmbedderTest, PlatformMessagesCanReceiveResponse) {
 TEST_F(EmbedderTest, PlatformMessagesCanBeSentWithoutResponseHandles) {
   auto& context = GetEmbedderContext<EmbedderTestContextSoftware>();
   EmbedderConfigBuilder builder(context);
-  builder.SetSurface(SkISize::Make(1, 1));
+  builder.SetSurface(DlISize(1, 1));
   builder.SetDartEntrypoint("platform_messages_no_response");
 
   const std::string message_data = "Hello but don't call me back.";
 
   fml::AutoResetWaitableEvent ready, message;
-  context.AddNativeCallback(
-      "SignalNativeTest",
-      CREATE_NATIVE_ENTRY(
-          [&ready](Dart_NativeArguments args) { ready.Signal(); }));
-  context.AddNativeCallback(
+  context.AddFfiNativeCallback(
+      "SignalNativeTest", CREATE_FFI_LAMBDA([&ready]() { ready.Signal(); }));
+  context.AddFfiNativeCallback(
       "SignalNativeMessage",
-      CREATE_NATIVE_ENTRY(
-          ([&message, &message_data](Dart_NativeArguments args) {
-            auto received_message = tonic::DartConverter<std::string>::FromDart(
-                Dart_GetNativeArgument(args, 0));
-            ASSERT_EQ(received_message, message_data);
-            message.Signal();
-          })));
+      CREATE_FFI_LAMBDA(([&message, &message_data](Dart_Handle message_handle) {
+        auto received_message =
+            tonic::DartConverter<std::string>::FromDart(message_handle);
+        ASSERT_EQ(received_message, message_data);
+        message.Signal();
+      })));
 
   auto engine = builder.LaunchEngine();
 
@@ -476,19 +713,17 @@ TEST_F(EmbedderTest, PlatformMessagesCanBeSentWithoutResponseHandles) {
 TEST_F(EmbedderTest, NullPlatformMessagesCanBeSent) {
   auto& context = GetEmbedderContext<EmbedderTestContextSoftware>();
   EmbedderConfigBuilder builder(context);
-  builder.SetSurface(SkISize::Make(1, 1));
+  builder.SetSurface(DlISize(1, 1));
   builder.SetDartEntrypoint("null_platform_messages");
 
   fml::AutoResetWaitableEvent ready, message;
-  context.AddNativeCallback(
-      "SignalNativeTest",
-      CREATE_NATIVE_ENTRY(
-          [&ready](Dart_NativeArguments args) { ready.Signal(); }));
-  context.AddNativeCallback(
+  context.AddFfiNativeCallback(
+      "SignalNativeTest", CREATE_FFI_LAMBDA([&ready]() { ready.Signal(); }));
+  context.AddFfiNativeCallback(
       "SignalNativeMessage",
-      CREATE_NATIVE_ENTRY(([&message](Dart_NativeArguments args) {
-        auto received_message = tonic::DartConverter<std::string>::FromDart(
-            Dart_GetNativeArgument(args, 0));
+      CREATE_FFI_LAMBDA(([&message](Dart_Handle message_handle) {
+        auto received_message =
+            tonic::DartConverter<std::string>::FromDart(message_handle);
         ASSERT_EQ("true", received_message);
         message.Signal();
       })));
@@ -518,7 +753,7 @@ TEST_F(EmbedderTest, NullPlatformMessagesCanBeSent) {
 TEST_F(EmbedderTest, InvalidPlatformMessages) {
   auto& context = GetEmbedderContext<EmbedderTestContextSoftware>();
   EmbedderConfigBuilder builder(context);
-  builder.SetSurface(SkISize::Make(1, 1));
+  builder.SetSurface(DlISize(1, 1));
   auto engine = builder.LaunchEngine();
 
   ASSERT_TRUE(engine.is_valid());
@@ -543,7 +778,7 @@ TEST_F(EmbedderTest, CanSetCustomLogMessageCallback) {
   auto& context = GetEmbedderContext<EmbedderTestContextSoftware>();
   EmbedderConfigBuilder builder(context);
   builder.SetDartEntrypoint("custom_logger");
-  builder.SetSurface(SkISize::Make(1, 1));
+  builder.SetSurface(DlISize(1, 1));
   context.SetLogMessageCallback(
       [&callback_latch](const char* tag, const char* message) {
         EXPECT_EQ(std::string(tag), "flutter");
@@ -562,7 +797,7 @@ TEST_F(EmbedderTest, CanSetCustomLogTag) {
   auto& context = GetEmbedderContext<EmbedderTestContextSoftware>();
   EmbedderConfigBuilder builder(context);
   builder.SetDartEntrypoint("custom_logger");
-  builder.SetSurface(SkISize::Make(1, 1));
+  builder.SetSurface(DlISize(1, 1));
   builder.SetLogTag("butterfly");
   context.SetLogMessageCallback(
       [&callback_latch](const char* tag, const char* message) {
@@ -582,7 +817,7 @@ TEST_F(EmbedderTest, CanSetCustomLogTag) {
 TEST_F(EmbedderTest, VMShutsDownWhenNoEnginesInProcess) {
   auto& context = GetEmbedderContext<EmbedderTestContextSoftware>();
   EmbedderConfigBuilder builder(context);
-  builder.SetSurface(SkISize::Make(1, 1));
+  builder.SetSurface(DlISize(1, 1));
   const auto launch_count = DartVM::GetVMLaunchCount();
 
   {
@@ -601,22 +836,20 @@ TEST_F(EmbedderTest, VMShutsDownWhenNoEnginesInProcess) {
 TEST_F(EmbedderTest, DartEntrypointArgs) {
   auto& context = GetEmbedderContext<EmbedderTestContextSoftware>();
   EmbedderConfigBuilder builder(context);
-  builder.SetSurface(SkISize::Make(1, 1));
+  builder.SetSurface(DlISize(1, 1));
   builder.AddDartEntrypointArgument("foo");
   builder.AddDartEntrypointArgument("bar");
   builder.SetDartEntrypoint("dart_entrypoint_args");
   fml::AutoResetWaitableEvent callback_latch;
   std::vector<std::string> callback_args;
   auto nativeArgumentsCallback = [&callback_args,
-                                  &callback_latch](Dart_NativeArguments args) {
-    Dart_Handle exception = nullptr;
+                                  &callback_latch](Dart_Handle args) {
     callback_args =
-        tonic::DartConverter<std::vector<std::string>>::FromArguments(
-            args, 0, exception);
+        tonic::DartConverter<std::vector<std::string>>::FromDart(args);
     callback_latch.Signal();
   };
-  context.AddNativeCallback("NativeArgumentsCallback",
-                            CREATE_NATIVE_ENTRY(nativeArgumentsCallback));
+  context.AddFfiNativeCallback("NativeArgumentsCallback",
+                               CREATE_FFI_LAMBDA(nativeArgumentsCallback));
   auto engine = builder.LaunchEngine();
   callback_latch.Wait();
   ASSERT_EQ(callback_args[0], "foo");
@@ -635,7 +868,7 @@ TEST_F(EmbedderTest, VMAndIsolateSnapshotSizesAreRedundantInAOTMode) {
   }
   auto& context = GetEmbedderContext<EmbedderTestContextSoftware>();
   EmbedderConfigBuilder builder(context);
-  builder.SetSurface(SkISize::Make(1, 1));
+  builder.SetSurface(DlISize(1, 1));
 
   // The fixture sets this up correctly. Intentionally mess up the args.
   builder.GetProjectArgs().vm_snapshot_data_size = 0;
@@ -651,7 +884,7 @@ TEST_F(EmbedderTest, CanRenderImplicitView) {
   auto& context = GetEmbedderContext<EmbedderTestContextSoftware>();
 
   EmbedderConfigBuilder builder(context);
-  builder.SetSurface(SkISize::Make(800, 600));
+  builder.SetSurface(DlISize(800, 600));
   builder.SetCompositor();
   builder.SetDartEntrypoint("render_implicit_view");
   builder.SetRenderTargetType(
@@ -683,7 +916,7 @@ TEST_F(EmbedderTest, CanRenderImplicitViewUsingPresentLayersCallback) {
   auto& context = GetEmbedderContext<EmbedderTestContextSoftware>();
 
   EmbedderConfigBuilder builder(context);
-  builder.SetSurface(SkISize::Make(800, 600));
+  builder.SetSurface(DlISize(800, 600));
   builder.SetCompositor(/* avoid_backing_store_cache = */ false,
                         /* use_present_layers_callback = */ true);
   builder.SetDartEntrypoint("render_implicit_view");
@@ -728,7 +961,7 @@ TEST_F(EmbedderTest,
   auto& context = GetEmbedderContext<EmbedderTestContextSoftware>();
 
   EmbedderConfigBuilder builder(context);
-  builder.SetSurface(SkISize::Make(800, 600));
+  builder.SetSurface(DlISize(800, 600));
   builder.SetCompositor();
   builder.SetDartEntrypoint("can_composite_platform_views_with_known_scene");
 
@@ -910,10 +1143,8 @@ TEST_F(EmbedderTest,
         return surface->makeImageSnapshot();
       });
 
-  context.AddNativeCallback(
-      "SignalNativeTest",
-      CREATE_NATIVE_ENTRY(
-          [&latch](Dart_NativeArguments args) { latch.CountDown(); }));
+  context.AddFfiNativeCallback(
+      "SignalNativeTest", CREATE_FFI_LAMBDA([&latch]() { latch.CountDown(); }));
 
   auto engine = builder.LaunchEngine();
 
@@ -947,7 +1178,7 @@ TEST_F(EmbedderTest, NoLayerCreatedForTransparentOverlayOnTopOfPlatformLayer) {
   auto& context = GetEmbedderContext<EmbedderTestContextSoftware>();
 
   EmbedderConfigBuilder builder(context);
-  builder.SetSurface(SkISize::Make(800, 600));
+  builder.SetSurface(DlISize(800, 600));
   builder.SetCompositor();
   builder.SetDartEntrypoint("can_composite_platform_views_transparent_overlay");
 
@@ -1041,10 +1272,8 @@ TEST_F(EmbedderTest, NoLayerCreatedForTransparentOverlayOnTopOfPlatformLayer) {
         return surface->makeImageSnapshot();
       });
 
-  context.AddNativeCallback(
-      "SignalNativeTest",
-      CREATE_NATIVE_ENTRY(
-          [&latch](Dart_NativeArguments args) { latch.CountDown(); }));
+  context.AddFfiNativeCallback(
+      "SignalNativeTest", CREATE_FFI_LAMBDA([&latch]() { latch.CountDown(); }));
 
   auto engine = builder.LaunchEngine();
 
@@ -1084,7 +1313,7 @@ TEST_F(EmbedderTest, NoLayerCreatedForNoOverlayOnTopOfPlatformLayer) {
   auto& context = GetEmbedderContext<EmbedderTestContextSoftware>();
 
   EmbedderConfigBuilder builder(context);
-  builder.SetSurface(SkISize::Make(800, 600));
+  builder.SetSurface(DlISize(800, 600));
   builder.SetCompositor();
   builder.SetDartEntrypoint("can_composite_platform_views_no_overlay");
 
@@ -1178,10 +1407,8 @@ TEST_F(EmbedderTest, NoLayerCreatedForNoOverlayOnTopOfPlatformLayer) {
         return surface->makeImageSnapshot();
       });
 
-  context.AddNativeCallback(
-      "SignalNativeTest",
-      CREATE_NATIVE_ENTRY(
-          [&latch](Dart_NativeArguments args) { latch.CountDown(); }));
+  context.AddFfiNativeCallback(
+      "SignalNativeTest", CREATE_FFI_LAMBDA([&latch]() { latch.CountDown(); }));
 
   auto engine = builder.LaunchEngine();
 
@@ -1219,7 +1446,7 @@ TEST_F(EmbedderTest, NoLayerCreatedForNoOverlayOnTopOfPlatformLayer) {
 TEST_F(EmbedderTest, CanCreateInitializedEngine) {
   auto& context = GetEmbedderContext<EmbedderTestContextSoftware>();
   EmbedderConfigBuilder builder(context);
-  builder.SetSurface(SkISize::Make(1, 1));
+  builder.SetSurface(DlISize(1, 1));
   auto engine = builder.InitializeEngine();
   ASSERT_TRUE(engine.is_valid());
   engine.reset();
@@ -1231,7 +1458,7 @@ TEST_F(EmbedderTest, CanCreateInitializedEngine) {
 TEST_F(EmbedderTest, CanRunInitializedEngine) {
   auto& context = GetEmbedderContext<EmbedderTestContextSoftware>();
   EmbedderConfigBuilder builder(context);
-  builder.SetSurface(SkISize::Make(1, 1));
+  builder.SetSurface(DlISize(1, 1));
   auto engine = builder.InitializeEngine();
   ASSERT_TRUE(engine.is_valid());
   ASSERT_EQ(FlutterEngineRunInitialized(engine.get()), kSuccess);
@@ -1246,7 +1473,7 @@ TEST_F(EmbedderTest, CanRunInitializedEngine) {
 TEST_F(EmbedderTest, CanDeinitializeAnEngine) {
   auto& context = GetEmbedderContext<EmbedderTestContextSoftware>();
   EmbedderConfigBuilder builder(context);
-  builder.SetSurface(SkISize::Make(1, 1));
+  builder.SetSurface(DlISize(1, 1));
   auto engine = builder.InitializeEngine();
   ASSERT_TRUE(engine.is_valid());
   ASSERT_EQ(FlutterEngineRunInitialized(engine.get()), kSuccess);
@@ -1277,23 +1504,20 @@ TEST_F(EmbedderTest, CanDeinitializeAnEngine) {
 TEST_F(EmbedderTest, CanAddView) {
   auto& context = GetEmbedderContext<EmbedderTestContextSoftware>();
   EmbedderConfigBuilder builder(context);
-  builder.SetSurface(SkISize::Make(1, 1));
+  builder.SetSurface(DlISize(1, 1));
   builder.SetDartEntrypoint("window_metrics_event_all_view_ids");
 
   fml::AutoResetWaitableEvent ready_latch, message_latch;
-  context.AddNativeCallback(
+  context.AddFfiNativeCallback(
       "SignalNativeTest",
-      CREATE_NATIVE_ENTRY(
-          [&ready_latch](Dart_NativeArguments args) { ready_latch.Signal(); }));
+      CREATE_FFI_LAMBDA([&ready_latch]() { ready_latch.Signal(); }));
 
   std::string message;
-  context.AddNativeCallback("SignalNativeMessage",
-                            CREATE_NATIVE_ENTRY([&](Dart_NativeArguments args) {
-                              message =
-                                  tonic::DartConverter<std::string>::FromDart(
-                                      Dart_GetNativeArgument(args, 0));
-                              message_latch.Signal();
-                            }));
+  context.AddFfiNativeCallback(
+      "SignalNativeMessage", CREATE_FFI_LAMBDA([&](Dart_Handle message_handle) {
+        message = tonic::DartConverter<std::string>::FromDart(message_handle);
+        message_latch.Signal();
+      }));
 
   auto engine = builder.LaunchEngine();
   ASSERT_TRUE(engine.is_valid());
@@ -1325,19 +1549,16 @@ TEST_F(EmbedderTest, CanAddView) {
 TEST_F(EmbedderTest, AddViewSchedulesFrame) {
   auto& context = GetEmbedderContext<EmbedderTestContextSoftware>();
   EmbedderConfigBuilder builder(context);
-  builder.SetSurface(SkISize::Make(1, 1));
+  builder.SetSurface(DlISize(1, 1));
   builder.SetDartEntrypoint("add_view_schedules_frame");
   fml::AutoResetWaitableEvent latch;
-  context.AddNativeCallback(
-      "SignalNativeTest",
-      CREATE_NATIVE_ENTRY(
-          [&latch](Dart_NativeArguments args) { latch.Signal(); }));
+  context.AddFfiNativeCallback(
+      "SignalNativeTest", CREATE_FFI_LAMBDA([&latch]() { latch.Signal(); }));
 
   fml::AutoResetWaitableEvent check_latch;
-  context.AddNativeCallback(
+  context.AddFfiNativeCallback(
       "SignalNativeCount",
-      CREATE_NATIVE_ENTRY(
-          [&check_latch](Dart_NativeArguments args) { check_latch.Signal(); }));
+      CREATE_FFI_LAMBDA([&check_latch](int count) { check_latch.Signal(); }));
 
   auto engine = builder.LaunchEngine();
   ASSERT_TRUE(engine.is_valid());
@@ -1370,23 +1591,20 @@ TEST_F(EmbedderTest, AddViewSchedulesFrame) {
 TEST_F(EmbedderTest, CanRemoveView) {
   auto& context = GetEmbedderContext<EmbedderTestContextSoftware>();
   EmbedderConfigBuilder builder(context);
-  builder.SetSurface(SkISize::Make(1, 1));
+  builder.SetSurface(DlISize(1, 1));
   builder.SetDartEntrypoint("window_metrics_event_all_view_ids");
 
   fml::AutoResetWaitableEvent ready_latch, message_latch;
-  context.AddNativeCallback(
+  context.AddFfiNativeCallback(
       "SignalNativeTest",
-      CREATE_NATIVE_ENTRY(
-          [&ready_latch](Dart_NativeArguments args) { ready_latch.Signal(); }));
+      CREATE_FFI_LAMBDA([&ready_latch]() { ready_latch.Signal(); }));
 
   std::string message;
-  context.AddNativeCallback("SignalNativeMessage",
-                            CREATE_NATIVE_ENTRY([&](Dart_NativeArguments args) {
-                              message =
-                                  tonic::DartConverter<std::string>::FromDart(
-                                      Dart_GetNativeArgument(args, 0));
-                              message_latch.Signal();
-                            }));
+  context.AddFfiNativeCallback(
+      "SignalNativeMessage", CREATE_FFI_LAMBDA([&](Dart_Handle message_handle) {
+        message = tonic::DartConverter<std::string>::FromDart(message_handle);
+        message_latch.Signal();
+      }));
 
   auto engine = builder.LaunchEngine();
   ASSERT_TRUE(engine.is_valid());
@@ -1424,6 +1642,101 @@ TEST_F(EmbedderTest, CanRemoveView) {
   ASSERT_EQ(message, "View IDs: [0]");
 }
 
+// Regression test for:
+// https://github.com/flutter/flutter/issues/164564
+TEST_F(EmbedderTest, RemoveViewCallbackIsInvokedAfterRasterThreadIsDone) {
+  auto& context = GetEmbedderContext<EmbedderTestContextSoftware>();
+  EmbedderConfigBuilder builder(context);
+  std::mutex engine_mutex;
+  UniqueEngine engine;
+  auto render_thread = CreateNewThread("custom_render_thread");
+  EmbedderTestTaskRunner render_task_runner(
+      render_thread, [&](FlutterTask task) {
+        std::scoped_lock engine_lock(engine_mutex);
+        if (engine.is_valid()) {
+          ASSERT_EQ(FlutterEngineRunTask(engine.get(), &task), kSuccess);
+        }
+      });
+
+  builder.SetSurface(DlISize(1, 1));
+  builder.SetDartEntrypoint("remove_view_callback_too_early");
+  builder.SetRenderTaskRunner(
+      &render_task_runner.GetFlutterTaskRunnerDescription());
+
+  fml::AutoResetWaitableEvent ready_latch;
+  context.AddFfiNativeCallback(
+      "SignalNativeTest",
+      CREATE_FFI_LAMBDA([&ready_latch]() { ready_latch.Signal(); }));
+
+  {
+    std::scoped_lock lock(engine_mutex);
+    engine = builder.InitializeEngine();
+  }
+  ASSERT_EQ(FlutterEngineRunInitialized(engine.get()), kSuccess);
+  ASSERT_TRUE(engine.is_valid());
+
+  ready_latch.Wait();
+
+  fml::AutoResetWaitableEvent add_view_latch;
+  // Add view 123.
+  FlutterWindowMetricsEvent metrics = {};
+  metrics.struct_size = sizeof(FlutterWindowMetricsEvent);
+  metrics.width = 800;
+  metrics.height = 600;
+  metrics.pixel_ratio = 1.0;
+  metrics.view_id = 123;
+
+  FlutterAddViewInfo add_info = {};
+  add_info.struct_size = sizeof(FlutterAddViewInfo);
+  add_info.view_id = 123;
+  add_info.view_metrics = &metrics;
+  add_info.user_data = &add_view_latch;
+  add_info.add_view_callback = [](const FlutterAddViewResult* result) {
+    ASSERT_TRUE(result->added);
+    auto add_view_latch =
+        reinterpret_cast<fml::AutoResetWaitableEvent*>(result->user_data);
+    add_view_latch->Signal();
+  };
+  ASSERT_EQ(FlutterEngineAddView(engine.get(), &add_info), kSuccess);
+  add_view_latch.Wait();
+
+  std::atomic_bool view_available = true;
+
+  // Simulate pending rasterization task scheduled before view removal request
+  // that accesses view resources.
+  fml::AutoResetWaitableEvent raster_thread_latch;
+  render_thread->PostTask([&] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    // View must be available.
+    EXPECT_TRUE(view_available);
+    raster_thread_latch.Signal();
+  });
+
+  fml::AutoResetWaitableEvent remove_view_latch;
+  FlutterRemoveViewInfo remove_view_info = {};
+  remove_view_info.struct_size = sizeof(FlutterRemoveViewInfo);
+  remove_view_info.view_id = 123;
+  remove_view_info.user_data = &remove_view_latch;
+  remove_view_info.remove_view_callback =
+      [](const FlutterRemoveViewResult* result) {
+        ASSERT_TRUE(result->removed);
+        auto remove_view_latch =
+            reinterpret_cast<fml::AutoResetWaitableEvent*>(result->user_data);
+        remove_view_latch->Signal();
+      };
+
+  // Remove the view and wait until the callback is called.
+  ASSERT_EQ(FlutterEngineRemoveView(engine.get(), &remove_view_info), kSuccess);
+  remove_view_latch.Wait();
+
+  // After FlutterEngineRemoveViewCallback is called it should be safe to
+  // remove view - raster thread must not be accessing any view resources.
+  view_available = false;
+  raster_thread_latch.Wait();
+
+  FlutterEngineDeinitialize(engine.get());
+}
+
 //------------------------------------------------------------------------------
 /// The implicit view is a special view that the engine and framework assume
 /// can *always* be rendered to. Test that this view cannot be removed.
@@ -1431,7 +1744,7 @@ TEST_F(EmbedderTest, CanRemoveView) {
 TEST_F(EmbedderTest, CannotRemoveImplicitView) {
   auto& context = GetEmbedderContext<EmbedderTestContextSoftware>();
   EmbedderConfigBuilder builder(context);
-  builder.SetSurface(SkISize::Make(1, 1));
+  builder.SetSurface(DlISize(1, 1));
 
   auto engine = builder.LaunchEngine();
   ASSERT_TRUE(engine.is_valid());
@@ -1451,23 +1764,20 @@ TEST_F(EmbedderTest, CannotRemoveImplicitView) {
 TEST_F(EmbedderTest, CannotAddDuplicateViews) {
   auto& context = GetEmbedderContext<EmbedderTestContextSoftware>();
   EmbedderConfigBuilder builder(context);
-  builder.SetSurface(SkISize::Make(1, 1));
+  builder.SetSurface(DlISize(1, 1));
   builder.SetDartEntrypoint("window_metrics_event_all_view_ids");
 
   fml::AutoResetWaitableEvent ready_latch, message_latch;
-  context.AddNativeCallback(
+  context.AddFfiNativeCallback(
       "SignalNativeTest",
-      CREATE_NATIVE_ENTRY(
-          [&ready_latch](Dart_NativeArguments args) { ready_latch.Signal(); }));
+      CREATE_FFI_LAMBDA([&ready_latch]() { ready_latch.Signal(); }));
 
   std::string message;
-  context.AddNativeCallback("SignalNativeMessage",
-                            CREATE_NATIVE_ENTRY([&](Dart_NativeArguments args) {
-                              message =
-                                  tonic::DartConverter<std::string>::FromDart(
-                                      Dart_GetNativeArgument(args, 0));
-                              message_latch.Signal();
-                            }));
+  context.AddFfiNativeCallback(
+      "SignalNativeMessage", CREATE_FFI_LAMBDA([&](Dart_Handle message_handle) {
+        message = tonic::DartConverter<std::string>::FromDart(message_handle);
+        message_latch.Signal();
+      }));
 
   auto engine = builder.LaunchEngine();
   ASSERT_TRUE(engine.is_valid());
@@ -1523,23 +1833,20 @@ TEST_F(EmbedderTest, CannotAddDuplicateViews) {
 TEST_F(EmbedderTest, CanReuseViewIds) {
   auto& context = GetEmbedderContext<EmbedderTestContextSoftware>();
   EmbedderConfigBuilder builder(context);
-  builder.SetSurface(SkISize::Make(1, 1));
+  builder.SetSurface(DlISize(1, 1));
   builder.SetDartEntrypoint("window_metrics_event_all_view_ids");
 
   fml::AutoResetWaitableEvent ready_latch, message_latch;
-  context.AddNativeCallback(
+  context.AddFfiNativeCallback(
       "SignalNativeTest",
-      CREATE_NATIVE_ENTRY(
-          [&ready_latch](Dart_NativeArguments args) { ready_latch.Signal(); }));
+      CREATE_FFI_LAMBDA([&ready_latch]() { ready_latch.Signal(); }));
 
   std::string message;
-  context.AddNativeCallback("SignalNativeMessage",
-                            CREATE_NATIVE_ENTRY([&](Dart_NativeArguments args) {
-                              message =
-                                  tonic::DartConverter<std::string>::FromDart(
-                                      Dart_GetNativeArgument(args, 0));
-                              message_latch.Signal();
-                            }));
+  context.AddFfiNativeCallback(
+      "SignalNativeMessage", CREATE_FFI_LAMBDA([&](Dart_Handle message_handle) {
+        message = tonic::DartConverter<std::string>::FromDart(message_handle);
+        message_latch.Signal();
+      }));
 
   auto engine = builder.LaunchEngine();
   ASSERT_TRUE(engine.is_valid());
@@ -1588,7 +1895,7 @@ TEST_F(EmbedderTest, CanReuseViewIds) {
 TEST_F(EmbedderTest, CannotRemoveUnknownView) {
   auto& context = GetEmbedderContext<EmbedderTestContextSoftware>();
   EmbedderConfigBuilder builder(context);
-  builder.SetSurface(SkISize::Make(1, 1));
+  builder.SetSurface(DlISize(1, 1));
 
   auto engine = builder.LaunchEngine();
   ASSERT_TRUE(engine.is_valid());
@@ -1614,20 +1921,19 @@ TEST_F(EmbedderTest, CannotRemoveUnknownView) {
 TEST_F(EmbedderTest, ViewOperationsOrdered) {
   auto& context = GetEmbedderContext<EmbedderTestContextSoftware>();
   EmbedderConfigBuilder builder(context);
-  builder.SetSurface(SkISize::Make(1, 1));
+  builder.SetSurface(DlISize(1, 1));
   builder.SetDartEntrypoint("window_metrics_event_all_view_ids");
 
   fml::AutoResetWaitableEvent ready_latch;
-  context.AddNativeCallback(
+  context.AddFfiNativeCallback(
       "SignalNativeTest",
-      CREATE_NATIVE_ENTRY(
-          [&ready_latch](Dart_NativeArguments args) { ready_latch.Signal(); }));
+      CREATE_FFI_LAMBDA([&ready_latch]() { ready_latch.Signal(); }));
 
   std::atomic<int> message_count = 0;
-  context.AddNativeCallback("SignalNativeMessage",
-                            CREATE_NATIVE_ENTRY([&](Dart_NativeArguments args) {
-                              message_count.fetch_add(1);
-                            }));
+  context.AddFfiNativeCallback(
+      "SignalNativeMessage", CREATE_FFI_LAMBDA([&](Dart_Handle message_handle) {
+        message_count.fetch_add(1);
+      }));
 
   auto engine = builder.LaunchEngine();
   ASSERT_TRUE(engine.is_valid());
@@ -1761,7 +2067,7 @@ TEST_F(EmbedderTest, ViewOperationsOrdered) {
 TEST_F(EmbedderTest, CanRenderMultipleViews) {
   auto& context = GetEmbedderContext<EmbedderTestContextSoftware>();
   EmbedderConfigBuilder builder(context);
-  builder.SetSurface(SkISize::Make(1, 1));
+  builder.SetSurface(DlISize(1, 1));
   builder.SetCompositor();
   builder.SetDartEntrypoint("render_all_views");
 
@@ -1820,6 +2126,121 @@ TEST_F(EmbedderTest, CanRenderMultipleViews) {
   latch123.Wait();
 }
 
+bool operator==(const FlutterViewFocusChangeRequest& lhs,
+                const FlutterViewFocusChangeRequest& rhs) {
+  return lhs.view_id == rhs.view_id && lhs.state == rhs.state &&
+         lhs.direction == rhs.direction;
+}
+
+TEST_F(EmbedderTest, SendsViewFocusChangeRequest) {
+  auto& context = GetEmbedderContext<EmbedderTestContextSoftware>();
+  auto platform_task_runner = CreateNewThread("test_platform_thread");
+  UniqueEngine engine;
+  static std::mutex engine_mutex;
+  EmbedderTestTaskRunner test_platform_task_runner(
+      platform_task_runner, [&](FlutterTask task) {
+        std::scoped_lock lock(engine_mutex);
+        if (!engine.is_valid()) {
+          return;
+        }
+        FlutterEngineRunTask(engine.get(), &task);
+      });
+  fml::CountDownLatch latch(3);
+  std::vector<FlutterViewFocusChangeRequest> received_requests;
+  platform_task_runner->PostTask([&]() {
+    EmbedderConfigBuilder builder(context);
+    builder.SetSurface(DlISize(1, 1));
+    builder.SetDartEntrypoint("testSendViewFocusChangeRequest");
+    const auto platform_task_runner_description =
+        test_platform_task_runner.GetFlutterTaskRunnerDescription();
+    builder.SetPlatformTaskRunner(&platform_task_runner_description);
+    builder.SetViewFocusChangeRequestCallback(
+        [&](const FlutterViewFocusChangeRequest* request) {
+          EXPECT_TRUE(platform_task_runner->RunsTasksOnCurrentThread());
+          received_requests.push_back(*request);
+          latch.CountDown();
+        });
+    engine = builder.LaunchEngine();
+    ASSERT_TRUE(engine.is_valid());
+  });
+  latch.Wait();
+
+  std::vector<FlutterViewFocusChangeRequest> expected_requests{
+      {.view_id = 1, .state = kUnfocused, .direction = kUndefined},
+      {.view_id = 2, .state = kFocused, .direction = kForward},
+      {.view_id = 3, .state = kFocused, .direction = kBackward},
+  };
+
+  ASSERT_EQ(received_requests.size(), expected_requests.size());
+  for (size_t i = 0; i < received_requests.size(); ++i) {
+    ASSERT_TRUE(received_requests[i] == expected_requests[i]);
+  }
+
+  fml::AutoResetWaitableEvent kill_latch;
+  platform_task_runner->PostTask(fml::MakeCopyable([&]() mutable {
+    std::scoped_lock lock(engine_mutex);
+    engine.reset();
+
+    // There may still be pending tasks on the platform thread that were queued
+    // by the test_task_runner.  Signal the latch after these tasks have been
+    // consumed.
+    platform_task_runner->PostTask([&kill_latch] { kill_latch.Signal(); });
+  }));
+  kill_latch.Wait();
+}
+
+TEST_F(EmbedderTest, CanSendViewFocusEvent) {
+  auto& context = GetEmbedderContext<EmbedderTestContextSoftware>();
+  EmbedderConfigBuilder builder(context);
+  builder.SetSurface(DlISize(1, 1));
+  builder.SetDartEntrypoint("testSendViewFocusEvent");
+
+  fml::AutoResetWaitableEvent latch;
+  std::string last_event;
+
+  context.AddFfiNativeCallback(
+      "SignalNativeTest", CREATE_FFI_LAMBDA([&latch]() { latch.Signal(); }));
+  context.AddFfiNativeCallback(
+      "NotifyStringValue", CREATE_FFI_LAMBDA([&](Dart_Handle value) {
+        const auto message_from_dart =
+            tonic::DartConverter<std::string>::FromDart(value);
+        last_event = message_from_dart;
+        latch.Signal();
+      }));
+
+  auto engine = builder.LaunchEngine();
+  ASSERT_TRUE(engine.is_valid());
+  // Wait until the focus change handler is attached.
+  latch.Wait();
+  latch.Reset();
+
+  FlutterViewFocusEvent event1{
+      .struct_size = sizeof(FlutterViewFocusEvent),
+      .view_id = 1,
+      .state = kFocused,
+      .direction = kUndefined,
+  };
+  FlutterEngineResult result =
+      FlutterEngineSendViewFocusEvent(engine.get(), &event1);
+  ASSERT_EQ(result, kSuccess);
+  latch.Wait();
+  ASSERT_EQ(last_event,
+            "1 ViewFocusState.focused ViewFocusDirection.undefined");
+
+  FlutterViewFocusEvent event2{
+      .struct_size = sizeof(FlutterViewFocusEvent),
+      .view_id = 2,
+      .state = kUnfocused,
+      .direction = kBackward,
+  };
+  latch.Reset();
+  result = FlutterEngineSendViewFocusEvent(engine.get(), &event2);
+  ASSERT_EQ(result, kSuccess);
+  latch.Wait();
+  ASSERT_EQ(last_event,
+            "2 ViewFocusState.unfocused ViewFocusDirection.backward");
+}
+
 //------------------------------------------------------------------------------
 /// Test that the backing store is created with the correct view ID, is used
 /// for the correct view, and is cached according to their views.
@@ -1842,7 +2263,7 @@ TEST_F(EmbedderTest, BackingStoresCorrespondToTheirViews) {
 
   EmbedderConfigBuilder builder(context);
   builder.SetDartEntrypoint("render_all_views");
-  builder.SetSurface(SkISize::Make(800, 600));
+  builder.SetSurface(DlISize(800, 600));
   builder.SetCompositor();
 
   EmbedderTestBackingStoreProducerSoftware producer(
@@ -1994,23 +2415,18 @@ TEST_F(EmbedderTest, BackingStoresCorrespondToTheirViews) {
 TEST_F(EmbedderTest, CanUpdateLocales) {
   auto& context = GetEmbedderContext<EmbedderTestContextSoftware>();
   EmbedderConfigBuilder builder(context);
-  builder.SetSurface(SkISize::Make(1, 1));
+  builder.SetSurface(DlISize(1, 1));
   builder.SetDartEntrypoint("can_receive_locale_updates");
   fml::AutoResetWaitableEvent latch;
-  context.AddNativeCallback(
-      "SignalNativeTest",
-      CREATE_NATIVE_ENTRY(
-          [&latch](Dart_NativeArguments args) { latch.Signal(); }));
+  context.AddFfiNativeCallback(
+      "SignalNativeTest", CREATE_FFI_LAMBDA([&latch]() { latch.Signal(); }));
 
   fml::AutoResetWaitableEvent check_latch;
-  context.AddNativeCallback(
-      "SignalNativeCount",
-      CREATE_NATIVE_ENTRY([&check_latch](Dart_NativeArguments args) {
-        ASSERT_EQ(tonic::DartConverter<int>::FromDart(
-                      Dart_GetNativeArgument(args, 0)),
-                  2);
-        check_latch.Signal();
-      }));
+  context.AddFfiNativeCallback("SignalNativeCount",
+                               CREATE_FFI_LAMBDA([&check_latch](int count) {
+                                 ASSERT_EQ(count, 2);
+                                 check_latch.Signal();
+                               }));
 
   auto engine = builder.LaunchEngine();
   ASSERT_TRUE(engine.is_valid());
@@ -2055,7 +2471,7 @@ TEST_F(EmbedderTest, LocalizationCallbacksCalled) {
   fml::AutoResetWaitableEvent latch;
   context.AddIsolateCreateCallback([&latch]() { latch.Signal(); });
   EmbedderConfigBuilder builder(context);
-  builder.SetSurface(SkISize::Make(1, 1));
+  builder.SetSurface(DlISize(1, 1));
   auto engine = builder.LaunchEngine();
   ASSERT_TRUE(engine.is_valid());
   // Wait for the root isolate to launch.
@@ -2086,7 +2502,7 @@ TEST_F(EmbedderTest, VerifyB143464703WithSoftwareBackend) {
   auto& context = GetEmbedderContext<EmbedderTestContextSoftware>();
 
   EmbedderConfigBuilder builder(context);
-  builder.SetSurface(SkISize::Make(1024, 600));
+  builder.SetSurface(DlISize(1024, 600));
   builder.SetCompositor();
   builder.SetDartEntrypoint("verify_b143464703");
 
@@ -2210,7 +2626,7 @@ TEST_F(EmbedderTest, CanSendLowMemoryNotification) {
   auto& context = GetEmbedderContext<EmbedderTestContextSoftware>();
 
   EmbedderConfigBuilder builder(context);
-  builder.SetSurface(SkISize::Make(1, 1));
+  builder.SetSurface(DlISize(1, 1));
 
   auto engine = builder.LaunchEngine();
 
@@ -2238,7 +2654,7 @@ TEST_F(EmbedderTest, CanPostTaskToAllNativeThreads) {
   platform_task_runner->PostTask([&]() {
     auto& context = GetEmbedderContext<EmbedderTestContextSoftware>();
     EmbedderConfigBuilder builder(context);
-    builder.SetSurface(SkISize::Make(1, 1));
+    builder.SetSurface(DlISize(1, 1));
 
     engine = builder.LaunchEngine();
 
@@ -2382,7 +2798,7 @@ TEST_F(EmbedderTest, MustNotRunWithMultipleAOTSources) {
       context,
       EmbedderConfigBuilder::InitializationPreference::kMultiAOTInitialize);
 
-  builder.SetSurface(SkISize::Make(1, 1));
+  builder.SetSurface(DlISize(1, 1));
 
   auto engine = builder.LaunchEngine();
   ASSERT_FALSE(engine.is_valid());
@@ -2427,7 +2843,7 @@ TEST_F(EmbedderTest, CanLaunchAndShutdownWithAValidElfSource) {
       context,
       EmbedderConfigBuilder::InitializationPreference::kAOTDataInitialize);
 
-  builder.SetSurface(SkISize::Make(1, 1));
+  builder.SetSurface(DlISize(1, 1));
 
   auto engine = builder.LaunchEngine();
   ASSERT_TRUE(engine.is_valid());
@@ -2438,10 +2854,10 @@ TEST_F(EmbedderTest, CanLaunchAndShutdownWithAValidElfSource) {
 }
 
 #if defined(__clang_analyzer__)
-#define TEST_VM_SNAPSHOT_DATA nullptr
-#define TEST_VM_SNAPSHOT_INSTRUCTIONS nullptr
-#define TEST_ISOLATE_SNAPSHOT_DATA nullptr
-#define TEST_ISOLATE_SNAPSHOT_INSTRUCTIONS nullptr
+#define TEST_VM_SNAPSHOT_DATA "vm_data"
+#define TEST_VM_SNAPSHOT_INSTRUCTIONS "vm_instructions"
+#define TEST_ISOLATE_SNAPSHOT_DATA "isolate_data"
+#define TEST_ISOLATE_SNAPSHOT_INSTRUCTIONS "isolate_instructions"
 #endif
 
 //------------------------------------------------------------------------------
@@ -2463,7 +2879,7 @@ TEST_F(EmbedderTest, CanSuccessfullyPopulateSpecificJITSnapshotCallbacks) {
 
   auto& context = GetEmbedderContext<EmbedderTestContextSoftware>();
   EmbedderConfigBuilder builder(context);
-  builder.SetSurface(SkISize::Make(1, 1));
+  builder.SetSurface(DlISize(1, 1));
 
   // Construct the location of valid JIT snapshots.
   const std::string src_path = GetSourcePath();
@@ -2519,7 +2935,7 @@ TEST_F(EmbedderTest, JITSnapshotCallbacksFailWithInvalidLocation) {
 
   auto& context = GetEmbedderContext<EmbedderTestContextSoftware>();
   EmbedderConfigBuilder builder(context);
-  builder.SetSurface(SkISize::Make(1, 1));
+  builder.SetSurface(DlISize(1, 1));
 
   // Explicitly define the locations of the invalid JIT snapshots
   builder.GetProjectArgs().vm_snapshot_data =
@@ -2556,7 +2972,7 @@ TEST_F(EmbedderTest, CanLaunchEngineWithSpecifiedJITSnapshots) {
 
   auto& context = GetEmbedderContext<EmbedderTestContextSoftware>();
   EmbedderConfigBuilder builder(context);
-  builder.SetSurface(SkISize::Make(1, 1));
+  builder.SetSurface(DlISize(1, 1));
 
   // Construct the location of valid JIT snapshots.
   const std::string src_path = GetSourcePath();
@@ -2596,7 +3012,7 @@ TEST_F(EmbedderTest, CanLaunchEngineWithSomeSpecifiedJITSnapshots) {
 
   auto& context = GetEmbedderContext<EmbedderTestContextSoftware>();
   EmbedderConfigBuilder builder(context);
-  builder.SetSurface(SkISize::Make(1, 1));
+  builder.SetSurface(DlISize(1, 1));
 
   // Construct the location of valid JIT snapshots.
   const std::string src_path = GetSourcePath();
@@ -2629,7 +3045,7 @@ TEST_F(EmbedderTest, CanLaunchEngineWithInvalidJITSnapshots) {
 
   auto& context = GetEmbedderContext<EmbedderTestContextSoftware>();
   EmbedderConfigBuilder builder(context);
-  builder.SetSurface(SkISize::Make(1, 1));
+  builder.SetSurface(DlISize(1, 1));
 
   // Explicitly define the locations of the JIT snapshots
   builder.GetProjectArgs().isolate_snapshot_data =
@@ -2655,7 +3071,7 @@ TEST_F(EmbedderTest, CanLaunchEngineWithUnspecifiedJITSnapshots) {
 
   auto& context = GetEmbedderContext<EmbedderTestContextSoftware>();
   EmbedderConfigBuilder builder(context);
-  builder.SetSurface(SkISize::Make(1, 1));
+  builder.SetSurface(DlISize(1, 1));
 
   ASSERT_EQ(builder.GetProjectArgs().vm_snapshot_data, nullptr);
   ASSERT_EQ(builder.GetProjectArgs().vm_snapshot_instructions, nullptr);
@@ -2669,7 +3085,7 @@ TEST_F(EmbedderTest, CanLaunchEngineWithUnspecifiedJITSnapshots) {
 TEST_F(EmbedderTest, InvalidFlutterWindowMetricsEvent) {
   auto& context = GetEmbedderContext<EmbedderTestContextSoftware>();
   EmbedderConfigBuilder builder(context);
-  builder.SetSurface(SkISize::Make(1, 1));
+  builder.SetSurface(DlISize(1, 1));
   auto engine = builder.LaunchEngine();
 
   ASSERT_TRUE(engine.is_valid());
@@ -2709,6 +3125,102 @@ TEST_F(EmbedderTest, InvalidFlutterWindowMetricsEvent) {
             kInvalidArguments);
 }
 
+TEST_F(EmbedderTest, WindowMetricsEventWithConstraints) {
+  auto& context = GetEmbedderContext<EmbedderTestContextSoftware>();
+  EmbedderConfigBuilder builder(context);
+  builder.SetSurface(DlISize(1, 1));
+  auto engine = builder.LaunchEngine();
+
+  ASSERT_TRUE(engine.is_valid());
+
+  // Test with has_constraints = true and valid constraints
+  FlutterWindowMetricsEvent event = {};
+  event.struct_size = sizeof(event);
+  event.width = 800;
+  event.height = 600;
+  event.pixel_ratio = 1.0;
+  event.has_constraints = true;
+  event.min_width_constraint = 400;
+  event.max_width_constraint = 1200;
+  event.min_height_constraint = 300;
+  event.max_height_constraint = 900;
+
+  // Should succeed with valid constraints
+  ASSERT_EQ(FlutterEngineSendWindowMetricsEvent(engine.get(), &event),
+            kSuccess);
+
+  // Test with has_constraints = false
+  // Constraints should be ignored and set to current width/height
+  FlutterWindowMetricsEvent event_no_constraints = {};
+  event_no_constraints.struct_size = sizeof(event_no_constraints);
+  event_no_constraints.width = 1024;
+  event_no_constraints.height = 768;
+  event_no_constraints.pixel_ratio = 1.0;
+  event_no_constraints.has_constraints = false;
+  // These constraint values should be ignored
+  event_no_constraints.min_width_constraint = 0;
+  event_no_constraints.max_width_constraint = 0;
+  event_no_constraints.min_height_constraint = 0;
+  event_no_constraints.max_height_constraint = 0;
+
+  // Should succeed even with invalid constraint values because has_constraints
+  // is false
+  ASSERT_EQ(
+      FlutterEngineSendWindowMetricsEvent(engine.get(), &event_no_constraints),
+      kSuccess);
+
+  // Test with has_constraints = true but width violates min constraint
+  FlutterWindowMetricsEvent event_invalid_min = {};
+  event_invalid_min.struct_size = sizeof(event_invalid_min);
+  event_invalid_min.width = 300;  // Less than min_width_constraint
+  event_invalid_min.height = 600;
+  event_invalid_min.pixel_ratio = 1.0;
+  event_invalid_min.has_constraints = true;
+  event_invalid_min.min_width_constraint = 400;
+  event_invalid_min.max_width_constraint = 1200;
+  event_invalid_min.min_height_constraint = 300;
+  event_invalid_min.max_height_constraint = 900;
+
+  // Should fail because width < min_width_constraint
+  ASSERT_EQ(
+      FlutterEngineSendWindowMetricsEvent(engine.get(), &event_invalid_min),
+      kInvalidArguments);
+
+  // Test with has_constraints = true but width violates max constraint
+  FlutterWindowMetricsEvent event_invalid_max = {};
+  event_invalid_max.struct_size = sizeof(event_invalid_max);
+  event_invalid_max.width = 1300;  // Greater than max_width_constraint
+  event_invalid_max.height = 600;
+  event_invalid_max.pixel_ratio = 1.0;
+  event_invalid_max.has_constraints = true;
+  event_invalid_max.min_width_constraint = 400;
+  event_invalid_max.max_width_constraint = 1200;
+  event_invalid_max.min_height_constraint = 300;
+  event_invalid_max.max_height_constraint = 900;
+
+  // Should fail because width > max_width_constraint
+  ASSERT_EQ(
+      FlutterEngineSendWindowMetricsEvent(engine.get(), &event_invalid_max),
+      kInvalidArguments);
+
+  // Test with has_constraints = true but height violates constraints
+  FlutterWindowMetricsEvent event_invalid_height = {};
+  event_invalid_height.struct_size = sizeof(event_invalid_height);
+  event_invalid_height.width = 800;
+  event_invalid_height.height = 200;  // Less than min_height_constraint
+  event_invalid_height.pixel_ratio = 1.0;
+  event_invalid_height.has_constraints = true;
+  event_invalid_height.min_width_constraint = 400;
+  event_invalid_height.max_width_constraint = 1200;
+  event_invalid_height.min_height_constraint = 300;
+  event_invalid_height.max_height_constraint = 900;
+
+  // Should fail because height < min_height_constraint
+  ASSERT_EQ(
+      FlutterEngineSendWindowMetricsEvent(engine.get(), &event_invalid_height),
+      kInvalidArguments);
+}
+
 static void expectSoftwareRenderingOutputMatches(
     EmbedderTest& test,
     std::string entrypoint,
@@ -2720,7 +3232,7 @@ static void expectSoftwareRenderingOutputMatches(
   fml::AutoResetWaitableEvent latch;
   bool matches = false;
 
-  builder.SetSurface(SkISize::Make(1, 1));
+  builder.SetSurface(DlISize(1, 1));
   builder.SetCompositor();
   builder.SetDartEntrypoint(std::move(entrypoint));
   builder.SetRenderTargetType(
@@ -2909,24 +3421,17 @@ TEST_F(EmbedderTest, KeyDataIsCorrectlySerialized) {
   FlutterKeyEvent echoed_event;
   echoed_event.struct_size = sizeof(FlutterKeyEvent);
 
-  auto native_echo_event = [&](Dart_NativeArguments args) {
-    echoed_event.type =
-        UnserializeKeyEventType(tonic::DartConverter<uint64_t>::FromDart(
-            Dart_GetNativeArgument(args, 0)));
-    echoed_event.timestamp =
-        static_cast<double>(tonic::DartConverter<uint64_t>::FromDart(
-            Dart_GetNativeArgument(args, 1)));
-    echoed_event.physical = tonic::DartConverter<uint64_t>::FromDart(
-        Dart_GetNativeArgument(args, 2));
-    echoed_event.logical = tonic::DartConverter<uint64_t>::FromDart(
-        Dart_GetNativeArgument(args, 3));
-    echoed_char = tonic::DartConverter<uint64_t>::FromDart(
-        Dart_GetNativeArgument(args, 4));
-    echoed_event.synthesized =
-        tonic::DartConverter<bool>::FromDart(Dart_GetNativeArgument(args, 5));
-    echoed_event.device_type =
-        UnserializeKeyEventDeviceType(tonic::DartConverter<uint64_t>::FromDart(
-            Dart_GetNativeArgument(args, 6)));
+  auto native_echo_event = [&](uint64_t change, uint64_t timestamp,
+                               uint64_t physical, uint64_t logical,
+                               uint64_t char_code, bool synthesized,
+                               uint64_t device_type) {
+    echoed_event.type = UnserializeKeyEventType(change);
+    echoed_event.timestamp = static_cast<double>(timestamp);
+    echoed_event.physical = physical;
+    echoed_event.logical = logical;
+    echoed_char = char_code;
+    echoed_event.synthesized = synthesized;
+    echoed_event.device_type = UnserializeKeyEventDeviceType(device_type);
 
     message_latch->Signal();
   };
@@ -2938,20 +3443,18 @@ TEST_F(EmbedderTest, KeyDataIsCorrectlySerialized) {
   platform_task_runner->PostTask([&]() {
     auto& context = GetEmbedderContext<EmbedderTestContextSoftware>();
     EmbedderConfigBuilder builder(context);
-    builder.SetSurface(SkISize::Make(1, 1));
+    builder.SetSurface(DlISize(1, 1));
     builder.SetDartEntrypoint("key_data_echo");
     builder.SetPlatformMessageCallback(
         [&](const FlutterPlatformMessage* message) {
           FlutterEngineSendPlatformMessageResponse(
               engine.get(), message->response_handle, nullptr, 0);
         });
-    context.AddNativeCallback(
-        "SignalNativeTest",
-        CREATE_NATIVE_ENTRY(
-            [&ready](Dart_NativeArguments args) { ready.Signal(); }));
+    context.AddFfiNativeCallback(
+        "SignalNativeTest", CREATE_FFI_LAMBDA([&ready]() { ready.Signal(); }));
 
-    context.AddNativeCallback("EchoKeyEvent",
-                              CREATE_NATIVE_ENTRY(native_echo_event));
+    context.AddFfiNativeCallback("EchoKeyEvent",
+                                 CREATE_FFI_LAMBDA(native_echo_event));
 
     engine = builder.LaunchEngine();
     ASSERT_TRUE(engine.is_valid());
@@ -3030,23 +3533,17 @@ TEST_F(EmbedderTest, KeyDataAreBuffered) {
   auto message_latch = std::make_shared<fml::AutoResetWaitableEvent>();
   std::vector<FlutterKeyEvent> echoed_events;
 
-  auto native_echo_event = [&](Dart_NativeArguments args) {
+  auto native_echo_event = [&](uint64_t change, uint64_t timestamp,
+                               uint64_t physical, uint64_t logical,
+                               uint64_t char_code, bool synthesized,
+                               uint64_t device_type) {
     echoed_events.push_back(FlutterKeyEvent{
-        .timestamp =
-            static_cast<double>(tonic::DartConverter<uint64_t>::FromDart(
-                Dart_GetNativeArgument(args, 1))),
-        .type =
-            UnserializeKeyEventType(tonic::DartConverter<uint64_t>::FromDart(
-                Dart_GetNativeArgument(args, 0))),
-        .physical = tonic::DartConverter<uint64_t>::FromDart(
-            Dart_GetNativeArgument(args, 2)),
-        .logical = tonic::DartConverter<uint64_t>::FromDart(
-            Dart_GetNativeArgument(args, 3)),
-        .synthesized = tonic::DartConverter<bool>::FromDart(
-            Dart_GetNativeArgument(args, 5)),
-        .device_type = UnserializeKeyEventDeviceType(
-            tonic::DartConverter<uint64_t>::FromDart(
-                Dart_GetNativeArgument(args, 6))),
+        .timestamp = static_cast<double>(timestamp),
+        .type = UnserializeKeyEventType(change),
+        .physical = physical,
+        .logical = logical,
+        .synthesized = synthesized,
+        .device_type = UnserializeKeyEventDeviceType(device_type),
     });
 
     message_latch->Signal();
@@ -3059,20 +3556,18 @@ TEST_F(EmbedderTest, KeyDataAreBuffered) {
   platform_task_runner->PostTask([&]() {
     auto& context = GetEmbedderContext<EmbedderTestContextSoftware>();
     EmbedderConfigBuilder builder(context);
-    builder.SetSurface(SkISize::Make(1, 1));
+    builder.SetSurface(DlISize(1, 1));
     builder.SetDartEntrypoint("key_data_late_echo");
     builder.SetPlatformMessageCallback(
         [&](const FlutterPlatformMessage* message) {
           FlutterEngineSendPlatformMessageResponse(
               engine.get(), message->response_handle, nullptr, 0);
         });
-    context.AddNativeCallback(
-        "SignalNativeTest",
-        CREATE_NATIVE_ENTRY(
-            [&ready](Dart_NativeArguments args) { ready.Signal(); }));
+    context.AddFfiNativeCallback(
+        "SignalNativeTest", CREATE_FFI_LAMBDA([&ready]() { ready.Signal(); }));
 
-    context.AddNativeCallback("EchoKeyEvent",
-                              CREATE_NATIVE_ENTRY(native_echo_event));
+    context.AddFfiNativeCallback("EchoKeyEvent",
+                                 CREATE_FFI_LAMBDA(native_echo_event));
 
     engine = builder.LaunchEngine();
     ASSERT_TRUE(engine.is_valid());
@@ -3090,7 +3585,7 @@ TEST_F(EmbedderTest, KeyDataAreBuffered) {
   };
 
   // Send an event.
-  sample_event.timestamp = 1.0l;
+  sample_event.timestamp = 1.0;
   platform_task_runner->PostTask([&]() {
     FlutterEngineSendKeyEvent(engine.get(), &sample_event, nullptr, nullptr);
     message_latch->Signal();
@@ -3128,7 +3623,7 @@ TEST_F(EmbedderTest, KeyDataAreBuffered) {
   EXPECT_EQ(echoed_events.size(), 1u);
 
   // Send a second event.
-  sample_event.timestamp = 10.0l;
+  sample_event.timestamp = 10.0;
   platform_task_runner->PostTask([&]() {
     FlutterEngineSendKeyEvent(engine.get(), &sample_event, nullptr, nullptr);
   });
@@ -3159,14 +3654,16 @@ TEST_F(EmbedderTest, KeyDataResponseIsCorrectlyInvoked) {
   platform_task_runner->PostTask([&]() {
     auto& context = GetEmbedderContext<EmbedderTestContextSoftware>();
     EmbedderConfigBuilder builder(context);
-    builder.SetSurface(SkISize::Make(1, 1));
+    builder.SetSurface(DlISize(1, 1));
     builder.SetDartEntrypoint("key_data_echo");
-    context.AddNativeCallback(
-        "SignalNativeTest",
-        CREATE_NATIVE_ENTRY(
-            [&ready](Dart_NativeArguments args) { ready.Signal(); }));
-    context.AddNativeCallback(
-        "EchoKeyEvent", CREATE_NATIVE_ENTRY([](Dart_NativeArguments args) {}));
+    context.AddFfiNativeCallback(
+        "SignalNativeTest", CREATE_FFI_LAMBDA([&ready]() { ready.Signal(); }));
+    context.AddFfiNativeCallback(
+        "EchoKeyEvent",
+        CREATE_FFI_LAMBDA([](uint64_t change, uint64_t timestamp,
+                             uint64_t physical, uint64_t logical,
+                             uint64_t char_code, bool synthesized,
+                             uint64_t device_type) {}));
 
     engine = builder.LaunchEngine();
     ASSERT_TRUE(engine.is_valid());
@@ -3232,15 +3729,17 @@ TEST_F(EmbedderTest, BackToBackKeyEventResponsesCorrectlyInvoked) {
   platform_task_runner->PostTask([&]() {
     auto& context = GetEmbedderContext<EmbedderTestContextSoftware>();
     EmbedderConfigBuilder builder(context);
-    builder.SetSurface(SkISize::Make(1, 1));
+    builder.SetSurface(DlISize(1, 1));
     builder.SetDartEntrypoint("key_data_echo");
-    context.AddNativeCallback(
-        "SignalNativeTest",
-        CREATE_NATIVE_ENTRY(
-            [&ready](Dart_NativeArguments args) { ready.Signal(); }));
+    context.AddFfiNativeCallback(
+        "SignalNativeTest", CREATE_FFI_LAMBDA([&ready]() { ready.Signal(); }));
 
-    context.AddNativeCallback(
-        "EchoKeyEvent", CREATE_NATIVE_ENTRY([](Dart_NativeArguments args) {}));
+    context.AddFfiNativeCallback(
+        "EchoKeyEvent",
+        CREATE_FFI_LAMBDA([](uint64_t change, uint64_t timestamp,
+                             uint64_t physical, uint64_t logical,
+                             uint64_t char_code, bool synthesized,
+                             uint64_t device_type) {}));
 
     engine = builder.LaunchEngine();
     ASSERT_TRUE(engine.is_valid());
@@ -3323,13 +3822,12 @@ TEST_F(EmbedderTest, VsyncCallbackPostedIntoFuture) {
         vsync_latch.Signal();
       });
     });
-    context.AddNativeCallback(
-        "SignalNativeTest", CREATE_NATIVE_ENTRY([&](Dart_NativeArguments args) {
-          present_latch.Signal();
-        }));
+    context.AddFfiNativeCallback("SignalNativeTest", CREATE_FFI_LAMBDA([&]() {
+                                   present_latch.Signal();
+                                 }));
 
     EmbedderConfigBuilder builder(context);
-    builder.SetSurface(SkISize::Make(1, 1));
+    builder.SetSurface(DlISize(1, 1));
     builder.SetupVsyncCallback();
     builder.SetDartEntrypoint("empty_scene");
     engine = builder.LaunchEngine();
@@ -3360,19 +3858,16 @@ TEST_F(EmbedderTest, VsyncCallbackPostedIntoFuture) {
 TEST_F(EmbedderTest, CanScheduleFrame) {
   auto& context = GetEmbedderContext<EmbedderTestContextSoftware>();
   EmbedderConfigBuilder builder(context);
-  builder.SetSurface(SkISize::Make(1, 1));
+  builder.SetSurface(DlISize(1, 1));
   builder.SetDartEntrypoint("can_schedule_frame");
   fml::AutoResetWaitableEvent latch;
-  context.AddNativeCallback(
-      "SignalNativeTest",
-      CREATE_NATIVE_ENTRY(
-          [&latch](Dart_NativeArguments args) { latch.Signal(); }));
+  context.AddFfiNativeCallback(
+      "SignalNativeTest", CREATE_FFI_LAMBDA([&latch]() { latch.Signal(); }));
 
   fml::AutoResetWaitableEvent check_latch;
-  context.AddNativeCallback(
+  context.AddFfiNativeCallback(
       "SignalNativeCount",
-      CREATE_NATIVE_ENTRY(
-          [&check_latch](Dart_NativeArguments args) { check_latch.Signal(); }));
+      CREATE_FFI_LAMBDA([&check_latch](int count) { check_latch.Signal(); }));
 
   auto engine = builder.LaunchEngine();
   ASSERT_TRUE(engine.is_valid());
@@ -3388,7 +3883,7 @@ TEST_F(EmbedderTest, CanScheduleFrame) {
 TEST_F(EmbedderTest, CanSetNextFrameCallback) {
   auto& context = GetEmbedderContext<EmbedderTestContextSoftware>();
   EmbedderConfigBuilder builder(context);
-  builder.SetSurface(SkISize::Make(1, 1));
+  builder.SetSurface(DlISize(1, 1));
   builder.SetDartEntrypoint("draw_solid_red");
 
   auto engine = builder.LaunchEngine();
@@ -3427,7 +3922,7 @@ TEST_F(EmbedderTest, CanSetNextFrameCallback) {
 
 static void MockThreadConfigSetter(const fml::Thread::ThreadConfig& config) {
   pthread_t tid = pthread_self();
-  struct sched_param param;
+  struct sched_param param{};
   int policy = SCHED_OTHER;
   switch (config.priority) {
     case fml::Thread::ThreadPriority::kDisplay:
@@ -3446,7 +3941,7 @@ TEST_F(EmbedderTest, EmbedderThreadHostUseCustomThreadConfig) {
 
   fml::AutoResetWaitableEvent ui_latch;
   int ui_policy;
-  struct sched_param ui_param;
+  struct sched_param ui_param{};
 
   thread_host->GetTaskRunners().GetUITaskRunner()->PostTask([&] {
     pthread_t current_thread = pthread_self();
@@ -3457,7 +3952,7 @@ TEST_F(EmbedderTest, EmbedderThreadHostUseCustomThreadConfig) {
 
   fml::AutoResetWaitableEvent io_latch;
   int io_policy;
-  struct sched_param io_param;
+  struct sched_param io_param{};
   thread_host->GetTaskRunners().GetIOTaskRunner()->PostTask([&] {
     pthread_t current_thread = pthread_self();
     pthread_getschedparam(current_thread, &io_policy, &io_param);
@@ -3475,27 +3970,23 @@ TEST_F(EmbedderTest, EmbedderThreadHostUseCustomThreadConfig) {
 TEST_F(EmbedderTest, CanSendPointer) {
   auto& context = GetEmbedderContext<EmbedderTestContextSoftware>();
   EmbedderConfigBuilder builder(context);
-  builder.SetSurface(SkISize::Make(1, 1));
+  builder.SetSurface(DlISize(1, 1));
   builder.SetDartEntrypoint("pointer_data_packet");
 
   fml::AutoResetWaitableEvent ready_latch, count_latch, message_latch;
-  context.AddNativeCallback(
+  context.AddFfiNativeCallback(
       "SignalNativeTest",
-      CREATE_NATIVE_ENTRY(
-          [&ready_latch](Dart_NativeArguments args) { ready_latch.Signal(); }));
-  context.AddNativeCallback(
-      "SignalNativeCount",
-      CREATE_NATIVE_ENTRY([&count_latch](Dart_NativeArguments args) {
-        int count = tonic::DartConverter<int>::FromDart(
-            Dart_GetNativeArgument(args, 0));
-        ASSERT_EQ(count, 1);
-        count_latch.Signal();
-      }));
-  context.AddNativeCallback(
+      CREATE_FFI_LAMBDA([&ready_latch]() { ready_latch.Signal(); }));
+  context.AddFfiNativeCallback("SignalNativeCount",
+                               CREATE_FFI_LAMBDA([&count_latch](int count) {
+                                 ASSERT_EQ(count, 1);
+                                 count_latch.Signal();
+                               }));
+  context.AddFfiNativeCallback(
       "SignalNativeMessage",
-      CREATE_NATIVE_ENTRY([&message_latch](Dart_NativeArguments args) {
-        auto message = tonic::DartConverter<std::string>::FromDart(
-            Dart_GetNativeArgument(args, 0));
+      CREATE_FFI_LAMBDA([&message_latch](Dart_Handle message_handle) {
+        auto message =
+            tonic::DartConverter<std::string>::FromDart(message_handle);
         ASSERT_EQ("PointerData(viewId: 0, x: 123.0, y: 456.0)", message);
         message_latch.Signal();
       }));
@@ -3521,24 +4012,72 @@ TEST_F(EmbedderTest, CanSendPointer) {
   message_latch.Wait();
 }
 
+/// Send a stylus pointer event to Dart and verify the buttons mask.
+TEST_F(EmbedderTest, CanSendStylusPointerButtons) {
+  auto& context = GetEmbedderContext<EmbedderTestContextSoftware>();
+  EmbedderConfigBuilder builder(context);
+  builder.SetSurface(DlISize(1, 1));
+  builder.SetDartEntrypoint("pointer_data_packet_stylus_buttons");
+
+  fml::AutoResetWaitableEvent ready_latch, count_latch, message_latch;
+  context.AddFfiNativeCallback(
+      "SignalNativeTest",
+      CREATE_FFI_LAMBDA([&ready_latch]() { ready_latch.Signal(); }));
+  context.AddFfiNativeCallback("SignalNativeCount",
+                               CREATE_FFI_LAMBDA([&count_latch](int count) {
+                                 EXPECT_EQ(count, 1);
+                                 count_latch.Signal();
+                               }));
+  context.AddFfiNativeCallback(
+      "SignalNativeMessage",
+      CREATE_FFI_LAMBDA([&message_latch](Dart_Handle message_handle) {
+        auto message =
+            tonic::DartConverter<std::string>::FromDart(message_handle);
+        EXPECT_EQ("buttons: 3", message);
+        message_latch.Signal();
+      }));
+
+  auto engine = builder.LaunchEngine();
+  ASSERT_TRUE(engine.is_valid());
+
+  ready_latch.Wait();
+
+  FlutterPointerEvent pointer_event = {};
+  pointer_event.struct_size = sizeof(FlutterPointerEvent);
+  pointer_event.phase = FlutterPointerPhase::kAdd;
+  pointer_event.device_kind = kFlutterPointerDeviceKindStylus;
+  pointer_event.buttons =
+      kFlutterPointerButtonStylusContact | kFlutterPointerButtonStylusPrimary;
+  pointer_event.x = 123;
+  pointer_event.y = 456;
+  pointer_event.timestamp = static_cast<size_t>(1234567890);
+  pointer_event.view_id = 0;
+
+  FlutterEngineResult result =
+      FlutterEngineSendPointerEvent(engine.get(), &pointer_event, 1);
+  ASSERT_EQ(result, kSuccess);
+
+  count_latch.Wait();
+  message_latch.Wait();
+}
+
 /// Send a pointer event to Dart and wait until the Dart code echos with the
 /// view ID.
 TEST_F(EmbedderTest, CanSendPointerEventWithViewId) {
   auto& context = GetEmbedderContext<EmbedderTestContextSoftware>();
   EmbedderConfigBuilder builder(context);
-  builder.SetSurface(SkISize::Make(1, 1));
+  builder.SetSurface(DlISize(1, 1));
   builder.SetDartEntrypoint("pointer_data_packet_view_id");
 
   fml::AutoResetWaitableEvent ready_latch, add_view_latch, message_latch;
-  context.AddNativeCallback(
+  context.AddFfiNativeCallback(
       "SignalNativeTest",
-      CREATE_NATIVE_ENTRY(
-          [&ready_latch](Dart_NativeArguments args) { ready_latch.Signal(); }));
-  context.AddNativeCallback(
+      CREATE_FFI_LAMBDA([&ready_latch]() { ready_latch.Signal(); }));
+  context.AddFfiNativeCallback(
       "SignalNativeMessage",
-      CREATE_NATIVE_ENTRY([&message_latch](Dart_NativeArguments args) {
-        auto message = tonic::DartConverter<std::string>::FromDart(
-            Dart_GetNativeArgument(args, 0));
+      CREATE_FFI_LAMBDA([&message_latch](Dart_Handle message_handle) {
+        auto message =
+            tonic::DartConverter<std::string>::FromDart(message_handle);
         ASSERT_EQ("ViewID: 2", message);
         message_latch.Signal();
       }));
@@ -3588,19 +4127,18 @@ TEST_F(EmbedderTest, CanSendPointerEventWithViewId) {
 TEST_F(EmbedderTest, WindowMetricsEventDefaultsToImplicitView) {
   auto& context = GetEmbedderContext<EmbedderTestContextSoftware>();
   EmbedderConfigBuilder builder(context);
-  builder.SetSurface(SkISize::Make(1, 1));
+  builder.SetSurface(DlISize(1, 1));
   builder.SetDartEntrypoint("window_metrics_event_view_id");
 
   fml::AutoResetWaitableEvent ready_latch, message_latch;
-  context.AddNativeCallback(
+  context.AddFfiNativeCallback(
       "SignalNativeTest",
-      CREATE_NATIVE_ENTRY(
-          [&ready_latch](Dart_NativeArguments args) { ready_latch.Signal(); }));
-  context.AddNativeCallback(
+      CREATE_FFI_LAMBDA([&ready_latch]() { ready_latch.Signal(); }));
+  context.AddFfiNativeCallback(
       "SignalNativeMessage",
-      CREATE_NATIVE_ENTRY([&message_latch](Dart_NativeArguments args) {
-        auto message = tonic::DartConverter<std::string>::FromDart(
-            Dart_GetNativeArgument(args, 0));
+      CREATE_FFI_LAMBDA([&message_latch](Dart_Handle message_handle) {
+        auto message =
+            tonic::DartConverter<std::string>::FromDart(message_handle);
         ASSERT_EQ("Changed: [0]", message);
         message_latch.Signal();
       }));
@@ -3629,20 +4167,19 @@ TEST_F(EmbedderTest, WindowMetricsEventDefaultsToImplicitView) {
 TEST_F(EmbedderTest, IgnoresWindowMetricsEventForUnknownView) {
   auto& context = GetEmbedderContext<EmbedderTestContextSoftware>();
   EmbedderConfigBuilder builder(context);
-  builder.SetSurface(SkISize::Make(1, 1));
+  builder.SetSurface(DlISize(1, 1));
   builder.SetDartEntrypoint("window_metrics_event_view_id");
 
   fml::AutoResetWaitableEvent ready_latch, message_latch;
-  context.AddNativeCallback(
+  context.AddFfiNativeCallback(
       "SignalNativeTest",
-      CREATE_NATIVE_ENTRY(
-          [&ready_latch](Dart_NativeArguments args) { ready_latch.Signal(); }));
+      CREATE_FFI_LAMBDA([&ready_latch]() { ready_latch.Signal(); }));
 
-  context.AddNativeCallback(
+  context.AddFfiNativeCallback(
       "SignalNativeMessage",
-      CREATE_NATIVE_ENTRY([&message_latch](Dart_NativeArguments args) {
-        auto message = tonic::DartConverter<std::string>::FromDart(
-            Dart_GetNativeArgument(args, 0));
+      CREATE_FFI_LAMBDA([&message_latch](Dart_Handle message_handle) {
+        auto message =
+            tonic::DartConverter<std::string>::FromDart(message_handle);
         // Message latch should only be signaled once as the bad
         // view metric should be dropped by the engine.
         ASSERT_FALSE(message_latch.IsSignaledForTest());
@@ -3688,9 +4225,8 @@ TEST_F(EmbedderTest, RegisterChannelListener) {
   fml::AutoResetWaitableEvent latch;
   fml::AutoResetWaitableEvent latch2;
   bool listening = false;
-  context.AddNativeCallback(
-      "SignalNativeTest",
-      CREATE_NATIVE_ENTRY([&](Dart_NativeArguments) { latch.Signal(); }));
+  context.AddFfiNativeCallback("SignalNativeTest",
+                               CREATE_FFI_LAMBDA([&]() { latch.Signal(); }));
   context.SetChannelUpdateCallback([&](const FlutterChannelUpdate* update) {
     EXPECT_STREQ(update->channel, "test/listen");
     EXPECT_TRUE(update->listening);
@@ -3699,7 +4235,7 @@ TEST_F(EmbedderTest, RegisterChannelListener) {
   });
 
   EmbedderConfigBuilder builder(context);
-  builder.SetSurface(SkISize::Make(1, 1));
+  builder.SetSurface(DlISize(1, 1));
   builder.SetDartEntrypoint("channel_listener_response");
 
   auto engine = builder.LaunchEngine();
@@ -3734,10 +4270,10 @@ TEST_F(EmbedderTest, PlatformThreadIsolatesWithCustomPlatformTaskRunner) {
   // The test's Dart code will call this native function which overrides the
   // FFI resolver.  After that, the Dart code will invoke the FFI function
   // using runOnPlatformThread.
-  context.AddNativeCallback(
-      "SignalNativeTest", CREATE_NATIVE_ENTRY([&](Dart_NativeArguments args) {
-        Dart_SetFfiNativeResolver(Dart_RootLibrary(), ffi_resolver);
-      }));
+  context.AddFfiNativeCallback("SignalNativeTest", CREATE_FFI_LAMBDA([&]() {
+                                 Dart_SetFfiNativeResolver(Dart_RootLibrary(),
+                                                           ffi_resolver);
+                               }));
 
   auto platform_task_runner = CreateNewThread("test_platform_thread");
 
@@ -3758,7 +4294,7 @@ TEST_F(EmbedderTest, PlatformThreadIsolatesWithCustomPlatformTaskRunner) {
     EmbedderConfigBuilder builder(context);
     const auto task_runner_description =
         test_task_runner.GetFlutterTaskRunnerDescription();
-    builder.SetSurface(SkISize::Make(1, 1));
+    builder.SetSurface(DlISize(1, 1));
     builder.SetPlatformTaskRunner(&task_runner_description);
     builder.SetDartEntrypoint("invokePlatformThreadIsolate");
     builder.AddCommandLineArgument("--enable-platform-isolates");

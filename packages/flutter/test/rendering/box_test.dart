@@ -4,8 +4,8 @@
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
-import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'rendering_tester.dart';
@@ -48,19 +48,59 @@ class BadBaselineRenderBox extends RenderBox {
   }
 }
 
+class InvalidSizeAccessInDryLayoutBox extends RenderBox {
+  @override
+  Size computeDryLayout(covariant BoxConstraints constraints) {
+    return constraints.constrain(hasSize ? size : Size.infinite);
+  }
+
+  @override
+  void performLayout() {
+    size = getDryLayout(constraints);
+  }
+}
+
+class _BaselineSizeAccessRootRenderBox extends RenderProxyBox {
+  _BaselineSizeAccessRootRenderBox({required RenderBox child}) : super(child);
+
+  @override
+  void performLayout() {
+    super.performLayout();
+    child!.getDistanceToBaseline(TextBaseline.alphabetic);
+  }
+}
+
+class _BaselineSizeAccessChildRenderBox extends RenderProxyBox {
+  _BaselineSizeAccessChildRenderBox({required RenderBox child}) : super(child);
+
+  @override
+  double? computeDistanceToActualBaseline(TextBaseline baseline) {
+    return child!.size.height;
+  }
+}
+
 void main() {
   TestRenderingFlutterBinding.ensureInitialized();
 
   test('should size to render view', () {
     final RenderBox root = RenderDecoratedBox(
-      decoration: BoxDecoration(
-        color: const Color(0xFF00FF00),
+      decoration: const BoxDecoration(
+        color: Color(0xFF00FF00),
         gradient: RadialGradient(
           center: Alignment.topLeft,
           radius: 1.8,
-          colors: <Color>[Colors.yellow[500]!, Colors.blue[500]!],
+          colors: <Color>[Color(0xFFFF00FF), Color(0xFFFFFF00)],
         ),
-        boxShadow: kElevationToShadow[3],
+        boxShadow: <BoxShadow>[
+          BoxShadow(
+            offset: Offset(0.0, 3.0),
+            blurRadius: 3.0,
+            spreadRadius: -2.0,
+            color: Color(0x33000000),
+          ),
+          BoxShadow(offset: Offset(0.0, 3.0), blurRadius: 4.0, color: Color(0x24000000)),
+          BoxShadow(offset: Offset(0.0, 1.0), blurRadius: 8.0, color: Color(0x1F000000)),
+        ],
       ),
     );
     layout(root);
@@ -157,7 +197,7 @@ void main() {
     );
     layout(root);
 
-    final MissingPerformLayoutRenderBox testBox = MissingPerformLayoutRenderBox();
+    final testBox = MissingPerformLayoutRenderBox();
     {
       late FlutterError result;
       try {
@@ -229,6 +269,48 @@ void main() {
         2,
       );
     }
+  });
+
+  test('Invalid size access error message', () {
+    final testBox = InvalidSizeAccessInDryLayoutBox();
+
+    late FlutterErrorDetails errorDetails;
+    final FlutterExceptionHandler? oldHandler = FlutterError.onError;
+    FlutterError.onError = (FlutterErrorDetails details) {
+      errorDetails = details;
+    };
+    try {
+      testBox.layout(const BoxConstraints.tightFor(width: 100.0, height: 100.0));
+    } finally {
+      FlutterError.onError = oldHandler;
+    }
+
+    expect(
+      errorDetails.toString().replaceAll('\n', ' '),
+      contains(
+        'RenderBox.size accessed in '
+        'InvalidSizeAccessInDryLayoutBox.computeDryLayout. '
+        "The computeDryLayout method must not access the RenderBox's own size, or the size of its child, "
+        "because it's established in performLayout or performResize using different BoxConstraints.",
+      ),
+    );
+  });
+
+  // Regression test for https://github.com/flutter/flutter/issues/157915.
+  test('Does not throw when accessing child size from computeDistanceToActualBaseline', () {
+    final RenderBox leaf = RenderPadding(padding: const EdgeInsets.all(10.0));
+    final child = _BaselineSizeAccessChildRenderBox(child: leaf);
+    final root = _BaselineSizeAccessRootRenderBox(child: child);
+
+    var hadErrors = false;
+    void expectSizeAccessErrors() {
+      absorbOverflowedErrors();
+      hadErrors = true;
+    }
+
+    layout(root, onErrors: expectSizeAccessErrors);
+
+    expect(hadErrors, false);
   });
 
   test('Flex and padding', () {
@@ -306,18 +388,15 @@ void main() {
   });
 
   test('reparenting should clear position', () {
-    final RenderDecoratedBox coloredBox = RenderDecoratedBox(decoration: const BoxDecoration());
+    final coloredBox = RenderDecoratedBox(decoration: const BoxDecoration());
 
-    final RenderPadding paddedBox = RenderPadding(
-      child: coloredBox,
-      padding: const EdgeInsets.all(10.0),
-    );
+    final paddedBox = RenderPadding(child: coloredBox, padding: const EdgeInsets.all(10.0));
     layout(paddedBox);
-    final BoxParentData parentData = coloredBox.parentData! as BoxParentData;
+    final parentData = coloredBox.parentData! as BoxParentData;
     expect(parentData.offset.dx, isNot(equals(0.0)));
     paddedBox.child = null;
 
-    final RenderConstrainedBox constrainedBox = RenderConstrainedBox(
+    final constrainedBox = RenderConstrainedBox(
       child: coloredBox,
       additionalConstraints: const BoxConstraints(),
     );
@@ -326,7 +405,7 @@ void main() {
   });
 
   test('UnconstrainedBox expands to fit children', () {
-    final RenderConstraintsTransformBox unconstrained = RenderConstraintsTransformBox(
+    final unconstrained = RenderConstraintsTransformBox(
       constraintsTransform: ConstraintsTransformBox.widthUnconstrained,
       textDirection: TextDirection.ltr,
       child: RenderConstrainedBox(
@@ -352,7 +431,7 @@ void main() {
   });
 
   test('UnconstrainedBox handles vertical overflow', () {
-    final RenderConstraintsTransformBox unconstrained = RenderConstraintsTransformBox(
+    final unconstrained = RenderConstraintsTransformBox(
       constraintsTransform: ConstraintsTransformBox.unconstrained,
       textDirection: TextDirection.ltr,
       child: RenderConstrainedBox(
@@ -360,7 +439,7 @@ void main() {
       ),
       alignment: Alignment.center,
     );
-    const BoxConstraints viewport = BoxConstraints(maxHeight: 100.0, maxWidth: 100.0);
+    const viewport = BoxConstraints(maxHeight: 100.0, maxWidth: 100.0);
     layout(unconstrained, constraints: viewport);
     expect(unconstrained.getMinIntrinsicHeight(100.0), equals(200.0));
     expect(unconstrained.getMaxIntrinsicHeight(100.0), equals(200.0));
@@ -369,7 +448,7 @@ void main() {
   });
 
   test('UnconstrainedBox handles horizontal overflow', () {
-    final RenderConstraintsTransformBox unconstrained = RenderConstraintsTransformBox(
+    final unconstrained = RenderConstraintsTransformBox(
       constraintsTransform: ConstraintsTransformBox.unconstrained,
       textDirection: TextDirection.ltr,
       child: RenderConstrainedBox(
@@ -377,7 +456,7 @@ void main() {
       ),
       alignment: Alignment.center,
     );
-    const BoxConstraints viewport = BoxConstraints(maxHeight: 100.0, maxWidth: 100.0);
+    const viewport = BoxConstraints(maxHeight: 100.0, maxWidth: 100.0);
     layout(unconstrained, constraints: viewport);
     expect(unconstrained.getMinIntrinsicHeight(100.0), equals(0.0));
     expect(unconstrained.getMaxIntrinsicHeight(100.0), equals(0.0));
@@ -401,14 +480,14 @@ void main() {
     });
 
     test('throws if the resulting constraints are not normalized', () {
-      final RenderConstrainedBox child = RenderConstrainedBox(
+      final child = RenderConstrainedBox(
         additionalConstraints: const BoxConstraints.tightFor(height: 0),
       );
-      final RenderConstraintsTransformBox box = RenderConstraintsTransformBox(
+      final box = RenderConstraintsTransformBox(
         alignment: Alignment.center,
         textDirection: TextDirection.ltr,
-        constraintsTransform:
-            (BoxConstraints constraints) => const BoxConstraints(maxHeight: -1, minHeight: 200),
+        constraintsTransform: (BoxConstraints constraints) =>
+            const BoxConstraints(maxHeight: -1, minHeight: 200),
         child: child,
       );
 
@@ -418,14 +497,14 @@ void main() {
     });
 
     test('overflow is reported when insufficient size is given and clipBehavior is Clip.none', () {
-      bool hadErrors = false;
+      var hadErrors = false;
       void expectOverflowedErrors() {
         absorbOverflowedErrors();
         hadErrors = true;
       }
 
-      final TestClipPaintingContext context = TestClipPaintingContext();
-      for (final Clip? clip in <Clip?>[null, ...Clip.values]) {
+      final context = TestClipPaintingContext();
+      for (final clip in <Clip?>[null, ...Clip.values]) {
         final RenderConstraintsTransformBox box;
         switch (clip) {
           case Clip.none:
@@ -435,8 +514,8 @@ void main() {
             box = RenderConstraintsTransformBox(
               alignment: Alignment.center,
               textDirection: TextDirection.ltr,
-              constraintsTransform:
-                  (BoxConstraints constraints) => constraints.copyWith(maxWidth: double.infinity),
+              constraintsTransform: (BoxConstraints constraints) =>
+                  constraints.copyWith(maxWidth: double.infinity),
               clipBehavior: clip!,
               child: RenderConstrainedBox(
                 additionalConstraints: const BoxConstraints.tightFor(
@@ -449,8 +528,8 @@ void main() {
             box = RenderConstraintsTransformBox(
               alignment: Alignment.center,
               textDirection: TextDirection.ltr,
-              constraintsTransform:
-                  (BoxConstraints constraints) => constraints.copyWith(maxWidth: double.infinity),
+              constraintsTransform: (BoxConstraints constraints) =>
+                  constraints.copyWith(maxWidth: double.infinity),
               child: RenderConstrainedBox(
                 additionalConstraints: const BoxConstraints.tightFor(
                   width: double.maxFinite,
@@ -482,15 +561,12 @@ void main() {
     });
 
     test('handles flow layout', () {
-      final RenderParagraph child = RenderParagraph(
-        TextSpan(text: 'a' * 100),
-        textDirection: TextDirection.ltr,
-      );
-      final RenderConstraintsTransformBox box = RenderConstraintsTransformBox(
+      final child = RenderParagraph(TextSpan(text: 'a' * 100), textDirection: TextDirection.ltr);
+      final box = RenderConstraintsTransformBox(
         alignment: Alignment.center,
         textDirection: TextDirection.ltr,
-        constraintsTransform:
-            (BoxConstraints constraints) => constraints.copyWith(maxWidth: double.infinity),
+        constraintsTransform: (BoxConstraints constraints) =>
+            constraints.copyWith(maxWidth: double.infinity),
         child: child,
       );
 
@@ -507,15 +583,12 @@ void main() {
 
     test('paints even when its size is empty', () {
       // Regression test for https://github.com/flutter/flutter/issues/146840.
-      final RenderParagraph child = RenderParagraph(
-        const TextSpan(text: ''),
-        textDirection: TextDirection.ltr,
-      );
-      final RenderConstraintsTransformBox box = RenderConstraintsTransformBox(
+      final child = RenderParagraph(const TextSpan(text: ''), textDirection: TextDirection.ltr);
+      final box = RenderConstraintsTransformBox(
         alignment: Alignment.center,
         textDirection: TextDirection.ltr,
-        constraintsTransform:
-            (BoxConstraints constraints) => constraints.copyWith(maxWidth: double.infinity),
+        constraintsTransform: (BoxConstraints constraints) =>
+            constraints.copyWith(maxWidth: double.infinity),
         child: child,
       );
 
@@ -525,7 +598,7 @@ void main() {
   });
 
   test('getMinIntrinsicWidth error handling', () {
-    final RenderConstraintsTransformBox unconstrained = RenderConstraintsTransformBox(
+    final unconstrained = RenderConstraintsTransformBox(
       constraintsTransform: ConstraintsTransformBox.unconstrained,
       textDirection: TextDirection.ltr,
       child: RenderConstrainedBox(
@@ -533,7 +606,7 @@ void main() {
       ),
       alignment: Alignment.center,
     );
-    const BoxConstraints viewport = BoxConstraints(maxHeight: 100.0, maxWidth: 100.0);
+    const viewport = BoxConstraints(maxHeight: 100.0, maxWidth: 100.0);
     layout(unconstrained, constraints: viewport);
 
     {
@@ -658,7 +731,7 @@ void main() {
   });
 
   test('UnconstrainedBox.toStringDeep returns useful information', () {
-    final RenderConstraintsTransformBox unconstrained = RenderConstraintsTransformBox(
+    final unconstrained = RenderConstraintsTransformBox(
       constraintsTransform: ConstraintsTransformBox.unconstrained,
       textDirection: TextDirection.ltr,
       alignment: Alignment.center,
@@ -680,20 +753,20 @@ void main() {
   });
 
   test('UnconstrainedBox honors constrainedAxis=Axis.horizontal', () {
-    final RenderConstrainedBox flexible = RenderConstrainedBox(
+    final flexible = RenderConstrainedBox(
       additionalConstraints: const BoxConstraints.expand(height: 200.0),
     );
-    final RenderConstraintsTransformBox unconstrained = RenderConstraintsTransformBox(
+    final unconstrained = RenderConstraintsTransformBox(
       constraintsTransform: ConstraintsTransformBox.heightUnconstrained,
       textDirection: TextDirection.ltr,
       child: RenderFlex(textDirection: TextDirection.ltr, children: <RenderBox>[flexible]),
       alignment: Alignment.center,
     );
-    final FlexParentData flexParentData = flexible.parentData! as FlexParentData;
+    final flexParentData = flexible.parentData! as FlexParentData;
     flexParentData.flex = 1;
     flexParentData.fit = FlexFit.tight;
 
-    const BoxConstraints viewport = BoxConstraints(maxWidth: 100.0);
+    const viewport = BoxConstraints(maxWidth: 100.0);
     layout(unconstrained, constraints: viewport);
 
     expect(unconstrained.size.width, equals(100.0), reason: 'constrained width');
@@ -701,10 +774,10 @@ void main() {
   });
 
   test('UnconstrainedBox honors constrainedAxis=Axis.vertical', () {
-    final RenderConstrainedBox flexible = RenderConstrainedBox(
+    final flexible = RenderConstrainedBox(
       additionalConstraints: const BoxConstraints.expand(width: 200.0),
     );
-    final RenderConstraintsTransformBox unconstrained = RenderConstraintsTransformBox(
+    final unconstrained = RenderConstraintsTransformBox(
       constraintsTransform: ConstraintsTransformBox.widthUnconstrained,
       textDirection: TextDirection.ltr,
       child: RenderFlex(
@@ -714,11 +787,11 @@ void main() {
       ),
       alignment: Alignment.center,
     );
-    final FlexParentData flexParentData = flexible.parentData! as FlexParentData;
+    final flexParentData = flexible.parentData! as FlexParentData;
     flexParentData.flex = 1;
     flexParentData.fit = FlexFit.tight;
 
-    const BoxConstraints viewport = BoxConstraints(maxHeight: 100.0);
+    const viewport = BoxConstraints(maxHeight: 100.0);
     layout(unconstrained, constraints: viewport);
 
     expect(unconstrained.size.width, equals(200.0), reason: 'unconstrained width');
@@ -726,16 +799,16 @@ void main() {
   });
 
   test('clipBehavior is respected', () {
-    const BoxConstraints viewport = BoxConstraints(maxHeight: 100.0, maxWidth: 100.0);
-    final TestClipPaintingContext context = TestClipPaintingContext();
+    const viewport = BoxConstraints(maxHeight: 100.0, maxWidth: 100.0);
+    final context = TestClipPaintingContext();
 
-    bool hadErrors = false;
+    var hadErrors = false;
     void expectOverflowedErrors() {
       absorbOverflowedErrors();
       hadErrors = true;
     }
 
-    for (final Clip? clip in <Clip?>[null, ...Clip.values]) {
+    for (final clip in <Clip?>[null, ...Clip.values]) {
       final RenderConstraintsTransformBox box;
       switch (clip) {
         case Clip.none:
@@ -784,14 +857,14 @@ void main() {
       final HitTestEntry entry1 = HitTestEntry(_DummyHitTestTarget());
       final HitTestEntry entry2 = HitTestEntry(_DummyHitTestTarget());
       final HitTestEntry entry3 = HitTestEntry(_DummyHitTestTarget());
-      final Matrix4 transform = Matrix4.translationValues(40.0, 150.0, 0.0);
+      final transform = Matrix4.translationValues(40.0, 150.0, 0.0);
 
       final HitTestResult wrapped = MyHitTestResult()..publicPushTransform(transform);
       wrapped.add(entry1);
       expect(wrapped.path, equals(<HitTestEntry>[entry1]));
       expect(entry1.transform, transform);
 
-      final BoxHitTestResult wrapping = BoxHitTestResult.wrap(wrapped);
+      final wrapping = BoxHitTestResult.wrap(wrapped);
       expect(wrapping.path, equals(<HitTestEntry>[entry1]));
       expect(wrapping.path, same(wrapped.path));
 
@@ -807,8 +880,8 @@ void main() {
     });
 
     test('addWithPaintTransform', () {
-      final BoxHitTestResult result = BoxHitTestResult();
-      final List<Offset> positions = <Offset>[];
+      final result = BoxHitTestResult();
+      final positions = <Offset>[];
 
       bool isHit = result.addWithPaintTransform(
         transform: null,
@@ -836,7 +909,7 @@ void main() {
       expect(positions.single, const Offset(-20.0, -30.0));
       positions.clear();
 
-      const Offset position = Offset(3, 4);
+      const position = Offset(3, 4);
       isHit = result.addWithPaintTransform(
         transform: null,
         position: position,
@@ -891,8 +964,8 @@ void main() {
     });
 
     test('addWithPaintOffset', () {
-      final BoxHitTestResult result = BoxHitTestResult();
-      final List<Offset> positions = <Offset>[];
+      final result = BoxHitTestResult();
+      final positions = <Offset>[];
 
       bool isHit = result.addWithPaintOffset(
         offset: null,
@@ -920,7 +993,7 @@ void main() {
       expect(positions.single, const Offset(-55.0, -32.0));
       positions.clear();
 
-      const Offset position = Offset(3, 4);
+      const position = Offset(3, 4);
       isHit = result.addWithPaintOffset(
         offset: null,
         position: position,
@@ -962,8 +1035,8 @@ void main() {
     });
 
     test('addWithRawTransform', () {
-      final BoxHitTestResult result = BoxHitTestResult();
-      final List<Offset> positions = <Offset>[];
+      final result = BoxHitTestResult();
+      final positions = <Offset>[];
 
       bool isHit = result.addWithRawTransform(
         transform: null,
@@ -991,7 +1064,7 @@ void main() {
       expect(positions.single, const Offset(20.0, 30.0));
       positions.clear();
 
-      const Offset position = Offset(3, 4);
+      const position = Offset(3, 4);
       isHit = result.addWithRawTransform(
         transform: null,
         position: position,
@@ -1033,8 +1106,8 @@ void main() {
     });
 
     test('addWithOutOfBandPosition', () {
-      final BoxHitTestResult result = BoxHitTestResult();
-      bool ran = false;
+      final result = BoxHitTestResult();
+      var ran = false;
 
       bool isHit = result.addWithOutOfBandPosition(
         paintOffset: const Offset(20, 30),
@@ -1130,7 +1203,7 @@ void main() {
         );
         late FlutterError result;
         try {
-          final BoxHitTestResult result = BoxHitTestResult();
+          final result = BoxHitTestResult();
           renderObject.hitTest(result, position: Offset.zero);
         } on FlutterError catch (e) {
           result = e;
@@ -1168,11 +1241,11 @@ void main() {
 
       {
         late FlutterError result;
-        final FakeMissingSizeRenderBox renderObject = FakeMissingSizeRenderBox();
+        final renderObject = FakeMissingSizeRenderBox();
         layout(renderObject);
         renderObject.fakeMissingSize = true;
         try {
-          final BoxHitTestResult result = BoxHitTestResult();
+          final result = BoxHitTestResult();
           renderObject.hitTest(result, position: Offset.zero);
         } on FlutterError catch (e) {
           result = e;
@@ -1206,15 +1279,15 @@ void main() {
     });
 
     test('localToGlobal with ancestor', () {
-      final RenderConstrainedBox innerConstrained = RenderConstrainedBox(
+      final innerConstrained = RenderConstrainedBox(
         additionalConstraints: const BoxConstraints.tightFor(width: 50, height: 50),
       );
-      final RenderPositionedBox innerCenter = RenderPositionedBox(child: innerConstrained);
-      final RenderConstrainedBox outerConstrained = RenderConstrainedBox(
+      final innerCenter = RenderPositionedBox(child: innerConstrained);
+      final outerConstrained = RenderConstrainedBox(
         additionalConstraints: const BoxConstraints.tightFor(width: 100, height: 100),
         child: innerCenter,
       );
-      final RenderPositionedBox outerCentered = RenderPositionedBox(child: outerConstrained);
+      final outerCentered = RenderPositionedBox(child: outerConstrained);
 
       layout(outerCentered);
 
@@ -1254,13 +1327,13 @@ void main() {
   );
 
   test('debugDoingBaseline flag is cleared after exception', () {
-    final BadBaselineRenderBox badChild = BadBaselineRenderBox();
+    final badChild = BadBaselineRenderBox();
     final RenderBox badRoot = RenderBaseline(
       child: badChild,
       baseline: 0.0,
       baselineType: TextBaseline.alphabetic,
     );
-    final List<dynamic> exceptions = <dynamic>[];
+    final exceptions = <dynamic>[];
     layout(
       badRoot,
       onErrors: () {

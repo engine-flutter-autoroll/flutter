@@ -12,29 +12,27 @@ import '../src/fake_devices.dart';
 
 void main() {
   group('LogScanningVMServiceDiscoveryForAttach', () {
-    testWithoutContext('can discover the port', () async {
-      final FakeDeviceLogReader logReader = FakeDeviceLogReader();
-      final LogScanningVMServiceDiscoveryForAttach discovery =
-          LogScanningVMServiceDiscoveryForAttach(
-            Future<FakeDeviceLogReader>.value(logReader),
-            ipv6: false,
-            logger: BufferLogger.test(),
-          );
+    test('can discover the port', () async {
+      final logReader = FakeDeviceLogReader();
+      final discovery = LogScanningVMServiceDiscoveryForAttach(
+        Future<FakeDeviceLogReader>.value(logReader),
+        ipv6: false,
+        logger: BufferLogger.test(),
+      );
 
       logReader.addLine('The Dart VM service is listening on http://127.0.0.1:9999');
 
       expect(await discovery.uris.first, Uri.parse('http://127.0.0.1:9999'));
     });
 
-    testWithoutContext('ignores the port that does not match devicePort', () async {
-      final FakeDeviceLogReader logReader = FakeDeviceLogReader();
-      final LogScanningVMServiceDiscoveryForAttach discovery =
-          LogScanningVMServiceDiscoveryForAttach(
-            Future<FakeDeviceLogReader>.value(logReader),
-            devicePort: 9998,
-            ipv6: false,
-            logger: BufferLogger.test(),
-          );
+    test('ignores the port that does not match devicePort', () async {
+      final logReader = FakeDeviceLogReader();
+      final discovery = LogScanningVMServiceDiscoveryForAttach(
+        Future<FakeDeviceLogReader>.value(logReader),
+        devicePort: 9998,
+        ipv6: false,
+        logger: BufferLogger.test(),
+      );
 
       logReader.addLine('The Dart VM service is listening on http://127.0.0.1:9999');
       logReader.addLine('The Dart VM service is listening on http://127.0.0.1:9998');
@@ -42,16 +40,15 @@ void main() {
       expect(await discovery.uris.first, Uri.parse('http://127.0.0.1:9998'));
     });
 
-    testWithoutContext('forwards the port if given a port forwarder', () async {
-      final FakeDeviceLogReader logReader = FakeDeviceLogReader();
-      final FakePortForwarder portForwarder = FakePortForwarder(9900);
-      final LogScanningVMServiceDiscoveryForAttach discovery =
-          LogScanningVMServiceDiscoveryForAttach(
-            Future<FakeDeviceLogReader>.value(logReader),
-            portForwarder: portForwarder,
-            ipv6: false,
-            logger: BufferLogger.test(),
-          );
+    test('forwards the port if given a port forwarder', () async {
+      final logReader = FakeDeviceLogReader();
+      final portForwarder = FakePortForwarder(9900);
+      final discovery = LogScanningVMServiceDiscoveryForAttach(
+        Future<FakeDeviceLogReader>.value(logReader),
+        portForwarder: portForwarder,
+        ipv6: false,
+        logger: BufferLogger.test(),
+      );
 
       logReader.addLine('The Dart VM service is listening on http://127.0.0.1:9999');
 
@@ -60,17 +57,16 @@ void main() {
       expect(portForwarder.forwardHostPort, null);
     });
 
-    testWithoutContext('uses the host port if given', () async {
-      final FakeDeviceLogReader logReader = FakeDeviceLogReader();
-      final FakePortForwarder portForwarder = FakePortForwarder(9900);
-      final LogScanningVMServiceDiscoveryForAttach discovery =
-          LogScanningVMServiceDiscoveryForAttach(
-            Future<FakeDeviceLogReader>.value(logReader),
-            portForwarder: portForwarder,
-            hostPort: 9901,
-            ipv6: false,
-            logger: BufferLogger.test(),
-          );
+    test('uses the host port if given', () async {
+      final logReader = FakeDeviceLogReader();
+      final portForwarder = FakePortForwarder(9900);
+      final discovery = LogScanningVMServiceDiscoveryForAttach(
+        Future<FakeDeviceLogReader>.value(logReader),
+        portForwarder: portForwarder,
+        hostPort: 9901,
+        ipv6: false,
+        logger: BufferLogger.test(),
+      );
 
       logReader.addLine('The Dart VM service is listening on http://127.0.0.1:9999');
 
@@ -98,7 +94,7 @@ void main() {
       ]);
     });
 
-    testWithoutContext('uris returns from both delegates', () async {
+    test('uris returns from both delegates', () async {
       uris1.add(Uri.parse('http://127.0.0.1:1'));
       uris1.add(Uri.parse('http://127.0.0.2:2'));
       uris2.add(Uri.parse('http://127.0.0.3:3'));

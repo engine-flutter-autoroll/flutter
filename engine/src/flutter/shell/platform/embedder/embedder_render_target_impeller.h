@@ -16,7 +16,8 @@ class EmbedderRenderTargetImpeller final : public EmbedderRenderTarget {
       std::shared_ptr<impeller::AiksContext> aiks_context,
       std::unique_ptr<impeller::RenderTarget> impeller_target,
       fml::closure on_release,
-      fml::closure framebuffer_destruction_callback);
+      fml::closure framebuffer_destruction_callback,
+      fml::closure did_render = nullptr);
 
   // |EmbedderRenderTarget|
   ~EmbedderRenderTargetImpeller() override;
@@ -31,12 +32,16 @@ class EmbedderRenderTargetImpeller final : public EmbedderRenderTarget {
   std::shared_ptr<impeller::AiksContext> GetAiksContext() const override;
 
   // |EmbedderRenderTarget|
-  SkISize GetRenderTargetSize() const override;
+  DlISize GetRenderTargetSize() const override;
+
+  // |EmbedderRenderTarget|
+  void DidRender() override;
 
  private:
   std::shared_ptr<impeller::AiksContext> aiks_context_;
   std::unique_ptr<impeller::RenderTarget> impeller_target_;
   fml::closure framebuffer_destruction_callback_;
+  fml::closure did_render_;
 
   FML_DISALLOW_COPY_AND_ASSIGN(EmbedderRenderTargetImpeller);
 };

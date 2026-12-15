@@ -5,8 +5,8 @@
 import 'dart:async';
 import 'dart:js_interop';
 import 'dart:ui' as ui;
-import 'dart:ui_web' as ui_web;
 
+import 'package:collection/collection.dart';
 import 'package:flutter/foundation.dart';
 
 import '../web.dart' as web;
@@ -92,13 +92,8 @@ class NetworkImage extends image_provider.ImageProvider<image_provider.NetworkIm
     image_provider.NetworkImage key,
     image_provider.DecoderBufferCallback decode,
   ) {
-    // Ownership of this controller is handed off to [_loadAsync]; it is that
-    // method's responsibility to close the controller's stream when the image
-    // has been loaded or an error is thrown.
-    final StreamController<ImageChunkEvent> chunkEvents = StreamController<ImageChunkEvent>();
-
     return _ForwardingImageStreamCompleter(
-      _loadAsync(key as NetworkImage, decode, chunkEvents),
+      _loadAsync(key as NetworkImage, decode),
       informationCollector: _imageStreamInformationCollector(key),
       debugLabel: key.url,
     );
@@ -109,13 +104,8 @@ class NetworkImage extends image_provider.ImageProvider<image_provider.NetworkIm
     image_provider.NetworkImage key,
     image_provider.ImageDecoderCallback decode,
   ) {
-    // Ownership of this controller is handed off to [_loadAsync]; it is that
-    // method's responsibility to close the controller's stream when the image
-    // has been loaded or an error is thrown.
-    final StreamController<ImageChunkEvent> chunkEvents = StreamController<ImageChunkEvent>();
-
     return _ForwardingImageStreamCompleter(
-      _loadAsync(key as NetworkImage, decode, chunkEvents),
+      _loadAsync(key as NetworkImage, decode),
       informationCollector: _imageStreamInformationCollector(key),
       debugLabel: key.url,
     );
@@ -124,34 +114,25 @@ class NetworkImage extends image_provider.ImageProvider<image_provider.NetworkIm
   InformationCollector? _imageStreamInformationCollector(image_provider.NetworkImage key) {
     InformationCollector? collector;
     assert(() {
-      collector =
-          () => <DiagnosticsNode>[
-            DiagnosticsProperty<image_provider.ImageProvider>('Image provider', this),
-            DiagnosticsProperty<NetworkImage>('Image key', key as NetworkImage),
-          ];
+      collector = () => <DiagnosticsNode>[
+        DiagnosticsProperty<image_provider.ImageProvider>('Image provider', this),
+        DiagnosticsProperty<NetworkImage>('Image key', key as NetworkImage),
+      ];
       return true;
     }());
     return collector;
   }
 
-  // HTML renderer does not support decoding network images to a specified size. The decode parameter
-  // here is ignored and `ui_web.createImageCodecFromUrl` will be used directly
-  // in place of the typical `instantiateImageCodec` method.
-  Future<ImageStreamCompleter> _loadAsync(
-    NetworkImage key,
-    _SimpleDecoderCallback decode,
-    StreamController<ImageChunkEvent> chunkEvents,
-  ) async {
+  Future<ImageStreamCompleter> _loadAsync(NetworkImage key, _SimpleDecoderCallback decode) async {
     assert(key == this);
 
     Future<ImageStreamCompleter> loadViaDecode() async {
       // Resolve the Codec before passing it to
-      // [MultiFrameImageStreamCompleter] so any errors aren't reported
-      // twice (once from the MultiFrameImageStreamCompleter and again
-      // from the wrapping [ForwardingImageStreamCompleter]).
+      // `MultiFrameImageStreamCompleter` so any errors aren't reported
+      // twice (once from the `MultiFrameImageStreamCompleter` and again
+      // from the wrapping `_ForwardingImageStreamCompleter`).
       final ui.Codec codec = await _fetchImageBytes(decode);
       return MultiFrameImageStreamCompleter(
-        chunkEvents: chunkEvents.stream,
         codec: Future<ui.Codec>.value(codec),
         scale: key.scale,
         debugLabel: key.url,
@@ -176,9 +157,6 @@ class NetworkImage extends image_provider.ImageProvider<image_provider.NetworkIm
     final bool containsNetworkImageHeaders = key.headers?.isNotEmpty ?? false;
     // When headers are set, the image can only be loaded by decoding.
     //
-    // For the HTML renderer, `ui_web.createImageCodecFromUrl` method is not
-    // capable of handling headers.
-    //
     // For CanvasKit and Skwasm, it is not possible to load an <img> element and
     // pass the headers with the request to fetch the image. Since the user has
     // provided headers, this function should assume the headers are required to
@@ -186,32 +164,6 @@ class NetworkImage extends image_provider.ImageProvider<image_provider.NetworkIm
     // in an <img> tag without the headers.
     if (containsNetworkImageHeaders) {
       return loadViaDecode();
-    }
-
-    if (!isSkiaWeb) {
-      // This branch is only hit by the HTML renderer, which is deprecated. The
-      // HTML renderer supports loading images with CORS restrictions, so we
-      // don't need to catch errors and try loading the image in an <img> tag
-      // in this case.
-
-      // Resolve the Codec before passing it to
-      // [MultiFrameImageStreamCompleter] so any errors aren't reported
-      // twice (once from the MultiFrameImageStreamCompleter) and again
-      // from the wrapping [ForwardingImageStreamCompleter].
-      final Uri resolved = Uri.base.resolve(key.url);
-      final ui.Codec codec = await ui_web.createImageCodecFromUrl(
-        resolved,
-        chunkCallback: (int bytes, int total) {
-          chunkEvents.add(ImageChunkEvent(cumulativeBytesLoaded: bytes, expectedTotalBytes: total));
-        },
-      );
-      return MultiFrameImageStreamCompleter(
-        chunkEvents: chunkEvents.stream,
-        codec: Future<ui.Codec>.value(codec),
-        scale: key.scale,
-        debugLabel: key.url,
-        informationCollector: _imageStreamInformationCollector(key),
-      );
     }
 
     switch (webHtmlElementStrategy) {
@@ -235,7 +187,7 @@ class NetworkImage extends image_provider.ImageProvider<image_provider.NetworkIm
 
     final bool containsNetworkImageHeaders = headers?.isNotEmpty ?? false;
 
-    final Completer<web.XMLHttpRequest> completer = Completer<web.XMLHttpRequest>();
+    final completer = Completer<web.XMLHttpRequest>();
     final web.XMLHttpRequest request = httpRequestFactory();
 
     request.open('GET', url, true);
@@ -251,8 +203,8 @@ class NetworkImage extends image_provider.ImageProvider<image_provider.NetworkIm
       (web.Event e) {
         final int status = request.status;
         final bool accepted = status >= 200 && status < 300;
-        final bool fileUri = status == 0; // file:// URIs have status of 0.
-        final bool notModified = status == 304;
+        final fileUri = status == 0; // file:// URIs have status of 0.
+        final notModified = status == 304;
         final bool unknownRedirect = status > 307 && status < 400;
         final bool success = accepted || fileUri || notModified || unknownRedirect;
 
@@ -269,9 +221,8 @@ class NetworkImage extends image_provider.ImageProvider<image_provider.NetworkIm
     request.addEventListener(
       'error',
       ((JSObject e) => completer.completeError(
-            image_provider.NetworkImageLoadException(statusCode: request.status, uri: resolved),
-          ))
-          .toJS,
+        image_provider.NetworkImageLoadException(statusCode: request.status, uri: resolved),
+      )).toJS,
     );
 
     request.send();
@@ -292,21 +243,33 @@ class NetworkImage extends image_provider.ImageProvider<image_provider.NetworkIm
     if (other.runtimeType != runtimeType) {
       return false;
     }
-    return other is NetworkImage && other.url == url && other.scale == scale;
+    return other is NetworkImage &&
+        other.url == url &&
+        other.scale == scale &&
+        other.webHtmlElementStrategy == webHtmlElementStrategy &&
+        mapEquals(other.headers, headers);
   }
 
   @override
-  int get hashCode => Object.hash(url, scale);
+  int get hashCode => Object.hash(
+    url,
+    scale,
+    webHtmlElementStrategy,
+    const MapEquality<String, String>().hash(headers),
+  );
 
   @override
   String toString() =>
-      '${objectRuntimeType(this, 'NetworkImage')}("$url", scale: ${scale.toStringAsFixed(1)})';
+      '${objectRuntimeType(this, 'NetworkImage')}("$url", scale: ${scale.toStringAsFixed(1)}, webHtmlElementStrategy: ${webHtmlElementStrategy.name}, headers: $headers)';
 }
 
 /// An [ImageStreamCompleter] that delegates to another [ImageStreamCompleter]
 /// that is loaded asynchronously.
 ///
-/// This completer keeps its child completer alive until this completer is disposed.
+/// The child completer is kept alive with a keep-alive handle until this
+/// completer is disposed, but is only listened to while this completer has
+/// listeners, so that a child such as [MultiFrameImageStreamCompleter] can
+/// pause decoding when nothing is listening.
 class _ForwardingImageStreamCompleter extends ImageStreamCompleter {
   _ForwardingImageStreamCompleter(
     this.task, {
@@ -318,27 +281,14 @@ class _ForwardingImageStreamCompleter extends ImageStreamCompleter {
       (ImageStreamCompleter value) {
         resolved = true;
         if (_disposed) {
-          // Add a listener since the delegate completer won't dispose if it never
-          // had a listener.
-          value.addListener(ImageStreamListener((_, _) {}));
           value.maybeDispose();
           return;
         }
         completer = value;
-        handle = completer.keepAlive();
-        completer.addListener(
-          ImageStreamListener(
-            (ImageInfo image, bool synchronousCall) {
-              setImage(image);
-            },
-            onChunk: (ImageChunkEvent event) {
-              reportImageChunkEvent(event);
-            },
-            onError: (Object exception, StackTrace? stackTrace) {
-              reportError(exception: exception, stack: stackTrace);
-            },
-          ),
-        );
+        _completerHandle = completer.keepAlive();
+        if (hasListeners) {
+          _subscribeToCompleter();
+        }
       },
       onError: (Object error, StackTrace stack) {
         reportError(
@@ -355,16 +305,97 @@ class _ForwardingImageStreamCompleter extends ImageStreamCompleter {
   final Future<ImageStreamCompleter> task;
   bool resolved = false;
   late final ImageStreamCompleter completer;
-  late final ImageStreamCompleterHandle handle;
+
+  /// Keeps [completer] alive while this completer is not listening to it.
+  ///
+  /// Without it, [completer] would be disposed as soon as this completer
+  /// removes [_innerListener]. Released in [onDisposed].
+  ImageStreamCompleterHandle? _completerHandle;
+
+  /// Whether [_innerListener] is currently added to [completer].
+  ///
+  /// This is true only while this completer has listeners of its own, so that
+  /// [completer] sees no listeners, and can pause, when nothing is listening.
+  bool _subscribed = false;
+
+  /// The last error forwarded from [completer] to this completer.
+  ///
+  /// When this completer subscribes again, [completer] immediately replays
+  /// its last error. If that error was already forwarded, the replay is
+  /// ignored so it is not reported twice.
+  Object? _lastForwardedError;
 
   bool _disposed = false;
 
+  // reportErrors is false because this completer reports forwarded errors to
+  // its own listeners. An error that reaches [completer] while this completer
+  // is not subscribed is kept by [completer] and forwarded when a listener is
+  // added again, instead of being sent to FlutterError.onError by [completer].
+  late final ImageStreamListener _innerListener = ImageStreamListener(
+    (ImageInfo image, bool synchronousCall) {
+      setImage(image);
+    },
+    onChunk: (ImageChunkEvent event) {
+      reportImageChunkEvent(event);
+    },
+    onError: (Object exception, StackTrace? stackTrace) {
+      if (identical(exception, _lastForwardedError)) {
+        return;
+      }
+      _lastForwardedError = exception;
+      reportError(exception: exception, stack: stackTrace);
+    },
+    reportErrors: false,
+  );
+
+  @override
+  void addListener(ImageStreamListener listener) {
+    // Subscribe before adding, so the child's synchronous replay of its
+    // current frame lands in setImage while this completer has no listeners
+    // yet. The new listener then receives exactly one frame, from
+    // super.addListener's own replay.
+    if (!_disposed && !hasListeners) {
+      _subscribeToCompleter();
+    }
+    super.addListener(listener);
+  }
+
+  @override
+  void removeListener(ImageStreamListener listener) {
+    super.removeListener(listener);
+    // super.removeListener may already have disposed this completer (no
+    // listeners and no handles), in which case onDisposed unsubscribed and
+    // this is a no-op.
+    if (!hasListeners) {
+      _unsubscribeFromCompleter();
+    }
+  }
+
+  void _subscribeToCompleter() {
+    if (!resolved || _subscribed) {
+      return;
+    }
+    // Set before calling addListener: the child may synchronously emit a
+    // frame, and a listener reacting to it may remove itself, re-entering
+    // _unsubscribeFromCompleter.
+    _subscribed = true;
+    completer.addListener(_innerListener);
+  }
+
+  void _unsubscribeFromCompleter() {
+    if (!_subscribed) {
+      return;
+    }
+    _subscribed = false;
+    completer.removeListener(_innerListener);
+  }
+
   @override
   void onDisposed() {
-    if (resolved) {
-      handle.dispose();
-    }
     _disposed = true;
+    _unsubscribeFromCompleter();
+    _completerHandle?.dispose();
+    _completerHandle = null;
     super.onDisposed();
   }
 }

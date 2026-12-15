@@ -25,7 +25,7 @@ class EmbedderSemanticsUpdate {
   FlutterSemanticsUpdate* get() { return &update_; }
 
  private:
-  FlutterSemanticsUpdate update_;
+  FlutterSemanticsUpdate update_{};
   std::vector<FlutterSemanticsNode> nodes_;
   std::vector<FlutterSemanticsCustomAction> actions_;
 
@@ -47,7 +47,8 @@ class EmbedderSemanticsUpdate {
 // and the temporary embedder-specific objects are automatically cleaned up.
 class EmbedderSemanticsUpdate2 {
  public:
-  EmbedderSemanticsUpdate2(const SemanticsNodeUpdates& nodes,
+  EmbedderSemanticsUpdate2(int64_t view_id,
+                           const SemanticsNodeUpdates& nodes,
                            const CustomAccessibilityActionUpdates& actions);
 
   ~EmbedderSemanticsUpdate2();
@@ -61,11 +62,12 @@ class EmbedderSemanticsUpdate2 {
   // must remain valid for the duration of the semantics update callback.
   // They are automatically cleaned up when |EmbedderSemanticsUpdate2| is
   // destroyed.
-  FlutterSemanticsUpdate2 update_;
+  FlutterSemanticsUpdate2 update_{};
   std::vector<FlutterSemanticsNode2> nodes_;
   std::vector<FlutterSemanticsNode2*> node_pointers_;
   std::vector<FlutterSemanticsCustomAction2> actions_;
   std::vector<FlutterSemanticsCustomAction2*> action_pointers_;
+  std::vector<std::unique_ptr<FlutterSemanticsFlags>> flags_;
 
   std::vector<std::unique_ptr<std::vector<const FlutterStringAttribute*>>>
       node_string_attributes_;

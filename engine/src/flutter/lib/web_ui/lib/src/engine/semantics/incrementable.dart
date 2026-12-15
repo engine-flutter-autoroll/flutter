@@ -20,9 +20,11 @@ import 'semantics.dart';
 /// events. This is to prevent the browser from taking over drag gestures. Drag
 /// gestures must be interpreted by the Flutter framework.
 class SemanticIncrementable extends SemanticRole {
-  SemanticIncrementable(SemanticsObject semanticsObject)
-    : _focusManager = AccessibilityFocusManager(semanticsObject.owner),
-      super.blank(EngineSemanticsRole.incrementable, semanticsObject) {
+  SemanticIncrementable(
+    SemanticsObject semanticsObject, [
+    EngineSemanticsRole kind = EngineSemanticsRole.incrementable,
+  ]) : _focusManager = AccessibilityFocusManager(semanticsObject.owner),
+       super.blank(kind, semanticsObject) {
     // The following generic roles can coexist with incrementables. Generic focus
     // management is not used by this role because the root DOM element is not
     // the one being focused on, but the internal `<input>` element.
@@ -36,12 +38,12 @@ class SemanticIncrementable extends SemanticRole {
 
     _element.addEventListener(
       'change',
-      createDomEventListener((_) {
+      createDomEventListener((DomEvent _) {
         if (_element.disabled!) {
           return;
         }
         _pendingResync = true;
-        final int newInputValue = int.parse(_element.value!);
+        final int newInputValue = int.parse(_element.value);
         if (newInputValue > _currentSurrogateValue) {
           _currentSurrogateValue += 1;
           EnginePlatformDispatcher.instance.invokeOnSemanticsAction(
@@ -72,6 +74,14 @@ class SemanticIncrementable extends SemanticRole {
   }
 
   @override
+  bool get acceptsPointerEvents {
+    return switch (semanticsObject.hitTestBehavior) {
+      ui.SemanticsHitTestBehavior.transparent => false,
+      _ => true,
+    };
+  }
+
+  @override
   bool focusAsRouteDefault() {
     _element.focusWithoutScroll();
     return true;
@@ -96,24 +106,45 @@ class SemanticIncrementable extends SemanticRole {
   /// [GestureMode.browserGestures].
   late final GestureModeCallback _gestureModeListener;
 
-  /// Whether we forwarded a semantics action to the framework and awaiting an
-  /// update.
+  /// Whether we forwarded a semantics action to the framework and are awaiting
+  /// an update, or the role was newly attached and has not yet synced its
+  /// input values.
   ///
   /// This field is used to determine whether the HTML DOM of the semantics
-  /// tree should be updated.
-  bool _pendingResync = false;
+  /// tree should be updated. It starts out as true so that a newly attached
+  /// role syncs its initial range attributes even when the semantics object's
+  /// value fields are not dirty.
+  bool _pendingResync = true;
+
+  @override
+  void updateValidationResult() {
+    SemanticRole.updateAriaInvalid(_element, semanticsObject.validationResult);
+  }
 
   @override
   void update() {
     super.update();
 
+    final String? ariaLabel = element.getAttribute('aria-label');
+    if (ariaLabel != null && ariaLabel.trim().isNotEmpty) {
+      _element.setAttribute('aria-label', ariaLabel);
+    } else {
+      _element.removeAttribute('aria-label');
+    }
+
     switch (EngineSemantics.instance.gestureMode) {
       case GestureMode.browserGestures:
         _enableBrowserGestureHandling();
-        _updateInputValues();
       case GestureMode.pointerEvents:
         _disableBrowserGestureHandling();
     }
+    // Always sync the input element's value attributes, even while the input
+    // is disabled in pointer-events mode. Otherwise, when semantics is first
+    // enabled by a pointer interaction (e.g. clicking the "Enable
+    // Accessibility" placeholder), the slider's initial update arrives while
+    // the gesture mode is `pointerEvents`.
+    // See https://github.com/flutter/flutter/issues/186472.
+    _updateInputValues();
     _focusManager.changeFocus(semanticsObject.hasFocus);
   }
 
@@ -126,8 +157,6 @@ class SemanticIncrementable extends SemanticRole {
   }
 
   void _updateInputValues() {
-    assert(EngineSemantics.instance.gestureMode == GestureMode.browserGestures);
-
     final bool updateNeeded =
         _pendingResync ||
         semanticsObject.isValueDirty ||
@@ -140,20 +169,22 @@ class SemanticIncrementable extends SemanticRole {
 
     _pendingResync = false;
 
-    final String surrogateTextValue = '$_currentSurrogateValue';
+    final surrogateTextValue = '$_currentSurrogateValue';
     _element.value = surrogateTextValue;
     _element.setAttribute('aria-valuenow', surrogateTextValue);
     _element.setAttribute('aria-valuetext', semanticsObject.value!);
 
     final bool canIncrease = semanticsObject.increasedValue!.isNotEmpty;
-    final String surrogateMaxTextValue =
-        canIncrease ? '${_currentSurrogateValue + 1}' : surrogateTextValue;
+    final surrogateMaxTextValue = canIncrease
+        ? '${_currentSurrogateValue + 1}'
+        : surrogateTextValue;
     _element.max = surrogateMaxTextValue;
     _element.setAttribute('aria-valuemax', surrogateMaxTextValue);
 
     final bool canDecrease = semanticsObject.decreasedValue!.isNotEmpty;
-    final String surrogateMinTextValue =
-        canDecrease ? '${_currentSurrogateValue - 1}' : surrogateTextValue;
+    final surrogateMinTextValue = canDecrease
+        ? '${_currentSurrogateValue - 1}'
+        : surrogateTextValue;
     _element.min = surrogateMinTextValue;
     _element.setAttribute('aria-valuemin', surrogateMinTextValue);
   }

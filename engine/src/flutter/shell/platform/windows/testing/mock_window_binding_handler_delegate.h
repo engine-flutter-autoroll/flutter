@@ -20,7 +20,14 @@ class MockWindowBindingHandlerDelegate : public WindowBindingHandlerDelegate {
   MOCK_METHOD(void, OnWindowRepaint, (), (override));
   MOCK_METHOD(void,
               OnPointerMove,
-              (double, double, FlutterPointerDeviceKind, int32_t, int),
+              (double,
+               double,
+               FlutterPointerDeviceKind,
+               int32_t,
+               uint64_t,
+               uint32_t,
+               uint32_t,
+               int),
               (override));
   MOCK_METHOD(void,
               OnPointerDown,
@@ -28,15 +35,13 @@ class MockWindowBindingHandlerDelegate : public WindowBindingHandlerDelegate {
                double,
                FlutterPointerDeviceKind,
                int32_t,
-               FlutterPointerMouseButtons),
+               uint64_t,
+               uint32_t,
+               uint32_t),
               (override));
   MOCK_METHOD(void,
               OnPointerUp,
-              (double,
-               double,
-               FlutterPointerDeviceKind,
-               int32_t,
-               FlutterPointerMouseButtons),
+              (double, double, FlutterPointerDeviceKind, int32_t, uint64_t),
               (override));
   MOCK_METHOD(void,
               OnPointerLeave,
@@ -52,6 +57,10 @@ class MockWindowBindingHandlerDelegate : public WindowBindingHandlerDelegate {
   MOCK_METHOD(void,
               OnKey,
               (int, int, int, char32_t, bool, bool, KeyEventCallback),
+              (override));
+  MOCK_METHOD(void,
+              OnFocus,
+              (FlutterViewFocusState, FlutterViewFocusDirection),
               (override));
   MOCK_METHOD(void, OnComposeBegin, (), (override));
   MOCK_METHOD(void, OnComposeCommit, (), (override));

@@ -22,7 +22,7 @@ Flutter provides multiple functionality through self-service services. Most of t
   <tr>
    <td>Flutter organization members
    </td>
-   <td>[Anyone with write access to the flutter organization resources.](./contributing/Contributor-access.md)
+   <td>[Members of the Flutter Contributor Ladder (Reviewers, Committers, and Maintainers).](./contributing/Contributor-access.md)
    </td>
   </tr>
   <tr>
@@ -76,9 +76,9 @@ Flutter provides multiple functionality through self-service services. Most of t
    </td>
    <td>Flutter contributors
    </td>
-   <td><a href="https://github.com/flutter/engine/blob/main/ci/builders/README.md">Link</a>
+   <td><a href="https://github.com/flutter/flutter/blob/main/engine/src/flutter/ci/builders/README.md">Link</a>
    </td>
-   <td><a href="https://github.com/flutter/engine/tree/main/ci/builders">engine/ci/builders</a> in the <a href="https://github.com/flutter/engine/tree/main">flutter/engine</a> repository contains all the current configuration files.
+   <td><a href="https://github.com/flutter/flutter/tree/main/engine/src/flutter/ci/builders">engine/src/flutter/ci/builders</a> in the <a href="https://github.com/flutter/flutter/tree/main/engine">flutter engine</a> folder contains all the current configuration files.
    </td>
   </tr>
   <tr>
@@ -114,7 +114,7 @@ Flutter provides multiple functionality through self-service services. Most of t
    </td>
    <td>[Link](./engine/release/Code-signing-metadata.md)
    </td>
-   <td>GN files and global generator scripts in the <a href="https://github.com/flutter/engine">flutter/engine</a> repository.
+   <td>GN files and global generator scripts in the <a href="https://github.com/flutter/flutter/tree/main/engine">flutter engine</a> folder.
    </td>
   </tr>
   <tr>
@@ -283,9 +283,9 @@ Flutter provides multiple functionality through self-service services. Most of t
    </td>
    <td>Flutter organization members
    </td>
-   <td><a href="https://github.com/flutter/engine/security/code-scanning">Link</a>
+   <td><a href="https://github.com/flutter/flutter/security/code-scanning">Link</a>
    </td>
-   <td><a href="https://github.com/flutter/engine/security">Engine GitHub security tab</a>.
+   <td><a href="https://github.com/flutter/flutter/security">Flutter GitHub security tab</a>.
    </td>
   </tr>
   <tr>
@@ -315,4 +315,4 @@ Flutter provides multiple functionality through self-service services. Most of t
 </table>
 
 
-Googlers can access the internal version using [go/flutter-self-service](http://go/flutter-self-service)
+Googlers can access the internal version using [go/flutter-self-service](https://goto.google.com/flutter-self-service)

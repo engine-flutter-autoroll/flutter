@@ -9,7 +9,10 @@
 #include <algorithm>
 
 #include "flutter/fml/logging.h"
+#import "flutter/shell/platform/darwin/common/framework/Headers/FlutterMacros.h"
 #import "flutter/shell/platform/darwin/macos/framework/Source/FlutterSurface.h"
+
+FLUTTER_ASSERT_ARC
 
 @implementation FlutterSurfacePresentInfo
 @end
@@ -19,6 +22,7 @@
   id<MTLCommandQueue> _commandQueue;
   CALayer* _containingLayer;
   __weak id<FlutterSurfaceManagerDelegate> _delegate;
+  BOOL _wideGamut;
 
   // Available (cached) back buffer surfaces. These will be cleared during
   // present and replaced by current frong surfaces.
@@ -104,18 +108,33 @@ static void UpdateContentSubLayers(CALayer* layer,
 - (instancetype)initWithDevice:(id<MTLDevice>)device
                   commandQueue:(id<MTLCommandQueue>)commandQueue
                          layer:(CALayer*)containingLayer
-                      delegate:(__weak id<FlutterSurfaceManagerDelegate>)delegate {
+                      delegate:(__weak id<FlutterSurfaceManagerDelegate>)delegate
+                     wideGamut:(BOOL)wideGamut {
   if (self = [super init]) {
     _device = device;
     _commandQueue = commandQueue;
     _containingLayer = containingLayer;
     _delegate = delegate;
-
+    _wideGamut = wideGamut;
     _backBufferCache = [[FlutterBackBufferCache alloc] init];
     _frontSurfaces = [NSMutableArray array];
     _layers = [NSMutableArray array];
   }
   return self;
+}
+
+- (void)setEnableWideGamut:(BOOL)enableWideGamut {
+  FML_DCHECK([NSThread isMainThread]);
+  if (_wideGamut == enableWideGamut) {
+    return;
+  }
+  _wideGamut = enableWideGamut;
+
+  // Flush cached surfaces since they have the wrong pixel format.
+  [_backBufferCache flush];
+
+  // Clear front surfaces — they will be replaced on the next present.
+  [_frontSurfaces removeAllObjects];
 }
 
 - (FlutterBackBufferCache*)backBufferCache {
@@ -133,7 +152,7 @@ static void UpdateContentSubLayers(CALayer* layer,
 - (FlutterSurface*)surfaceForSize:(CGSize)size {
   FlutterSurface* surface = [_backBufferCache removeSurfaceForSize:size];
   if (surface == nil) {
-    surface = [[FlutterSurface alloc] initWithSize:size device:_device];
+    surface = [[FlutterSurface alloc] initWithSize:size device:_device enableWideGamut:_wideGamut];
   }
   return surface;
 }
@@ -151,6 +170,14 @@ static void UpdateContentSubLayers(CALayer* layer,
 
 - (void)commit:(NSArray<FlutterSurfacePresentInfo*>*)surfaces {
   FML_DCHECK([NSThread isMainThread]);
+
+  // Check if incoming surfaces match current wide gamut mode.
+  // If not, discard them by returning early - they will be released.
+  for (FlutterSurfacePresentInfo* info in surfaces) {
+    if (info.surface.isWideGamut != _wideGamut) {
+      return;
+    }
+  }
 
   // Release all unused back buffer surfaces and replace them with front surfaces.
   [_backBufferCache returnSurfaces:_frontSurfaces];
@@ -222,18 +249,9 @@ static CGSize GetRequiredFrameSize(NSArray<FlutterSurfacePresentInfo*>* surfaces
   [commandBuffer commit];
   [commandBuffer waitUntilScheduled];
 
-  dispatch_block_t presentBlock = ^{
-    // Get the actual dimensions of the frame (relevant for thread synchronizer).
-    CGSize size = GetRequiredFrameSize(surfaces);
-    [_delegate onPresent:size
-               withBlock:^{
-                 _lastPresentationTime = presentationTime;
-                 [self commit:surfaces];
-                 if (notify != nil) {
-                   notify();
-                 }
-               }];
-  };
+  CGSize size = GetRequiredFrameSize(surfaces);
+
+  CFTimeInterval delay = 0;
 
   if (presentationTime > 0) {
     // Enforce frame pacing. It seems that the target timestamp of CVDisplayLink does not
@@ -249,17 +267,20 @@ static CGSize GetRequiredFrameSize(NSArray<FlutterSurfacePresentInfo*>* surfaces
     // as a average_frame_rasterizer_time_millis regresson.
     CFTimeInterval minPresentationTime = (presentationTime + _lastPresentationTime) / 2.0;
     CFTimeInterval now = CACurrentMediaTime();
-    if (now < minPresentationTime) {
-      NSTimer* timer = [NSTimer timerWithTimeInterval:minPresentationTime - now
-                                              repeats:NO
-                                                block:^(NSTimer* timer) {
-                                                  presentBlock();
-                                                }];
-      [[NSRunLoop currentRunLoop] addTimer:timer forMode:NSDefaultRunLoopMode];
-      return;
-    }
+    delay = std::max(minPresentationTime - now, 0.0);
   }
-  presentBlock();
+  [_delegate onPresent:size
+             withBlock:^{
+               _lastPresentationTime = presentationTime;
+               [CATransaction begin];
+               [CATransaction setDisableActions:YES];
+               [self commit:surfaces];
+               if (notify != nil) {
+                 notify();
+               }
+               [CATransaction commit];
+             }
+                 delay:delay];
 }
 
 @end
@@ -325,6 +346,14 @@ static const int kSurfaceEvictionAge = 30;
 
 - (void)returnSurfaces:(nonnull NSArray<FlutterSurface*>*)returnedSurfaces {
   @synchronized(self) {
+    if (_surfaces.count > 0 && returnedSurfaces.count > 0 &&
+        !CGSizeEqualToSize(returnedSurfaces.firstObject.size, _surfaces.firstObject.size)) {
+      // Any cached surface size will match last requested size (see removeSurfaceForSize:). If the
+      // size of incoming surfaces doesn't match cached surface size it means they are stale and
+      // should be discarded. Keeping them would let removeSurfaceForSize: hand out a surface of
+      // the wrong size (https://github.com/flutter/flutter/issues/185394).
+      return;
+    }
     for (FlutterSurface* surface in returnedSurfaces) {
       [self setAge:0 forSurface:surface];
     }
@@ -349,6 +378,12 @@ static const int kSurfaceEvictionAge = 30;
   [self performSelectorOnMainThread:@selector(reschedule) withObject:nil waitUntilDone:NO];
 }
 
+- (void)flush {
+  @synchronized(self) {
+    [_surfaces removeAllObjects];
+  }
+}
+
 - (NSUInteger)count {
   @synchronized(self) {
     return _surfaces.count;
@@ -356,9 +391,7 @@ static const int kSurfaceEvictionAge = 30;
 }
 
 - (void)onIdle {
-  @synchronized(self) {
-    [_surfaces removeAllObjects];
-  }
+  [self flush];
 }
 
 - (void)reschedule {

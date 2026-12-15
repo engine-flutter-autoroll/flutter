@@ -5,6 +5,8 @@
 #include "impeller/renderer/backend/metal/context_mtl.h"
 #include <Metal/Metal.h>
 
+#include <array>
+#include <limits>
 #include <memory>
 
 #include "flutter/fml/concurrent_message_loop.h"
@@ -12,6 +14,7 @@
 #include "flutter/fml/logging.h"
 #include "flutter/fml/paths.h"
 #include "flutter/fml/synchronization/sync_switch.h"
+#include "flutter/fml/trace_event.h"
 #include "impeller/core/formats.h"
 #include "impeller/core/runtime_types.h"
 #include "impeller/core/sampler_descriptor.h"
@@ -22,34 +25,69 @@
 namespace impeller {
 
 static bool DeviceSupportsFramebufferFetch(id<MTLDevice> device) {
-  // The iOS simulator lies about supporting framebuffer fetch.
 #if FML_OS_IOS_SIMULATOR
+  // The iOS simulator lies about supporting framebuffer fetch.
   return false;
-#else  // FML_OS_IOS_SIMULATOR
-
-  if (@available(macOS 10.15, iOS 13, tvOS 13, *)) {
-    return [device supportsFamily:MTLGPUFamilyApple2];
-  }
+#else   // FML_OS_IOS_SIMULATOR
   // According to
-  // https://developer.apple.com/metal/Metal-Feature-Set-Tables.pdf , Apple2
+  // https://developer.apple.com/metal/Metal-Feature-Set-Tables.pdf, Apple2
   // corresponds to iOS GPU family 2, which supports A8 devices.
-#if FML_OS_IOS
-  return [device supportsFeatureSet:MTLFeatureSet_iOS_GPUFamily2_v1];
-#else
-  return false;
-#endif  // FML_OS_IOS
+  return [device supportsFamily:MTLGPUFamilyApple2];
 #endif  // FML_OS_IOS_SIMULATOR
 }
 
 static bool DeviceSupportsComputeSubgroups(id<MTLDevice> device) {
-  bool supports_subgroups = false;
   // Refer to the "SIMD-scoped reduction operations" feature in the table
   // below: https://developer.apple.com/metal/Metal-Feature-Set-Tables.pdf
-  if (@available(ios 13.0, tvos 13.0, macos 10.15, *)) {
-    supports_subgroups = [device supportsFamily:MTLGPUFamilyApple7] ||
-                         [device supportsFamily:MTLGPUFamilyMac2];
-  }
-  return supports_subgroups;
+  return [device supportsFamily:MTLGPUFamilyApple7] ||
+         [device supportsFamily:MTLGPUFamilyMac2];
+}
+
+// See "Extended Range and wide color pixel formats" in the Metal Feature Set
+// Tables: https://developer.apple.com/metal/Metal-Feature-Set-Tables.pdf
+// Wide gamut requires Apple3+ GPU family (supports 10-bit and F16 formats).
+// This includes all iOS devices with A9+ chip and Apple Silicon Macs (M1+).
+// Intel Macs (Mac2 family) do not support wide gamut.
+static bool DeviceSupportsExtendedRangeFormats(id<MTLDevice> device) {
+  return [device supportsFamily:MTLGPUFamilyApple3];
+}
+
+// See "Pixel Format Capabilities" in the Metal Feature Set Tables:
+// https://developer.apple.com/metal/Metal-Feature-Set-Tables.pdf
+// BC formats are available on the Mac family and on Apple7+ (A14/M1 and newer).
+static bool DeviceSupportsTextureCompressionBC(id<MTLDevice> device) {
+  return [device supportsFamily:MTLGPUFamilyMac2] ||
+         [device supportsFamily:MTLGPUFamilyApple7];
+}
+
+// ETC2 and ASTC LDR are available on all Apple GPU families but not on the Mac
+// (Intel/AMD) family.
+static bool DeviceSupportsTextureCompressionMobile(id<MTLDevice> device) {
+  return [device supportsFamily:MTLGPUFamilyApple2];
+}
+
+// ASTC HDR requires Apple GPU family 6 (A13) or later.
+static bool DeviceSupportsTextureCompressionAstcHdr(id<MTLDevice> device) {
+  return [device supportsFamily:MTLGPUFamilyApple6];
+}
+
+static ComputeLimits InferMetalComputeLimits(id<MTLDevice> device) {
+  const MTLSize size = device.maxThreadsPerThreadgroup;
+  return ComputeLimits{
+      // The limit on the total number of threads in a threadgroup equals the
+      // x limit on every Metal GPU family (1024, or 512 before A11). A
+      // pipeline can lower it further, which pipeline creation checks.
+      .max_workgroup_invocations = static_cast<uint32_t>(size.width),
+      .max_workgroup_size = {static_cast<uint32_t>(size.width),
+                             static_cast<uint32_t>(size.height),
+                             static_cast<uint32_t>(size.depth)},
+      // Metal does not limit the threadgroup count of a dispatch beyond the
+      // 32-bit grid coordinates a shader sees.
+      .max_workgroup_count = {std::numeric_limits<uint32_t>::max(),
+                              std::numeric_limits<uint32_t>::max(),
+                              std::numeric_limits<uint32_t>::max()},
+      .max_shared_memory_size = device.maxThreadgroupMemoryLength,
+  };
 }
 
 static std::unique_ptr<Capabilities> InferMetalCapabilities(
@@ -71,16 +109,43 @@ static std::unique_ptr<Capabilities> InferMetalCapabilities(
       .SetDefaultGlyphAtlasFormat(PixelFormat::kA8UNormInt)
       .SetSupportsTriangleFan(false)
       .SetMaximumRenderPassAttachmentSize(DeviceMaxTextureSizeSupported(device))
+      // Anisotropic filtering with a clamp in the range [1, 16] is supported
+      // on all Metal devices.
+      .SetMaxSamplerAnisotropy(16)
+      .SetSupportsExtendedRangeFormats(
+          DeviceSupportsExtendedRangeFormats(device))
+      .SetSupportsTextureCompression(CompressedTextureFamily::kBC,
+                                     DeviceSupportsTextureCompressionBC(device))
+      .SetSupportsTextureCompression(
+          CompressedTextureFamily::kETC2,
+          DeviceSupportsTextureCompressionMobile(device))
+      .SetSupportsTextureCompression(
+          CompressedTextureFamily::kASTC,
+          DeviceSupportsTextureCompressionMobile(device))
+      .SetSupportsTextureCompression(
+          CompressedTextureFamily::kASTCHDR,
+          DeviceSupportsTextureCompressionAstcHdr(device))
+      // R16Float and RG16Float are sampleable and filterable on every Metal
+      // GPU family.
+      .SetSupportsFloat16Formats(true)
+      .SetComputeLimits(InferMetalComputeLimits(device))
+#if FML_OS_IOS && !TARGET_OS_SIMULATOR
+      .SetMinimumUniformAlignment(16)
+#else
+      .SetMinimumUniformAlignment(256)
+#endif  // FML_OS_IOS && !TARGET_OS_SIMULATOR
       .Build();
 }
 
 ContextMTL::ContextMTL(
+    const Flags& flags,
     id<MTLDevice> device,
     id<MTLCommandQueue> command_queue,
     NSArray<id<MTLLibrary>>* shader_libraries,
     std::shared_ptr<const fml::SyncSwitch> is_gpu_disabled_sync_switch,
     std::optional<PixelFormat> pixel_format_override)
-    : device_(device),
+    : Context(flags),
+      device_(device),
       command_queue_(command_queue),
       is_gpu_disabled_sync_switch_(std::move(is_gpu_disabled_sync_switch)) {
   // Validate device.
@@ -131,10 +196,8 @@ ContextMTL::ContextMTL(
     }
   }
 
-  device_capabilities_ =
-      InferMetalCapabilities(device_, pixel_format_override.has_value()
-                                          ? pixel_format_override.value()
-                                          : PixelFormat::kB8G8R8A8UNormInt);
+  UpdateOffscreenLayerPixelFormat(
+      pixel_format_override.value_or(PixelFormat::kB8G8R8A8UNormInt));
   command_queue_ip_ = std::make_shared<CommandQueue>();
 #ifdef IMPELLER_DEBUG
   gpu_tracer_ = std::make_shared<GPUTracerMTL>();
@@ -224,6 +287,7 @@ static id<MTLCommandQueue> CreateMetalCommandQueue(id<MTLDevice> device) {
 }
 
 std::shared_ptr<ContextMTL> ContextMTL::Create(
+    const Flags& flags,
     const std::vector<std::string>& shader_library_paths,
     std::shared_ptr<const fml::SyncSwitch> is_gpu_disabled_sync_switch) {
   auto device = CreateMetalDevice();
@@ -232,7 +296,7 @@ std::shared_ptr<ContextMTL> ContextMTL::Create(
     return nullptr;
   }
   auto context = std::shared_ptr<ContextMTL>(new ContextMTL(
-      device, command_queue,
+      flags, device, command_queue,
       MTLShaderLibraryFromFilePaths(device, shader_library_paths),
       std::move(is_gpu_disabled_sync_switch)));
   if (!context->IsValid()) {
@@ -243,6 +307,7 @@ std::shared_ptr<ContextMTL> ContextMTL::Create(
 }
 
 std::shared_ptr<ContextMTL> ContextMTL::Create(
+    const Flags& flags,
     const std::vector<std::shared_ptr<fml::Mapping>>& shader_libraries_data,
     std::shared_ptr<const fml::SyncSwitch> is_gpu_disabled_sync_switch,
     const std::string& library_label,
@@ -253,7 +318,7 @@ std::shared_ptr<ContextMTL> ContextMTL::Create(
     return nullptr;
   }
   auto context = std::shared_ptr<ContextMTL>(new ContextMTL(
-      device, command_queue,
+      flags, device, command_queue,
       MTLShaderLibraryFromFileData(device, shader_libraries_data,
                                    library_label),
       std::move(is_gpu_disabled_sync_switch), pixel_format_override));
@@ -265,13 +330,14 @@ std::shared_ptr<ContextMTL> ContextMTL::Create(
 }
 
 std::shared_ptr<ContextMTL> ContextMTL::Create(
+    const Flags& flags,
     id<MTLDevice> device,
     id<MTLCommandQueue> command_queue,
     const std::vector<std::shared_ptr<fml::Mapping>>& shader_libraries_data,
     std::shared_ptr<const fml::SyncSwitch> is_gpu_disabled_sync_switch,
     const std::string& library_label) {
   auto context = std::shared_ptr<ContextMTL>(
-      new ContextMTL(device, command_queue,
+      new ContextMTL(flags, device, command_queue,
                      MTLShaderLibraryFromFileData(device, shader_libraries_data,
                                                   library_label),
                      std::move(is_gpu_disabled_sync_switch)));
@@ -352,22 +418,43 @@ std::shared_ptr<Allocator> ContextMTL::GetResourceAllocator() const {
   return resource_allocator_;
 }
 
+std::shared_ptr<const GpuSubmissionTracker> ContextMTL::GetSubmissionTracker()
+    const {
+  return submission_tracker_;
+}
+
+const std::shared_ptr<GpuSubmissionTracker>&
+ContextMTL::GetMutableSubmissionTracker() const {
+  return submission_tracker_;
+}
+
 id<MTLDevice> ContextMTL::GetMTLDevice() const {
   return device_;
 }
 
 const std::shared_ptr<const Capabilities>& ContextMTL::GetCapabilities() const {
-  return device_capabilities_;
+  return *current_capabilities_.load(std::memory_order_acquire);
 }
 
 void ContextMTL::SetCapabilities(
     const std::shared_ptr<const Capabilities>& capabilities) {
-  device_capabilities_ = capabilities;
+  FML_DCHECK(capabilities);
+  Lock lock(capabilities_mutex_);
+  // Unlike `UpdateOffscreenLayerPixelFormat`, this may replace (and free) an
+  // existing entry, which is why it's restricted to tests.
+  auto& slot = capabilities_by_format_[capabilities->GetDefaultColorFormat()];
+  slot = capabilities;
+  current_capabilities_.store(&slot, std::memory_order_release);
 }
 
 // |Context|
 bool ContextMTL::UpdateOffscreenLayerPixelFormat(PixelFormat format) {
-  device_capabilities_ = InferMetalCapabilities(device_, format);
+  Lock lock(capabilities_mutex_);
+  auto& slot = capabilities_by_format_[format];
+  if (!slot) {
+    slot = InferMetalCapabilities(device_, format);
+  }
+  current_capabilities_.store(&slot, std::memory_order_release);
   return true;
 }
 
@@ -406,22 +493,72 @@ void ContextMTL::StoreTaskForGPU(const fml::closure& task,
   }
 }
 
+void ContextMTL::TrackPendingImageUpload(
+    const std::shared_ptr<CommandBufferSchedulingReceipt>& receipt) {
+  pending_image_uploads_.Track(receipt);
+}
+
+void ContextMTL::DrainPendingImageUploads() {
+  const size_t pending_count = pending_image_uploads_.GetPendingCount();
+  if (pending_count == 0u) {
+    return;
+  }
+  const std::string pending_count_string = std::to_string(pending_count);
+  TRACE_EVENT1("impeller", "ImpellerMetalImageUploadScheduleDrain",
+               "PendingCount", pending_count_string.c_str());
+  pending_image_uploads_.WaitUntilScheduled();
+}
+
 void ContextMTL::FlushTasksAwaitingGPU() {
   std::deque<PendingTasks> tasks_awaiting_gpu;
   {
     Lock lock(tasks_awaiting_gpu_mutex_);
     std::swap(tasks_awaiting_gpu, tasks_awaiting_gpu_);
   }
+  std::vector<PendingTasks> tasks_to_queue;
   for (const auto& task : tasks_awaiting_gpu) {
-    task.task();
+    is_gpu_disabled_sync_switch_->Execute(fml::SyncSwitch::Handlers()
+                                              .SetIfFalse([&] { task.task(); })
+                                              .SetIfTrue([&] {
+                                                // Lost access to the GPU
+                                                // immediately after it was
+                                                // activated. This may happen if
+                                                // the app was quickly
+                                                // foregrounded/backgrounded
+                                                // from a push notification.
+                                                // Store the tasks on the
+                                                // context again.
+                                                tasks_to_queue.push_back(task);
+                                              }));
   }
+  if (!tasks_to_queue.empty()) {
+    Lock lock(tasks_awaiting_gpu_mutex_);
+    tasks_awaiting_gpu_.insert(tasks_awaiting_gpu_.end(),
+                               tasks_to_queue.begin(), tasks_to_queue.end());
+  }
+}
+
+bool ContextMTL::FinishQueue() {
+  id<MTLCommandBuffer> command_buffer =
+      ContextMTL::Cast(this)->CreateMTLCommandBuffer("Finish Queue Waiter");
+  [command_buffer commit];
+  // clang-format off
+  // This isn't documented in the method, but there are places where they
+  // imply that they will wait even for an empty buffer...
+  //
+  // See https://developer.apple.com/documentation/metalperformanceshaders/tuning-hints
+  // clang-format on
+  [command_buffer waitUntilCompleted];
+  return true;
 }
 
 ContextMTL::SyncSwitchObserver::SyncSwitchObserver(ContextMTL& parent)
     : parent_(parent) {}
 
 void ContextMTL::SyncSwitchObserver::OnSyncSwitchUpdate(bool new_is_disabled) {
-  if (!new_is_disabled) {
+  if (new_is_disabled) {
+    parent_.DrainPendingImageUploads();
+  } else {
     parent_.FlushTasksAwaitingGPU();
   }
 }
@@ -447,6 +584,8 @@ ImpellerMetalCaptureManager::ImpellerMetalCaptureManager(id<MTLDevice> device) {
   current_capture_scope_ = [[MTLCaptureManager sharedCaptureManager]
       newCaptureScopeWithDevice:device];
   [current_capture_scope_ setLabel:@"Impeller Frame"];
+  [[MTLCaptureManager sharedCaptureManager]
+      setDefaultCaptureScope:current_capture_scope_];
 }
 
 bool ImpellerMetalCaptureManager::CaptureScopeActive() const {

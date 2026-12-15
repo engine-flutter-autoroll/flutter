@@ -11,8 +11,10 @@
 #include "flutter/shell/platform/linux/fl_display_monitor.h"
 #include "flutter/shell/platform/linux/fl_keyboard_manager.h"
 #include "flutter/shell/platform/linux/fl_mouse_cursor_handler.h"
-#include "flutter/shell/platform/linux/fl_renderer.h"
+#include "flutter/shell/platform/linux/fl_opengl_manager.h"
+#include "flutter/shell/platform/linux/fl_renderable.h"
 #include "flutter/shell/platform/linux/fl_task_runner.h"
+#include "flutter/shell/platform/linux/fl_text_input_handler.h"
 #include "flutter/shell/platform/linux/public/flutter_linux/fl_dart_project.h"
 #include "flutter/shell/platform/linux/public/flutter_linux/fl_engine.h"
 
@@ -49,19 +51,6 @@ typedef gboolean (*FlEnginePlatformMessageHandler)(
     gpointer user_data);
 
 /**
- * FlEngineUpdateSemanticsHandler:
- * @engine: an #FlEngine.
- * @node: semantic node information.
- * @user_data: (closure): data provided when registering this handler.
- *
- * Function called when semantics node updates are received.
- */
-typedef void (*FlEngineUpdateSemanticsHandler)(
-    FlEngine* engine,
-    const FlutterSemanticsUpdate2* update,
-    gpointer user_data);
-
-/**
  * fl_engine_new_with_binary_messenger:
  * @binary_messenger: an #FlBinaryMessenger.
  *
@@ -73,26 +62,24 @@ FlEngine* fl_engine_new_with_binary_messenger(
     FlBinaryMessenger* binary_messenger);
 
 /**
- * fl_engine_new_with_renderer:
- * @project: an #FlDartProject.
- * @renderer: an #FlRenderer.
- *
- * Creates new Flutter engine.
- *
- * Returns: a new #FlEngine.
- */
-FlEngine* fl_engine_new_with_renderer(FlDartProject* project,
-                                      FlRenderer* renderer);
-
-/**
- * fl_engine_get_renderer:
+ * fl_engine_get_renderer_type:
  * @engine: an #FlEngine.
  *
- * Gets the renderer used by this engine.
+ * Gets the rendering type used by this engine.
  *
- * Returns: an #FlRenderer.
+ * Returns: type of rendering used.
  */
-FlRenderer* fl_engine_get_renderer(FlEngine* engine);
+FlutterRendererType fl_engine_get_renderer_type(FlEngine* engine);
+
+/**
+ * fl_engine_get_opengl_manager:
+ * @engine: an #FlEngine.
+ *
+ * Gets the OpenGL manager used by this engine.
+ *
+ * Returns: an #FlOpenGLManager.
+ */
+FlOpenGLManager* fl_engine_get_opengl_manager(FlEngine* engine);
 
 /**
  * fl_engine_get_display_monitor:
@@ -108,7 +95,9 @@ FlDisplayMonitor* fl_engine_get_display_monitor(FlEngine* engine);
  * fl_engine_start:
  * @engine: an #FlEngine.
  * @error: (allow-none): #GError location to store the error occurring, or %NULL
- * to ignore.
+ * to ignore. If `error` is not %NULL, `*error` must be initialized (typically
+ * %NULL, but an error from a previous call using GLib error handling is
+ * explicitly valid).
  *
  * Starts the Flutter engine.
  *
@@ -139,10 +128,22 @@ void fl_engine_notify_display_update(FlEngine* engine,
                                      size_t displays_length);
 
 /**
+ * fl_engine_set_implicit_view:
+ * @engine: an #FlEngine.
+ * @renderable: the object that will render the implicit view.
+ *
+ * Sets the object to render the implicit view.
+ */
+void fl_engine_set_implicit_view(FlEngine* engine, FlRenderable* renderable);
+
+/**
  * fl_engine_add_view:
  * @engine: an #FlEngine.
- * @width: width of view in pixels.
- * @height: height of view in pixels.
+ * @renderable: the object that will render this view.
+ * @min_width: minimum width of view in pixels.
+ * @min_height: minimum height of view in pixels.
+ * @max_width: maximum width of view in pixels.
+ * @max_height: maximum height of view in pixels.
  * @pixel_ratio: scale factor for view.
  * @cancellable: (allow-none): a #GCancellable or %NULL.
  * @callback: (scope async): a #GAsyncReadyCallback to call when the view is
@@ -155,8 +156,11 @@ void fl_engine_notify_display_update(FlEngine* engine,
  * Returns: the ID for the view.
  */
 FlutterViewId fl_engine_add_view(FlEngine* engine,
-                                 size_t width,
-                                 size_t height,
+                                 FlRenderable* renderable,
+                                 size_t min_width,
+                                 size_t min_height,
+                                 size_t max_width,
+                                 size_t max_height,
                                  double pixel_ratio,
                                  GCancellable* cancellable,
                                  GAsyncReadyCallback callback,
@@ -167,7 +171,9 @@ FlutterViewId fl_engine_add_view(FlEngine* engine,
  * @engine: an #FlEngine.
  * @result: a #GAsyncResult.
  * @error: (allow-none): #GError location to store the error occurring, or %NULL
- * to ignore.
+ * to ignore. If `error` is not %NULL, `*error` must be initialized (typically
+ * %NULL, but an error from a previous call using GLib error handling is
+ * explicitly valid).
  *
  * Completes request started with fl_engine_add_view().
  *
@@ -176,6 +182,18 @@ FlutterViewId fl_engine_add_view(FlEngine* engine,
 gboolean fl_engine_add_view_finish(FlEngine* engine,
                                    GAsyncResult* result,
                                    GError** error);
+
+/**
+ * fl_engine_get_renderable:
+ * @engine: an #FlEngine.
+ * @view_id: ID to check.
+ *
+ * Gets the renderable associated with the give view ID.
+ *
+ * Returns: (transfer full): a reference to an #FlRenderable or %NULL if none
+ * for this ID.
+ */
+FlRenderable* fl_engine_get_renderable(FlEngine* engine, FlutterViewId view_id);
 
 /**
  * fl_engine_remove_view:
@@ -199,7 +217,9 @@ void fl_engine_remove_view(FlEngine* engine,
  * @engine: an #FlEngine.
  * @result: a #GAsyncResult.
  * @error: (allow-none): #GError location to store the error occurring, or %NULL
- * to ignore.
+ * to ignore. If `error` is not %NULL, `*error` must be initialized (typically
+ * %NULL, but an error from a previous call using GLib error handling is
+ * explicitly valid).
  *
  * Completes request started with fl_engine_remove_view().
  *
@@ -230,37 +250,34 @@ void fl_engine_set_platform_message_handler(
     GDestroyNotify destroy_notify);
 
 /**
- * fl_engine_set_update_semantics_handler:
+ * fl_engine_schedule_frame:
  * @engine: an #FlEngine.
- * @handler: function to call when a semantics update is received.
- * @user_data: (closure): user data to pass to @handler.
- * @destroy_notify: (allow-none): a function which gets called to free
- * @user_data, or %NULL.
  *
- * Registers the function called when a semantics update is received.
+ * Asks the engine to render another frame. Used when a view needs the current
+ * frame again, e.g. because it wasn't able to use the last one.
  */
-void fl_engine_set_update_semantics_handler(
-    FlEngine* engine,
-    FlEngineUpdateSemanticsHandler handler,
-    gpointer user_data,
-    GDestroyNotify destroy_notify);
+void fl_engine_schedule_frame(FlEngine* engine);
 
 /**
  * fl_engine_send_window_metrics_event:
  * @engine: an #FlEngine.
  * @display_id: the display this view is rendering on.
  * @view_id: the view that the event occured on.
- * @width: width of the window in pixels.
- * @height: height of the window in pixels.
- * @pixel_ratio: scale factor for window.
+ * @min_width: minimum width of view in pixels.
+ * @min_height: minimum height of view in pixels.
+ * @max_width: maximum width of view in pixels.
+ * @max_height: maximum height of view in pixels.
+ * @pixel_ratio: scale factor for view.
  *
  * Sends a window metrics event to the engine.
  */
 void fl_engine_send_window_metrics_event(FlEngine* engine,
                                          FlutterEngineDisplayId display_id,
                                          FlutterViewId view_id,
-                                         size_t width,
-                                         size_t height,
+                                         size_t min_width,
+                                         size_t min_height,
+                                         size_t max_width,
+                                         size_t max_height,
                                          double pixel_ratio);
 
 /**
@@ -275,6 +292,8 @@ void fl_engine_send_window_metrics_event(FlEngine* engine,
  * @scroll_delta_x: x offset of scroll.
  * @scroll_delta_y: y offset of scroll.
  * @buttons: buttons that are pressed.
+ * @rotation: rotation of the pointer device in degrees.
+ * @pressure: pressure of the pointer device.
  *
  * Sends a mouse pointer event to the engine.
  */
@@ -287,7 +306,9 @@ void fl_engine_send_mouse_pointer_event(FlEngine* engine,
                                         FlutterPointerDeviceKind device_kind,
                                         double scroll_delta_x,
                                         double scroll_delta_y,
-                                        int64_t buttons);
+                                        int64_t buttons,
+                                        double rotation,
+                                        double pressure);
 
 /**
  * fl_engine_send_touch_up_event:
@@ -341,6 +362,25 @@ void fl_engine_send_touch_move_event(FlEngine* engine,
                                      double x,
                                      double y,
                                      int32_t device);
+
+/**
+ * fl_engine_send_touch_cancel_event:
+ * @engine: an #FlEngine.
+ * @view_id: the view that the event occured on.
+ * @timestamp: time when event occurred in microseconds.
+ * @x: x location of mouse cursor.
+ * @y: y location of mouse cursor.
+ * @device: device id.
+ *
+ * Sends a touch cancel event to the engine, i.e. the touch sequence was
+ * aborted without the touch being lifted.
+ */
+void fl_engine_send_touch_cancel_event(FlEngine* engine,
+                                       FlutterViewId view_id,
+                                       size_t timestamp,
+                                       double x,
+                                       double y,
+                                       int32_t device);
 
 /**
  * fl_engine_send_touch_add_event:
@@ -427,7 +467,9 @@ void fl_engine_send_key_event(FlEngine* engine,
  * @result: a #GAsyncResult.
  * @handled: location to write if this event was handled by the engine.
  * @error: (allow-none): #GError location to store the error occurring, or %NULL
- * to ignore.
+ * to ignore. If `error` is not %NULL, `*error` must be initialized (typically
+ * %NULL, but an error from a previous call using GLib error handling is
+ * explicitly valid).
  *
  * Completes request started with fl_engine_send_key_event().
  *
@@ -441,12 +483,14 @@ gboolean fl_engine_send_key_event_finish(FlEngine* engine,
 /**
  * fl_engine_dispatch_semantics_action:
  * @engine: an #FlEngine.
- * @id: the semantics action identifier.
+ * @view_id: the view that the event occured on.
+ * @node_id: the semantics action identifier.
  * @action: the action being dispatched.
  * @data: (allow-none): data associated with the action.
  */
 void fl_engine_dispatch_semantics_action(FlEngine* engine,
-                                         uint64_t id,
+                                         FlutterViewId view_id,
+                                         uint64_t node_id,
                                          FlutterSemanticsAction action,
                                          GBytes* data);
 
@@ -456,7 +500,9 @@ void fl_engine_dispatch_semantics_action(FlEngine* engine,
  * @handle: handle that was provided in #FlEnginePlatformMessageHandler.
  * @response: (allow-none): response to send or %NULL for an empty response.
  * @error: (allow-none): #GError location to store the error occurring, or %NULL
- * to ignore.
+ * to ignore. If `error` is not %NULL, `*error` must be initialized (typically
+ * %NULL, but an error from a previous call using GLib error handling is
+ * explicitly valid).
  *
  * Responds to a platform message.
  *
@@ -492,7 +538,9 @@ void fl_engine_send_platform_message(FlEngine* engine,
  * @engine: an #FlEngine.
  * @result: a #GAsyncResult.
  * @error: (allow-none): #GError location to store the error occurring, or %NULL
- * to ignore.
+ * to ignore. If `error` is not %NULL, `*error` must be initialized (typically
+ * %NULL, but an error from a previous call using GLib error handling is
+ * explicitly valid).
  *
  * Completes request started with fl_engine_send_platform_message().
  *
@@ -568,6 +616,15 @@ gboolean fl_engine_unregister_external_texture(FlEngine* engine,
 void fl_engine_update_accessibility_features(FlEngine* engine, int32_t flags);
 
 /**
+ * fl_engine_update_semantics_enabled:
+ * @engine: an #FlEngine.
+ * @enabled: whether to build semantics.
+ *
+ * Tells the Flutter engine whether to build semantics.
+ */
+void fl_engine_update_semantics_enabled(FlEngine* engine, gboolean enabled);
+
+/**
  * fl_engine_request_app_exit:
  * @engine: an #FlEngine.
  *
@@ -581,9 +638,19 @@ void fl_engine_request_app_exit(FlEngine* engine);
  *
  * Gets the keyboard manager used by this engine.
  *
- * Returns: a #FlKeyboardManager.
+ * Returns: an #FlKeyboardManager.
  */
 FlKeyboardManager* fl_engine_get_keyboard_manager(FlEngine* engine);
+
+/**
+ * fl_engine_get_text_input_handler:
+ * @engine: an #FlEngine.
+ *
+ * Gets the text input handler used by this engine.
+ *
+ * Returns: an #FlTextInputHandler.
+ */
+FlTextInputHandler* fl_engine_get_text_input_handler(FlEngine* engine);
 
 /**
  * fl_engine_get_mouse_cursor_handler:
@@ -591,9 +658,23 @@ FlKeyboardManager* fl_engine_get_keyboard_manager(FlEngine* engine);
  *
  * Gets the mouse cursor handler used by this engine.
  *
- * Returns: a #FlMouseCursorHandler.
+ * Returns: an #FlMouseCursorHandler.
  */
 FlMouseCursorHandler* fl_engine_get_mouse_cursor_handler(FlEngine* engine);
+
+/**
+ * fl_engine_for_id:
+ * @handle: an engine identifier obtained through
+ * PlatformDispatcher.instance.engineId.
+ *
+ * Returns Flutter engine associated with the identifier. The identifier
+ * must be valid and for a running engine otherwise the behavior is
+ * undefined.
+ * Must be called from the main thread.
+ *
+ * Returns: a #FlEngine or NULL.
+ */
+FlEngine* fl_engine_for_id(int64_t handle);
 
 G_END_DECLS
 

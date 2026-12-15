@@ -4,7 +4,7 @@
 
 import 'package:meta/meta.dart';
 
-import 'package:ui/src/engine/dom.dart' show DomNavigatorExtension, DomWindowExtension, domWindow;
+import 'package:ui/src/engine/dom.dart' show domWindow;
 
 /// The HTML engine used by the current browser.
 enum BrowserEngine {
@@ -199,7 +199,7 @@ class BrowserDetection {
   bool get isEdge => userAgent.contains('Edg/');
 
   /// Whether we are running from a wasm module compiled with dart2wasm.
-  bool get isWasm => !const bool.fromEnvironment('dart.library.html');
+  bool get isWasm => const bool.fromEnvironment('dart.tool.dart2wasm');
 }
 
 /// A short-hand accessor to the [BrowserDetection.instance] singleton.

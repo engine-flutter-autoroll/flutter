@@ -111,6 +111,46 @@ Future<void> createSingleFrameCodec() async {
   _finish();
 }
 
+@pragma('vm:entry-point')
+Future<void> singleFrameCodecHandlesNoGpu() async {
+  final ImmutableBuffer buffer = await ImmutableBuffer.fromUint8List(
+    Uint8List.fromList(List<int>.filled(4, 100)),
+  );
+  final ImageDescriptor descriptor = ImageDescriptor.raw(
+    buffer,
+    width: 1,
+    height: 1,
+    pixelFormat: PixelFormat.rgba8888,
+  );
+  _turnOffGPU(true);
+  Timer flusher = Timer.periodic(Duration(milliseconds: 1), (timer) {
+    _flushGpuAwaitingTasks();
+  });
+  try {
+    final Codec codec = await descriptor.instantiateCodec();
+
+    // Call getNextFrame twice.  The first call will throw because the GPU has
+    // been disabled.  The second call will throw because SingleFrameCodec does
+    // not have a cached image.
+    for (int i = 0; i < 2; i++) {
+      bool didThrow = false;
+      try {
+        final FrameInfo info = await codec.getNextFrame();
+      } catch (e) {
+        didThrow = true;
+      }
+      assert(didThrow);
+    }
+
+    codec.dispose();
+    descriptor.dispose();
+    buffer.dispose();
+    _finish();
+  } finally {
+    flusher.cancel();
+  }
+}
+
 @pragma('vm:external-name', 'ValidateCodec')
 external void _validateCodec(Codec codec);
 
@@ -176,6 +216,7 @@ void sendSemanticsUpdate() {
   String tooltip = "tooltip";
 
   final Float64List transform = Float64List(16);
+  final Float64List hitTestTransform = Float64List(16);
   final Int32List childrenInTraversalOrder = Int32List(0);
   final Int32List childrenInHitTestOrder = Int32List(0);
   final Int32List additionalActions = Int32List(0);
@@ -198,9 +239,29 @@ void sendSemanticsUpdate() {
   transform[13] = 0;
   transform[14] = 0;
   transform[15] = 0;
+
+  hitTestTransform[0] = 1;
+  hitTestTransform[1] = 0;
+  hitTestTransform[2] = 0;
+  hitTestTransform[3] = 0;
+
+  hitTestTransform[4] = 0;
+  hitTestTransform[5] = 1;
+  hitTestTransform[6] = 0;
+  hitTestTransform[7] = 0;
+
+  hitTestTransform[8] = 0;
+  hitTestTransform[9] = 0;
+  hitTestTransform[10] = 1;
+  hitTestTransform[11] = 0;
+
+  hitTestTransform[12] = 0;
+  hitTestTransform[13] = 0;
+  hitTestTransform[14] = 0;
+  hitTestTransform[15] = 0;
   builder.updateNode(
     id: 0,
-    flags: 0,
+    flags: SemanticsFlags.none,
     actions: 0,
     maxValueLength: 0,
     currentValueLength: 0,
@@ -209,12 +270,11 @@ void sendSemanticsUpdate() {
     platformViewId: -1,
     scrollChildren: 0,
     scrollIndex: 0,
+    traversalParent: 0,
     scrollPosition: 0,
     scrollExtentMax: 0,
     scrollExtentMin: 0,
     rect: Rect.fromLTRB(0, 0, 10, 10),
-    elevation: 0,
-    thickness: 0,
     identifier: identifier,
     label: label,
     labelAttributes: labelAttributes,
@@ -229,11 +289,17 @@ void sendSemanticsUpdate() {
     tooltip: tooltip,
     textDirection: TextDirection.ltr,
     transform: transform,
+    hitTestTransform: hitTestTransform,
     childrenInTraversalOrder: childrenInTraversalOrder,
     childrenInHitTestOrder: childrenInHitTestOrder,
     additionalActions: additionalActions,
     headingLevel: 0,
     linkUrl: '',
+    controlsNodes: null,
+    inputType: SemanticsInputType.none,
+    locale: null,
+    minValue: '0',
+    maxValue: '0',
   );
   _semanticsUpdate(builder.build());
 }
@@ -243,6 +309,7 @@ void sendSemanticsUpdateWithRole() {
   final SemanticsUpdateBuilder builder = SemanticsUpdateBuilder();
 
   final Float64List transform = Float64List(16);
+  final Float64List hitTestTransform = Float64List(16);
   final Int32List childrenInTraversalOrder = Int32List(0);
   final Int32List childrenInHitTestOrder = Int32List(0);
   final Int32List additionalActions = Int32List(0);
@@ -250,9 +317,13 @@ void sendSemanticsUpdateWithRole() {
   transform[0] = 1;
   transform[5] = 1;
   transform[10] = 1;
+
+  hitTestTransform[0] = 1;
+  hitTestTransform[5] = 1;
+  hitTestTransform[10] = 1;
   builder.updateNode(
     id: 0,
-    flags: 0,
+    flags: SemanticsFlags.none,
     actions: 0,
     maxValueLength: 0,
     currentValueLength: 0,
@@ -261,12 +332,11 @@ void sendSemanticsUpdateWithRole() {
     platformViewId: -1,
     scrollChildren: 0,
     scrollIndex: 0,
+    traversalParent: 0,
     scrollPosition: 0,
     scrollExtentMax: 0,
     scrollExtentMin: 0,
     rect: Rect.fromLTRB(0, 0, 10, 10),
-    elevation: 0,
-    thickness: 0,
     identifier: "identifier",
     label: "label",
     labelAttributes: const <StringAttribute>[],
@@ -281,12 +351,139 @@ void sendSemanticsUpdateWithRole() {
     tooltip: "tooltip",
     textDirection: TextDirection.ltr,
     transform: transform,
+    hitTestTransform: hitTestTransform,
     childrenInTraversalOrder: childrenInTraversalOrder,
     childrenInHitTestOrder: childrenInHitTestOrder,
     additionalActions: additionalActions,
     headingLevel: 0,
     linkUrl: '',
     role: SemanticsRole.tab,
+    controlsNodes: null,
+    inputType: SemanticsInputType.none,
+    locale: null,
+    minValue: '0',
+    maxValue: '0',
+  );
+  _semanticsUpdate(builder.build());
+}
+
+@pragma('vm:entry-point')
+void sendSemanticsUpdateWithLocale() {
+  final SemanticsUpdateBuilder builder = SemanticsUpdateBuilder();
+
+  final Float64List transform = Float64List(16);
+  final Float64List hitTestTransform = Float64List(16);
+  final Int32List childrenInTraversalOrder = Int32List(0);
+  final Int32List childrenInHitTestOrder = Int32List(0);
+  final Int32List additionalActions = Int32List(0);
+  // Identity matrix 4x4.
+  transform[0] = 1;
+  transform[5] = 1;
+  transform[10] = 1;
+
+  hitTestTransform[0] = 1;
+  hitTestTransform[5] = 1;
+  hitTestTransform[10] = 1;
+  builder.updateNode(
+    id: 0,
+    flags: SemanticsFlags.none,
+    actions: 0,
+    maxValueLength: 0,
+    currentValueLength: 0,
+    textSelectionBase: -1,
+    textSelectionExtent: -1,
+    platformViewId: -1,
+    scrollChildren: 0,
+    scrollIndex: 0,
+    scrollPosition: 0,
+    scrollExtentMax: 0,
+    scrollExtentMin: 0,
+    traversalParent: 0,
+    rect: Rect.fromLTRB(0, 0, 10, 10),
+    identifier: "identifier",
+    label: "label",
+    labelAttributes: const <StringAttribute>[],
+    value: "value",
+    valueAttributes: const <StringAttribute>[],
+    increasedValue: "increasedValue",
+    increasedValueAttributes: const <StringAttribute>[],
+    decreasedValue: "decreasedValue",
+    decreasedValueAttributes: const <StringAttribute>[],
+    hint: "hint",
+    hintAttributes: const <StringAttribute>[],
+    tooltip: "tooltip",
+    textDirection: TextDirection.ltr,
+    transform: transform,
+    hitTestTransform: hitTestTransform,
+    childrenInTraversalOrder: childrenInTraversalOrder,
+    childrenInHitTestOrder: childrenInHitTestOrder,
+    additionalActions: additionalActions,
+    headingLevel: 0,
+    linkUrl: '',
+    role: SemanticsRole.none,
+    controlsNodes: null,
+    inputType: SemanticsInputType.none,
+    locale: Locale('es', 'MX'),
+    minValue: '0',
+    maxValue: '0',
+  );
+  _semanticsUpdate(builder.build());
+}
+
+@pragma('vm:entry-point')
+void sendSemanticsUpdateWithIsLink() {
+  final SemanticsUpdateBuilder builder = SemanticsUpdateBuilder();
+
+  final Float64List transform = Float64List(16);
+  final Int32List childrenInTraversalOrder = Int32List(0);
+  final Int32List childrenInHitTestOrder = Int32List(0);
+  final Int32List additionalActions = Int32List(0);
+  // Identity matrix 4x4.
+  transform[0] = 1;
+  transform[5] = 1;
+  transform[10] = 1;
+  builder.updateNode(
+    id: 0,
+    flags: SemanticsFlags.none.copyWith(isLink: true),
+    actions: 0,
+    maxValueLength: 0,
+    currentValueLength: 0,
+    textSelectionBase: -1,
+    textSelectionExtent: -1,
+    platformViewId: -1,
+    scrollChildren: 0,
+    scrollIndex: 0,
+    traversalParent: 0,
+    scrollPosition: 0,
+    scrollExtentMax: 0,
+    scrollExtentMin: 0,
+    rect: Rect.fromLTRB(0, 0, 10, 10),
+    identifier: "identifier",
+    label: "label",
+    labelAttributes: const <StringAttribute>[],
+    value: "value",
+    valueAttributes: const <StringAttribute>[],
+    increasedValue: "increasedValue",
+    increasedValueAttributes: const <StringAttribute>[],
+    decreasedValue: "decreasedValue",
+    decreasedValueAttributes: const <StringAttribute>[],
+    hint: "hint",
+    hintAttributes: const <StringAttribute>[],
+    tooltip: "tooltip",
+    textDirection: TextDirection.ltr,
+    transform: transform,
+    hitTestTransform: transform,
+    childrenInTraversalOrder: childrenInTraversalOrder,
+    childrenInHitTestOrder: childrenInHitTestOrder,
+    additionalActions: additionalActions,
+    headingLevel: 0,
+    linkUrl: '',
+    role: SemanticsRole.none,
+    controlsNodes: null,
+    inputType: SemanticsInputType.none,
+    locale: Locale('es', 'MX'),
+    minValue: '0',
+    maxValue: '0',
   );
   _semanticsUpdate(builder.build());
 }
@@ -331,6 +528,17 @@ void platformMessagePortResponseTest() async {
   }
 }
 
+/// Responds to a port that has already been closed, simulating an isolate
+/// that exits before the platform replies.
+@pragma('vm:entry-point')
+void platformMessagePortResponseClosedPortTest() {
+  final receivePort = ReceivePort();
+  final int nativePort = receivePort.sendPort.nativePort;
+  receivePort.close();
+  _callPlatformMessageResponseDartPort(nativePort);
+  _finishCallResponse(true);
+}
+
 @pragma('vm:entry-point')
 void platformMessageResponseTest() {
   _callPlatformMessageResponseDart((ByteData? result) {
@@ -371,10 +579,9 @@ external void validateConfiguration();
 Future<void> encodeImageProducesExternalUint8List() async {
   final PictureRecorder pictureRecorder = PictureRecorder();
   final Canvas canvas = Canvas(pictureRecorder);
-  final Paint paint =
-      Paint()
-        ..color = Color.fromRGBO(255, 255, 255, 1.0)
-        ..style = PaintingStyle.fill;
+  final Paint paint = Paint()
+    ..color = Color.fromRGBO(255, 255, 255, 1.0)
+    ..style = PaintingStyle.fill;
   final Offset c = Offset(50.0, 50.0);
   canvas.drawCircle(c, 25.0, paint);
   final Picture picture = pictureRecorder.endRecording();
@@ -388,7 +595,11 @@ Future<void> encodeImageProducesExternalUint8List() async {
 }
 
 @pragma('vm:external-name', 'EncodeImage')
-external void _encodeImage(Image i, int format, void Function(Uint8List result, String? error));
+external void _encodeImage(
+  Image i,
+  int format,
+  void Function(Uint8List result, String? error) callback,
+);
 @pragma('vm:external-name', 'ValidateExternal')
 external void _validateExternal(Uint8List result);
 @pragma('vm:external-name', 'ValidateError')
@@ -404,10 +615,9 @@ external void _validateNotNull(Object? object);
 Future<void> toByteDataWithoutGPU() async {
   final PictureRecorder pictureRecorder = PictureRecorder();
   final Canvas canvas = Canvas(pictureRecorder);
-  final Paint paint =
-      Paint()
-        ..color = Color.fromRGBO(255, 255, 255, 1.0)
-        ..style = PaintingStyle.fill;
+  final Paint paint = Paint()
+    ..color = Color.fromRGBO(255, 255, 255, 1.0)
+    ..style = PaintingStyle.fill;
   final Offset c = Offset(50.0, 50.0);
   canvas.drawCircle(c, 25.0, paint);
   final Picture picture = pictureRecorder.endRecording();
@@ -430,10 +640,9 @@ Future<void> toByteDataWithoutGPU() async {
 Future<void> toByteDataRetries() async {
   final PictureRecorder pictureRecorder = PictureRecorder();
   final Canvas canvas = Canvas(pictureRecorder);
-  final Paint paint =
-      Paint()
-        ..color = Color.fromRGBO(255, 255, 255, 1.0)
-        ..style = PaintingStyle.fill;
+  final Paint paint = Paint()
+    ..color = Color.fromRGBO(255, 255, 255, 1.0)
+    ..style = PaintingStyle.fill;
   final Offset c = Offset(50.0, 50.0);
   canvas.drawCircle(c, 25.0, paint);
   final Picture picture = pictureRecorder.endRecording();
@@ -454,10 +663,9 @@ Future<void> toByteDataRetries() async {
 Future<void> toByteDataRetryOverflows() async {
   final PictureRecorder pictureRecorder = PictureRecorder();
   final Canvas canvas = Canvas(pictureRecorder);
-  final Paint paint =
-      Paint()
-        ..color = Color.fromRGBO(255, 255, 255, 1.0)
-        ..style = PaintingStyle.fill;
+  final Paint paint = Paint()
+    ..color = Color.fromRGBO(255, 255, 255, 1.0)
+    ..style = PaintingStyle.fill;
   final Offset c = Offset(50.0, 50.0);
   canvas.drawCircle(c, 25.0, paint);
   final Picture picture = pictureRecorder.endRecording();
@@ -490,14 +698,67 @@ Future<void> toByteDataRetryOverflows() async {
   _validateNotNull(result);
 }
 
+@pragma('vm:external-name', 'SceneToImageResult')
+external void _sceneToImageResult(int width, int height, String? error);
+
+/// Reproduction from https://github.com/flutter/flutter/issues/192365: a
+/// `Scene.toImage` while the view has no window surface (on Android, before
+/// `SurfaceView.surfaceCreated`).
+@pragma('vm:entry-point')
+Future<void> sceneToImageWithoutSurface() async {
+  final PictureRecorder recorder = PictureRecorder();
+  Canvas(recorder)
+      .drawRect(const Rect.fromLTWH(0, 0, 8, 8), Paint()..color = const Color(0xFF2ADEC3));
+  final Picture picture = recorder.endRecording();
+  final Scene scene = (SceneBuilder()..addPicture(Offset.zero, picture)).build();
+  try {
+    final Image image = await scene.toImage(8, 8);
+    _sceneToImageResult(image.width, image.height, null);
+    image.dispose();
+  } catch (error) {
+    _sceneToImageResult(0, 0, error.toString());
+  } finally {
+    scene.dispose();
+    picture.dispose();
+  }
+}
+
+@pragma('vm:external-name', 'ClearCurrentGLContext')
+external void _clearCurrentGLContext();
+@pragma('vm:external-name', 'ToByteDataResult')
+external void _toByteDataResult(int length, String? error);
+
+/// `Image.toByteData` on a raster-owned image while the view has no window
+/// surface (on Android, after `SurfaceView.surfaceDestroyed`).
+/// Regression test for https://github.com/flutter/flutter/issues/195627.
+@pragma('vm:entry-point')
+Future<void> imageToByteDataWithoutSurface() async {
+  final recorder = PictureRecorder();
+  Canvas(recorder)
+      .drawRect(const Rect.fromLTWH(0, 0, 8, 8), Paint()..color = const Color(0xFF2ADEC3));
+  final Picture picture = recorder.endRecording();
+  final Image image = await picture.toImage(8, 8);
+  // `Picture.toImage` leaves its offscreen context current on the raster
+  // thread. Clear it, like tearing down the window surface does.
+  _clearCurrentGLContext();
+  try {
+    final ByteData? data = await image.toByteData();
+    _toByteDataResult(data?.lengthInBytes ?? 0, null);
+  } catch (error) {
+    _toByteDataResult(0, error.toString());
+  } finally {
+    image.dispose();
+    picture.dispose();
+  }
+}
+
 @pragma('vm:entry-point')
 Future<void> toImageRetries() async {
   final PictureRecorder pictureRecorder = PictureRecorder();
   final Canvas canvas = Canvas(pictureRecorder);
-  final Paint paint =
-      Paint()
-        ..color = Color.fromRGBO(255, 255, 255, 1.0)
-        ..style = PaintingStyle.fill;
+  final Paint paint = Paint()
+    ..color = Color.fromRGBO(255, 255, 255, 1.0)
+    ..style = PaintingStyle.fill;
   final Offset c = Offset(50.0, 50.0);
   canvas.drawCircle(c, 25.0, paint);
   final Picture picture = pictureRecorder.endRecording();
@@ -517,10 +778,9 @@ Future<void> toImageRetries() async {
 Future<void> toImageRetryOverflows() async {
   final PictureRecorder pictureRecorder = PictureRecorder();
   final Canvas canvas = Canvas(pictureRecorder);
-  final Paint paint =
-      Paint()
-        ..color = Color.fromRGBO(255, 255, 255, 1.0)
-        ..style = PaintingStyle.fill;
+  final Paint paint = Paint()
+    ..color = Color.fromRGBO(255, 255, 255, 1.0)
+    ..style = PaintingStyle.fill;
   final Offset c = Offset(50.0, 50.0);
   canvas.drawCircle(c, 25.0, paint);
   final Picture picture = pictureRecorder.endRecording();
@@ -619,11 +879,18 @@ void convertPaintToDlPaint() {
   paint.colorFilter = ColorFilter.mode(Color.fromARGB(0x55, 0x66, 0x77, 0x88), BlendMode.xor);
   paint.maskFilter = MaskFilter.blur(BlurStyle.inner, .75);
   paint.style = PaintingStyle.stroke;
+  paint.isAntiAlias = false;
   _convertPaintToDlPaint(paint);
 }
 
 @pragma('vm:external-name', 'ConvertPaintToDlPaint')
 external void _convertPaintToDlPaint(Paint paint);
+
+@pragma('vm:entry-point')
+void convertDefaultPaintToDlPaint() {
+  Paint paint = Paint();
+  _convertPaintToDlPaint(paint);
+}
 
 /// Hooks for platform_configuration_unittests.cc
 @pragma('vm:entry-point')
@@ -680,7 +947,7 @@ void hooksTests() async {
     window.onMetricsChanged!();
     _callHook(
       '_updateWindowMetrics',
-      21,
+      29,
       0, // window Id
       0.1234, // device pixel ratio
       0.0, // width
@@ -702,6 +969,14 @@ void hooksTests() async {
       <int>[], // display features types
       <int>[], // display features states
       0, // Display ID
+      0.0, // minWidth
+      0.0, // maxWidth
+      0.0, // minHeight
+      0.0, // maxHeight
+      -1.0, // display corner radius top left
+      -1.0, // display corner radius top right
+      -1.0, // display corner radius bottom right
+      -1.0, // display corner radius bottom left
     );
 
     expectIdentical(originalZone, callbackZone);
@@ -794,7 +1069,7 @@ void hooksTests() async {
   await test('View padding/insets/viewPadding/systemGestureInsets', () {
     _callHook(
       '_updateWindowMetrics',
-      21,
+      29,
       0, // window Id
       1.0, // devicePixelRatio
       800.0, // width
@@ -816,6 +1091,14 @@ void hooksTests() async {
       <int>[], // display features types
       <int>[], // display features states
       0, // Display ID
+      0.0, // minWidth
+      1000.0, // maxWidth
+      0.0, // minHeight
+      1000.0, // maxHeight
+      -1.0, // display corner radius top left
+      -1.0, // display corner radius top right
+      -1.0, // display corner radius bottom right
+      -1.0, // display corner radius bottom left
     );
 
     expectEquals(window.viewInsets.bottom, 0.0);
@@ -825,7 +1108,7 @@ void hooksTests() async {
 
     _callHook(
       '_updateWindowMetrics',
-      21,
+      29,
       0, // window Id
       1.0, // devicePixelRatio
       800.0, // width
@@ -847,6 +1130,14 @@ void hooksTests() async {
       <int>[], // display features types
       <int>[], // display features states
       0, // Display ID
+      0.0, // minWidth
+      0.0, // maxWidth
+      0.0, // minHeight
+      0.0, // maxHeight
+      -1.0, // display corner radius top left
+      -1.0, // display corner radius top right
+      -1.0, // display corner radius bottom right
+      -1.0, // display corner radius bottom left
     );
 
     expectEquals(window.viewInsets.bottom, 400.0);
@@ -858,7 +1149,7 @@ void hooksTests() async {
   await test('Window physical touch slop', () {
     _callHook(
       '_updateWindowMetrics',
-      21,
+      29,
       0, // window Id
       1.0, // devicePixelRatio
       800.0, // width
@@ -880,13 +1171,21 @@ void hooksTests() async {
       <int>[], // display features types
       <int>[], // display features states
       0, // Display ID
+      0.0, // minWidth
+      0.0, // maxWidth
+      0.0, // minHeight
+      0.0, // maxHeight
+      -1.0, // display corner radius top left
+      -1.0, // display corner radius top right
+      -1.0, // display corner radius bottom right
+      -1.0, // display corner radius bottom left
     );
 
     expectEquals(window.gestureSettings, GestureSettings(physicalTouchSlop: 11.0));
 
     _callHook(
       '_updateWindowMetrics',
-      21,
+      29,
       0, // window Id
       1.0, // devicePixelRatio
       800.0, // width
@@ -908,13 +1207,21 @@ void hooksTests() async {
       <int>[], // display features types
       <int>[], // display features states
       0, // Display ID
+      0.0, // minWidth
+      0.0, // maxWidth
+      0.0, // minHeight
+      0.0, // maxHeight
+      -1.0, // display corner radius top left
+      -1.0, // display corner radius top right
+      -1.0, // display corner radius bottom right
+      -1.0, // display corner radius bottom left
     );
 
     expectEquals(window.gestureSettings, GestureSettings(physicalTouchSlop: null));
 
     _callHook(
       '_updateWindowMetrics',
-      21,
+      29,
       0, // window Id
       1.0, // devicePixelRatio
       800.0, // width
@@ -936,9 +1243,133 @@ void hooksTests() async {
       <int>[], // display features types
       <int>[], // display features states
       0, // Display ID
+      0.0, // minWidth
+      0.0, // maxWidth
+      0.0, // minHeight
+      0.0, // maxHeight
+      -1.0, // display corner radius top left
+      -1.0, // display corner radius top right
+      -1.0, // display corner radius bottom right
+      -1.0, // display corner radius bottom left
     );
 
     expectEquals(window.gestureSettings, GestureSettings(physicalTouchSlop: 22.0));
+  });
+
+  await test('Display corner radii', () {
+    _callHook(
+      '_updateWindowMetrics',
+      29,
+      0, // window Id
+      3.0, // devicePixelRatio
+      800.0, // width
+      600.0, // height
+      50.0, // paddingTop
+      0.0, // paddingRight
+      40.0, // paddingBottom
+      0.0, // paddingLeft
+      0.0, // insetTop
+      0.0, // insetRight
+      0.0, // insetBottom
+      0.0, // insetLeft
+      0.0, // systemGestureInsetTop
+      0.0, // systemGestureInsetRight
+      0.0, // systemGestureInsetBottom
+      0.0, // systemGestureInsetLeft
+      11.0, // physicalTouchSlop
+      <double>[], // display features bounds
+      <int>[], // display features types
+      <int>[], // display features states
+      0, // Display ID
+      0.0, // minWidth
+      0.0, // maxWidth
+      0.0, // minHeight
+      0.0, // maxHeight
+      11.0, // display corner radius top left
+      22.0, // display corner radius top right
+      33.0, // display corner radius bottom right
+      44.0, // display corner radius bottom left
+    );
+
+    expectEquals(
+      window.displayCornerRadii,
+      DisplayCornerRadii(topLeft: 11.0, topRight: 22.0, bottomRight: 33.0, bottomLeft: 44.0),
+    );
+
+    _callHook(
+      '_updateWindowMetrics',
+      29,
+      0, // window Id
+      3.0, // devicePixelRatio
+      800.0, // width
+      600.0, // height
+      50.0, // paddingTop
+      0.0, // paddingRight
+      40.0, // paddingBottom
+      0.0, // paddingLeft
+      0.0, // insetTop
+      0.0, // insetRight
+      400.0, // insetBottom
+      0.0, // insetLeft
+      0.0, // systemGestureInsetTop
+      0.0, // systemGestureInsetRight
+      44.0, // systemGestureInsetBottom
+      0.0, // systemGestureInsetLeft
+      -1.0, // physicalTouchSlop
+      <double>[], // display features bounds
+      <int>[], // display features types
+      <int>[], // display features states
+      0, // Display ID
+      0.0, // minWidth
+      0.0, // maxWidth
+      0.0, // minHeight
+      0.0, // maxHeight
+      -1.0, // display corner radius top left
+      -1.0, // display corner radius top right
+      -1.0, // display corner radius bottom right
+      -1.0, // display corner radius bottom left
+    );
+
+    expectEquals(window.displayCornerRadii, null);
+
+    _callHook(
+      '_updateWindowMetrics',
+      29,
+      0, // window Id
+      3.0, // devicePixelRatio
+      800.0, // width
+      600.0, // height
+      50.0, // paddingTop
+      0.0, // paddingRight
+      40.0, // paddingBottom
+      0.0, // paddingLeft
+      0.0, // insetTop
+      0.0, // insetRight
+      400.0, // insetBottom
+      0.0, // insetLeft
+      0.0, // systemGestureInsetTop
+      0.0, // systemGestureInsetRight
+      44.0, // systemGestureInsetBottom
+      0.0, // systemGestureInsetLeft
+      22.0, // physicalTouchSlop
+      <double>[], // display features bounds
+      <int>[], // display features types
+      <int>[], // display features states
+      0, // Display ID
+      0.0, // minWidth
+      0.0, // maxWidth
+      0.0, // minHeight
+      0.0, // maxHeight
+      99.0, // display corner radius top left
+      99.0, // display corner radius top right
+      99.0, // display corner radius bottom right
+      99.0, // display corner radius bottom left
+    );
+
+    expectEquals(
+      window.displayCornerRadii,
+      DisplayCornerRadii(topLeft: 99.0, topRight: 99.0, bottomRight: 99.0, bottomLeft: 99.0),
+    );
   });
 
   await test('onLocaleChanged preserves callback zone', () {
@@ -1058,8 +1489,9 @@ void hooksTests() async {
       };
     });
 
-    _callHook('_dispatchSemanticsAction', 3, 1234, 4, null);
+    _callHook('_dispatchSemanticsAction', 4, 456, 1234, 4, null);
     expectIdentical(runZone, innerZone);
+    expectEquals(action.viewId, 456);
     expectEquals(action.nodeId, 1234);
     expectEquals(action.type.index, 4);
   });
@@ -1086,8 +1518,10 @@ void hooksTests() async {
     late Zone innerZone;
     late Zone runZoneTextScaleFactor;
     late Zone runZonePlatformBrightness;
+    late Zone runZoneAlwaysUse24HourFormat;
     late double? textScaleFactor;
     late Brightness? platformBrightness;
+    late bool? alwaysUse24HourFormat;
 
     runZoned(() {
       innerZone = Zone.current;
@@ -1098,6 +1532,10 @@ void hooksTests() async {
       window.onPlatformBrightnessChanged = () {
         runZonePlatformBrightness = Zone.current;
         platformBrightness = window.platformBrightness;
+      };
+      PlatformDispatcher.instance.onAlwaysUse24HourFormatChanged = () {
+        runZoneAlwaysUse24HourFormat = Zone.current;
+        alwaysUse24HourFormat = PlatformDispatcher.instance.alwaysUse24HourFormat;
       };
     });
 
@@ -1122,6 +1560,55 @@ void hooksTests() async {
     );
     expectIdentical(runZonePlatformBrightness, innerZone);
     expectEquals(platformBrightness, Brightness.dark);
+
+    textScaleFactor = null;
+    platformBrightness = null;
+    alwaysUse24HourFormat = null;
+
+    PlatformDispatcher.instance.onAlwaysUse24HourFormatChanged!();
+    _callHook(
+      '_updateUserSettingsData',
+      1,
+      '{"textScaleFactor": 0.5, "platformBrightness": "dark", "alwaysUse24HourFormat": false}',
+    );
+    expectIdentical(runZoneAlwaysUse24HourFormat, innerZone);
+    expectEquals(alwaysUse24HourFormat, false);
+
+    PlatformDispatcher.instance.onAlwaysUse24HourFormatChanged = null;
+  });
+
+  await test('onAlwaysUse24HourFormatChanged is not invoked when unrelated user settings change', () {
+    int calls = 0;
+    final bool initialFormat = PlatformDispatcher.instance.alwaysUse24HourFormat;
+    PlatformDispatcher.instance.onAlwaysUse24HourFormatChanged = () {
+      calls++;
+    };
+
+    // Toggle alwaysUse24HourFormat to trigger callback once.
+    _callHook(
+      '_updateUserSettingsData',
+      1,
+      '{"textScaleFactor": 1.0, "platformBrightness": "light", "alwaysUse24HourFormat": ${!initialFormat}}',
+    );
+    expectEquals(calls, 1);
+
+    // Unrelated user setting changes (platformBrightness and textScaleFactor) without changing alwaysUse24HourFormat.
+    _callHook(
+      '_updateUserSettingsData',
+      1,
+      '{"textScaleFactor": 1.5, "platformBrightness": "dark", "alwaysUse24HourFormat": ${!initialFormat}}',
+    );
+    expectEquals(calls, 1);
+
+    // alwaysUse24HourFormat changes back.
+    _callHook(
+      '_updateUserSettingsData',
+      1,
+      '{"textScaleFactor": 1.5, "platformBrightness": "dark", "alwaysUse24HourFormat": $initialFormat}',
+    );
+    expectEquals(calls, 2);
+
+    PlatformDispatcher.instance.onAlwaysUse24HourFormatChanged = null;
   });
 
   await test('onFrameDataChanged preserves callback zone', () {
@@ -1331,4 +1818,12 @@ external void _callHook(
   Object? arg19,
   Object? arg20,
   Object? arg21,
+  Object? arg22,
+  Object? arg23,
+  Object? arg24,
+  Object? arg25,
+  Object? arg26,
+  Object? arg27,
+  Object? arg28,
+  Object? arg29,
 ]);

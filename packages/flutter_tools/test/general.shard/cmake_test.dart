@@ -12,8 +12,8 @@ import 'package:flutter_tools/src/project.dart';
 
 import '../src/common.dart';
 
-const String _kTestFlutterRoot = '/flutter';
-const String _kTestWindowsFlutterRoot = r'C:\flutter';
+const _kTestFlutterRoot = '/flutter';
+const _kTestWindowsFlutterRoot = r'C:\flutter';
 
 void main() {
   late FileSystem fileSystem;
@@ -24,7 +24,7 @@ void main() {
     logger = BufferLogger.test();
   });
 
-  testWithoutContext('parses executable name from cmake file', () async {
+  test('parses executable name from cmake file', () async {
     final FlutterProject project = FlutterProject.fromDirectoryTest(fileSystem.currentDirectory);
     final CmakeBasedProject cmakeProject = _FakeProject.fromFlutter(project);
 
@@ -37,7 +37,7 @@ void main() {
     expect(name, 'hello');
   });
 
-  testWithoutContext('defaults executable name to null if cmake config does not exist', () async {
+  test('defaults executable name to null if cmake config does not exist', () async {
     final FlutterProject project = FlutterProject.fromDirectoryTest(fileSystem.currentDirectory);
     final CmakeBasedProject cmakeProject = _FakeProject.fromFlutter(project);
 
@@ -46,16 +46,16 @@ void main() {
     expect(name, isNull);
   });
 
-  testWithoutContext('generates config', () async {
+  test('generates config', () async {
     final FlutterProject project = FlutterProject.fromDirectoryTest(fileSystem.currentDirectory);
     final CmakeBasedProject cmakeProject = _FakeProject.fromFlutter(project);
-    const BuildInfo buildInfo = BuildInfo(
+    const buildInfo = BuildInfo(
       BuildMode.release,
       null,
       treeShakeIcons: false,
       packageConfigPath: '.dart_tool/package_config.json',
     );
-    final Map<String, String> environment = <String, String>{};
+    final environment = <String, String>{};
 
     writeGeneratedCmakeConfig(_kTestFlutterRoot, cmakeProject, buildInfo, environment, logger);
 
@@ -85,21 +85,46 @@ void main() {
         r')',
       ]),
     );
+
+    // Without a flavor, no FLUTTER_APP_FLAVOR variable should be emitted.
+    expect(configLines, isNot(contains(startsWith('set(FLUTTER_APP_FLAVOR'))));
   });
 
-  testWithoutContext('config escapes backslashes', () async {
+  test('generates config with flavor', () async {
+    final FlutterProject project = FlutterProject.fromDirectoryTest(fileSystem.currentDirectory);
+    final CmakeBasedProject cmakeProject = _FakeProject.fromFlutter(project);
+    const buildInfo = BuildInfo(
+      BuildMode.release,
+      'apple',
+      treeShakeIcons: false,
+      packageConfigPath: '.dart_tool/package_config.json',
+    );
+    final environment = <String, String>{};
+
+    writeGeneratedCmakeConfig(_kTestFlutterRoot, cmakeProject, buildInfo, environment, logger);
+
+    final File cmakeConfig = cmakeProject.generatedCmakeConfigFile;
+
+    expect(cmakeConfig, exists);
+
+    final List<String> configLines = cmakeConfig.readAsLinesSync();
+
+    expect(configLines, contains(r'set(FLUTTER_APP_FLAVOR "apple" PARENT_SCOPE)'));
+  });
+
+  test('config escapes backslashes', () async {
     fileSystem = MemoryFileSystem.test(style: FileSystemStyle.windows);
 
     final FlutterProject project = FlutterProject.fromDirectoryTest(fileSystem.currentDirectory);
     final CmakeBasedProject cmakeProject = _FakeProject.fromFlutter(project);
-    const BuildInfo buildInfo = BuildInfo(
+    const buildInfo = BuildInfo(
       BuildMode.release,
       null,
       treeShakeIcons: false,
       packageConfigPath: '.dart_tool/package_config.json',
     );
 
-    final Map<String, String> environment = <String, String>{'TEST': r'hello\world'};
+    final environment = <String, String>{'TEST': r'hello\world'};
 
     writeGeneratedCmakeConfig(
       _kTestWindowsFlutterRoot,
@@ -138,20 +163,20 @@ void main() {
     );
   });
 
-  testWithoutContext('generated config uses pubspec version', () async {
+  test('generated config uses pubspec version', () async {
     fileSystem.file('pubspec.yaml')
       ..createSync()
       ..writeAsStringSync('version: 1.2.3+4');
 
     final FlutterProject project = FlutterProject.fromDirectoryTest(fileSystem.currentDirectory);
     final CmakeBasedProject cmakeProject = _FakeProject.fromFlutter(project);
-    const BuildInfo buildInfo = BuildInfo(
+    const buildInfo = BuildInfo(
       BuildMode.release,
       null,
       treeShakeIcons: false,
       packageConfigPath: '.dart_tool/package_config.json',
     );
-    final Map<String, String> environment = <String, String>{};
+    final environment = <String, String>{};
 
     writeGeneratedCmakeConfig(_kTestFlutterRoot, cmakeProject, buildInfo, environment, logger);
 
@@ -173,17 +198,17 @@ void main() {
     );
   });
 
-  testWithoutContext('generated config uses build name', () async {
+  test('generated config uses build name', () async {
     final FlutterProject project = FlutterProject.fromDirectoryTest(fileSystem.currentDirectory);
     final CmakeBasedProject cmakeProject = _FakeProject.fromFlutter(project);
-    const BuildInfo buildInfo = BuildInfo(
+    const buildInfo = BuildInfo(
       BuildMode.release,
       null,
       buildName: '1.2.3',
       treeShakeIcons: false,
       packageConfigPath: '.dart_tool/package_config.json',
     );
-    final Map<String, String> environment = <String, String>{};
+    final environment = <String, String>{};
 
     writeGeneratedCmakeConfig(_kTestFlutterRoot, cmakeProject, buildInfo, environment, logger);
 
@@ -205,17 +230,17 @@ void main() {
     );
   });
 
-  testWithoutContext('generated config uses build number', () async {
+  test('generated config uses build number', () async {
     final FlutterProject project = FlutterProject.fromDirectoryTest(fileSystem.currentDirectory);
     final CmakeBasedProject cmakeProject = _FakeProject.fromFlutter(project);
-    const BuildInfo buildInfo = BuildInfo(
+    const buildInfo = BuildInfo(
       BuildMode.release,
       null,
       buildNumber: '4',
       treeShakeIcons: false,
       packageConfigPath: '.dart_tool/package_config.json',
     );
-    final Map<String, String> environment = <String, String>{};
+    final environment = <String, String>{};
 
     writeGeneratedCmakeConfig(_kTestFlutterRoot, cmakeProject, buildInfo, environment, logger);
 
@@ -237,10 +262,10 @@ void main() {
     );
   });
 
-  testWithoutContext('generated config uses build name and build number', () async {
+  test('generated config uses build name and build number', () async {
     final FlutterProject project = FlutterProject.fromDirectoryTest(fileSystem.currentDirectory);
     final CmakeBasedProject cmakeProject = _FakeProject.fromFlutter(project);
-    const BuildInfo buildInfo = BuildInfo(
+    const buildInfo = BuildInfo(
       BuildMode.release,
       null,
       buildName: '1.2.3',
@@ -248,7 +273,7 @@ void main() {
       treeShakeIcons: false,
       packageConfigPath: '.dart_tool/package_config.json',
     );
-    final Map<String, String> environment = <String, String>{};
+    final environment = <String, String>{};
 
     writeGeneratedCmakeConfig(_kTestFlutterRoot, cmakeProject, buildInfo, environment, logger);
 
@@ -270,21 +295,21 @@ void main() {
     );
   });
 
-  testWithoutContext('generated config uses build name over pubspec version', () async {
+  test('generated config uses build name over pubspec version', () async {
     fileSystem.file('pubspec.yaml')
       ..createSync()
       ..writeAsStringSync('version: 9.9.9+9');
 
     final FlutterProject project = FlutterProject.fromDirectoryTest(fileSystem.currentDirectory);
     final CmakeBasedProject cmakeProject = _FakeProject.fromFlutter(project);
-    const BuildInfo buildInfo = BuildInfo(
+    const buildInfo = BuildInfo(
       BuildMode.release,
       null,
       buildName: '1.2.3',
       treeShakeIcons: false,
       packageConfigPath: '.dart_tool/package_config.json',
     );
-    final Map<String, String> environment = <String, String>{};
+    final environment = <String, String>{};
 
     writeGeneratedCmakeConfig(_kTestFlutterRoot, cmakeProject, buildInfo, environment, logger);
 
@@ -306,21 +331,21 @@ void main() {
     );
   });
 
-  testWithoutContext('generated config uses build number over pubspec version', () async {
+  test('generated config uses build number over pubspec version', () async {
     fileSystem.file('pubspec.yaml')
       ..createSync()
       ..writeAsStringSync('version: 1.2.3+4');
 
     final FlutterProject project = FlutterProject.fromDirectoryTest(fileSystem.currentDirectory);
     final CmakeBasedProject cmakeProject = _FakeProject.fromFlutter(project);
-    const BuildInfo buildInfo = BuildInfo(
+    const buildInfo = BuildInfo(
       BuildMode.release,
       null,
       buildNumber: '5',
       treeShakeIcons: false,
       packageConfigPath: '.dart_tool/package_config.json',
     );
-    final Map<String, String> environment = <String, String>{};
+    final environment = <String, String>{};
 
     writeGeneratedCmakeConfig(_kTestFlutterRoot, cmakeProject, buildInfo, environment, logger);
 
@@ -342,57 +367,54 @@ void main() {
     );
   });
 
-  testWithoutContext(
-    'generated config uses build name and build number over pubspec version',
-    () async {
-      fileSystem.file('pubspec.yaml')
-        ..createSync()
-        ..writeAsStringSync('version: 9.9.9+9');
+  test('generated config uses build name and build number over pubspec version', () async {
+    fileSystem.file('pubspec.yaml')
+      ..createSync()
+      ..writeAsStringSync('version: 9.9.9+9');
 
-      final FlutterProject project = FlutterProject.fromDirectoryTest(fileSystem.currentDirectory);
-      final CmakeBasedProject cmakeProject = _FakeProject.fromFlutter(project);
-      const BuildInfo buildInfo = BuildInfo(
-        BuildMode.release,
-        null,
-        buildName: '1.2.3',
-        buildNumber: '4',
-        treeShakeIcons: false,
-        packageConfigPath: '.dart_tool/package_config.json',
-      );
-      final Map<String, String> environment = <String, String>{};
-
-      writeGeneratedCmakeConfig(_kTestFlutterRoot, cmakeProject, buildInfo, environment, logger);
-
-      final File cmakeConfig = cmakeProject.generatedCmakeConfigFile;
-
-      expect(cmakeConfig, exists);
-
-      final List<String> configLines = cmakeConfig.readAsLinesSync();
-
-      expect(
-        configLines,
-        containsAll(<String>[
-          'set(FLUTTER_VERSION "1.2.3+4" PARENT_SCOPE)',
-          'set(FLUTTER_VERSION_MAJOR 1 PARENT_SCOPE)',
-          'set(FLUTTER_VERSION_MINOR 2 PARENT_SCOPE)',
-          'set(FLUTTER_VERSION_PATCH 3 PARENT_SCOPE)',
-          'set(FLUTTER_VERSION_BUILD 4 PARENT_SCOPE)',
-        ]),
-      );
-    },
-  );
-
-  testWithoutContext('generated config ignores invalid build name', () async {
     final FlutterProject project = FlutterProject.fromDirectoryTest(fileSystem.currentDirectory);
     final CmakeBasedProject cmakeProject = _FakeProject.fromFlutter(project);
-    const BuildInfo buildInfo = BuildInfo(
+    const buildInfo = BuildInfo(
+      BuildMode.release,
+      null,
+      buildName: '1.2.3',
+      buildNumber: '4',
+      treeShakeIcons: false,
+      packageConfigPath: '.dart_tool/package_config.json',
+    );
+    final environment = <String, String>{};
+
+    writeGeneratedCmakeConfig(_kTestFlutterRoot, cmakeProject, buildInfo, environment, logger);
+
+    final File cmakeConfig = cmakeProject.generatedCmakeConfigFile;
+
+    expect(cmakeConfig, exists);
+
+    final List<String> configLines = cmakeConfig.readAsLinesSync();
+
+    expect(
+      configLines,
+      containsAll(<String>[
+        'set(FLUTTER_VERSION "1.2.3+4" PARENT_SCOPE)',
+        'set(FLUTTER_VERSION_MAJOR 1 PARENT_SCOPE)',
+        'set(FLUTTER_VERSION_MINOR 2 PARENT_SCOPE)',
+        'set(FLUTTER_VERSION_PATCH 3 PARENT_SCOPE)',
+        'set(FLUTTER_VERSION_BUILD 4 PARENT_SCOPE)',
+      ]),
+    );
+  });
+
+  test('generated config ignores invalid build name', () async {
+    final FlutterProject project = FlutterProject.fromDirectoryTest(fileSystem.currentDirectory);
+    final CmakeBasedProject cmakeProject = _FakeProject.fromFlutter(project);
+    const buildInfo = BuildInfo(
       BuildMode.release,
       null,
       buildName: 'hello.world',
       treeShakeIcons: false,
       packageConfigPath: '.dart_tool/package_config.json',
     );
-    final Map<String, String> environment = <String, String>{};
+    final environment = <String, String>{};
 
     writeGeneratedCmakeConfig(_kTestFlutterRoot, cmakeProject, buildInfo, environment, logger);
 
@@ -419,10 +441,10 @@ void main() {
     );
   });
 
-  testWithoutContext('generated config ignores invalid build number', () async {
+  test('generated config ignores invalid build number', () async {
     final FlutterProject project = FlutterProject.fromDirectoryTest(fileSystem.currentDirectory);
     final CmakeBasedProject cmakeProject = _FakeProject.fromFlutter(project);
-    const BuildInfo buildInfo = BuildInfo(
+    const buildInfo = BuildInfo(
       BuildMode.release,
       null,
       buildName: '1.2.3',
@@ -430,7 +452,7 @@ void main() {
       treeShakeIcons: false,
       packageConfigPath: '.dart_tool/package_config.json',
     );
-    final Map<String, String> environment = <String, String>{};
+    final environment = <String, String>{};
 
     writeGeneratedCmakeConfig(_kTestFlutterRoot, cmakeProject, buildInfo, environment, logger);
 
@@ -457,10 +479,10 @@ void main() {
     );
   });
 
-  testWithoutContext('generated config handles non-numeric build number', () async {
+  test('generated config handles non-numeric build number', () async {
     final FlutterProject project = FlutterProject.fromDirectoryTest(fileSystem.currentDirectory);
     final CmakeBasedProject cmakeProject = _FakeProject.fromFlutter(project);
-    const BuildInfo buildInfo = BuildInfo(
+    const buildInfo = BuildInfo(
       BuildMode.release,
       null,
       buildName: '1.2.3',
@@ -468,7 +490,7 @@ void main() {
       treeShakeIcons: false,
       packageConfigPath: '.dart_tool/package_config.json',
     );
-    final Map<String, String> environment = <String, String>{};
+    final environment = <String, String>{};
 
     writeGeneratedCmakeConfig(_kTestFlutterRoot, cmakeProject, buildInfo, environment, logger);
 
@@ -492,10 +514,10 @@ void main() {
     );
   });
 
-  testWithoutContext('generated config handles complex build number', () async {
+  test('generated config handles complex build number', () async {
     final FlutterProject project = FlutterProject.fromDirectoryTest(fileSystem.currentDirectory);
     final CmakeBasedProject cmakeProject = _FakeProject.fromFlutter(project);
-    const BuildInfo buildInfo = BuildInfo(
+    const buildInfo = BuildInfo(
       BuildMode.release,
       null,
       buildName: '1.2.3',
@@ -503,7 +525,7 @@ void main() {
       treeShakeIcons: false,
       packageConfigPath: '.dart_tool/package_config.json',
     );
-    final Map<String, String> environment = <String, String>{};
+    final environment = <String, String>{};
 
     writeGeneratedCmakeConfig(_kTestFlutterRoot, cmakeProject, buildInfo, environment, logger);
 
@@ -527,95 +549,155 @@ void main() {
     );
   });
 
-  testWithoutContext(
-    'generated config warns on Windows project with non-numeric build number',
-    () async {
+  test('generated config warns on Windows project with non-numeric build number', () async {
+    final FlutterProject project = FlutterProject.fromDirectoryTest(fileSystem.currentDirectory);
+    final CmakeBasedProject cmakeProject = WindowsProject.fromFlutter(project);
+    const buildInfo = BuildInfo(
+      BuildMode.release,
+      null,
+      buildName: '1.2.3',
+      buildNumber: 'hello',
+      treeShakeIcons: false,
+      packageConfigPath: '.dart_tool/package_config.json',
+    );
+    final environment = <String, String>{};
+
+    writeGeneratedCmakeConfig(_kTestFlutterRoot, cmakeProject, buildInfo, environment, logger);
+
+    expect(
+      logger.warningText,
+      contains(
+        'Warning: build identifier hello in version 1.2.3+hello is not numeric and '
+        'cannot be converted into a Windows build version number. Defaulting to 0.\n'
+        'This may cause issues with Windows installers.',
+      ),
+    );
+
+    final File cmakeConfig = cmakeProject.generatedCmakeConfigFile;
+
+    expect(cmakeConfig, exists);
+
+    final List<String> configLines = cmakeConfig.readAsLinesSync();
+
+    expect(
+      configLines,
+      containsAll(<String>[
+        'set(FLUTTER_VERSION "1.2.3+hello" PARENT_SCOPE)',
+        'set(FLUTTER_VERSION_MAJOR 1 PARENT_SCOPE)',
+        'set(FLUTTER_VERSION_MINOR 2 PARENT_SCOPE)',
+        'set(FLUTTER_VERSION_PATCH 3 PARENT_SCOPE)',
+        'set(FLUTTER_VERSION_BUILD 0 PARENT_SCOPE)',
+      ]),
+    );
+  });
+
+  test('generated config warns on Windows project with complex build number', () async {
+    final FlutterProject project = FlutterProject.fromDirectoryTest(fileSystem.currentDirectory);
+    final CmakeBasedProject cmakeProject = WindowsProject.fromFlutter(project);
+    const buildInfo = BuildInfo(
+      BuildMode.release,
+      null,
+      buildName: '1.2.3',
+      buildNumber: '4.5',
+      treeShakeIcons: false,
+      packageConfigPath: '.dart_tool/package_config.json',
+    );
+    final environment = <String, String>{};
+
+    writeGeneratedCmakeConfig(_kTestFlutterRoot, cmakeProject, buildInfo, environment, logger);
+
+    expect(
+      logger.warningText,
+      contains(
+        'Warning: build identifier 4.5 in version 1.2.3+4.5 is not numeric and '
+        'cannot be converted into a Windows build version number. Defaulting to 0.\n'
+        'This may cause issues with Windows installers.',
+      ),
+    );
+
+    final File cmakeConfig = cmakeProject.generatedCmakeConfigFile;
+
+    expect(cmakeConfig, exists);
+
+    final List<String> configLines = cmakeConfig.readAsLinesSync();
+
+    expect(
+      configLines,
+      containsAll(<String>[
+        'set(FLUTTER_VERSION "1.2.3+4.5" PARENT_SCOPE)',
+        'set(FLUTTER_VERSION_MAJOR 1 PARENT_SCOPE)',
+        'set(FLUTTER_VERSION_MINOR 2 PARENT_SCOPE)',
+        'set(FLUTTER_VERSION_PATCH 3 PARENT_SCOPE)',
+        'set(FLUTTER_VERSION_BUILD 0 PARENT_SCOPE)',
+      ]),
+    );
+  });
+
+  for (final testCase
+      in <
+        ({
+          String name,
+          String flutterRoot,
+          CmakeBasedProject Function(FlutterProject) createProject,
+          String library,
+          String subdir,
+        })
+      >[
+        (
+          name: 'Windows',
+          flutterRoot: _kTestWindowsFlutterRoot,
+          createProject: WindowsProject.fromFlutter,
+          library: 'libvmservice_snapshot.dll',
+          subdir: 'data',
+        ),
+        (
+          name: 'Linux',
+          flutterRoot: _kTestFlutterRoot,
+          createProject: LinuxProject.fromFlutter,
+          library: 'libvmservice_snapshot.so',
+          subdir: 'lib',
+        ),
+      ]) {
+    test('generated config emits profile-only ${testCase.library} install on ${testCase.name}', () {
       final FlutterProject project = FlutterProject.fromDirectoryTest(fileSystem.currentDirectory);
-      final CmakeBasedProject cmakeProject = WindowsProject.fromFlutter(project);
-      const BuildInfo buildInfo = BuildInfo(
+      final CmakeBasedProject cmakeProject = testCase.createProject(project);
+      const buildInfo = BuildInfo(
         BuildMode.release,
         null,
-        buildName: '1.2.3',
-        buildNumber: 'hello',
         treeShakeIcons: false,
         packageConfigPath: '.dart_tool/package_config.json',
       );
-      final Map<String, String> environment = <String, String>{};
 
-      writeGeneratedCmakeConfig(_kTestFlutterRoot, cmakeProject, buildInfo, environment, logger);
+      writeGeneratedCmakeConfig(
+        testCase.flutterRoot,
+        cmakeProject,
+        buildInfo,
+        <String, String>{},
+        logger,
+      );
 
       expect(
-        logger.warningText,
-        contains(
-          'Warning: build identifier hello in version 1.2.3+hello is not numeric and '
-          'cannot be converted into a Windows build version number. Defaulting to 0.\n'
-          'This may cause issues with Windows installers.',
-        ),
+        cmakeProject.generatedCmakeConfigFile.readAsStringSync(),
+        contains('''
+set(_FLUTTER_VMSERVICE_LIBRARY "\${CMAKE_CURRENT_LIST_DIR}/${testCase.library}")
+set(_FLUTTER_VMSERVICE_LIBRARY "\${_FLUTTER_VMSERVICE_LIBRARY}" PARENT_SCOPE)
+if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.19)
+  cmake_language(DEFER DIRECTORY "\${PROJECT_SOURCE_DIR}" CALL install
+    FILES "\${_FLUTTER_VMSERVICE_LIBRARY}"
+    DESTINATION "\${CMAKE_INSTALL_PREFIX}/${testCase.subdir}"
+    CONFIGURATIONS Profile
+    COMPONENT Runtime
+    OPTIONAL)
+else()
+  install(FILES "\${_FLUTTER_VMSERVICE_LIBRARY}"
+    DESTINATION "\${CMAKE_INSTALL_PREFIX}/${testCase.subdir}"
+    CONFIGURATIONS Profile
+    COMPONENT Runtime
+    OPTIONAL)
+endif()'''),
       );
-
-      final File cmakeConfig = cmakeProject.generatedCmakeConfigFile;
-
-      expect(cmakeConfig, exists);
-
-      final List<String> configLines = cmakeConfig.readAsLinesSync();
-
-      expect(
-        configLines,
-        containsAll(<String>[
-          'set(FLUTTER_VERSION "1.2.3+hello" PARENT_SCOPE)',
-          'set(FLUTTER_VERSION_MAJOR 1 PARENT_SCOPE)',
-          'set(FLUTTER_VERSION_MINOR 2 PARENT_SCOPE)',
-          'set(FLUTTER_VERSION_PATCH 3 PARENT_SCOPE)',
-          'set(FLUTTER_VERSION_BUILD 0 PARENT_SCOPE)',
-        ]),
-      );
-    },
-  );
-
-  testWithoutContext(
-    'generated config warns on Windows project with complex build number',
-    () async {
-      final FlutterProject project = FlutterProject.fromDirectoryTest(fileSystem.currentDirectory);
-      final CmakeBasedProject cmakeProject = WindowsProject.fromFlutter(project);
-      const BuildInfo buildInfo = BuildInfo(
-        BuildMode.release,
-        null,
-        buildName: '1.2.3',
-        buildNumber: '4.5',
-        treeShakeIcons: false,
-        packageConfigPath: '.dart_tool/package_config.json',
-      );
-      final Map<String, String> environment = <String, String>{};
-
-      writeGeneratedCmakeConfig(_kTestFlutterRoot, cmakeProject, buildInfo, environment, logger);
-
-      expect(
-        logger.warningText,
-        contains(
-          'Warning: build identifier 4.5 in version 1.2.3+4.5 is not numeric and '
-          'cannot be converted into a Windows build version number. Defaulting to 0.\n'
-          'This may cause issues with Windows installers.',
-        ),
-      );
-
-      final File cmakeConfig = cmakeProject.generatedCmakeConfigFile;
-
-      expect(cmakeConfig, exists);
-
-      final List<String> configLines = cmakeConfig.readAsLinesSync();
-
-      expect(
-        configLines,
-        containsAll(<String>[
-          'set(FLUTTER_VERSION "1.2.3+4.5" PARENT_SCOPE)',
-          'set(FLUTTER_VERSION_MAJOR 1 PARENT_SCOPE)',
-          'set(FLUTTER_VERSION_MINOR 2 PARENT_SCOPE)',
-          'set(FLUTTER_VERSION_PATCH 3 PARENT_SCOPE)',
-          'set(FLUTTER_VERSION_BUILD 0 PARENT_SCOPE)',
-        ]),
-      );
-    },
-  );
+    });
+  }
 }
 
 class _FakeProject implements CmakeBasedProject {

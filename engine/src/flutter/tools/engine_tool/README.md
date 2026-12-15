@@ -39,7 +39,7 @@ source on a supported platform (see:
 run at all outside of a valid repository setup.
 
 [architectural layers]: https://docs.flutter.dev/resources/architectural-overview#architectural-layers
-[setting up the engine development environment]: https://github.com/flutter/engine/blob/main/docs/contributing/Setting-up-the-Engine-development-environment.md
+[setting up the engine development environment]: https://github.com/flutter/flutter/blob/main/docs/engine/contributing/Setting-up-the-Engine-development-environment.md
 
 It is recommended to add `et` to your `PATH` by adding the [`bin` folder][]:
 
@@ -90,16 +90,21 @@ A build configuration has at _least_:
 Build configurations are _typically_ defined in
 [`ci/builders`](../../ci/builders/), where they either live in a task-specific
 configuration file (i.e. to build and run tests on CI), such as
-[`mac_unopt.json`](../../ci/builders/mac_unopt.json), or one of many
+[`standalone/mac_host_debug_unopt_arm64.json`](../../ci/builders/standalone/mac_host_debug_unopt_arm64.json),
+or one of many
 configurations that are used only for local development and iteration in
-[`local_engine.json`](../../ci/builders/local_engine.json). The builds specified
-in these files are referenced _by name_ as `--config`:
+[`local_engine.json`](../../ci/builders/local_engine.json) and
+[`local_engine_common.json`](../../ci/builders/local_engine_common.json).
+`local_engine_common.json` holds the handful of debug unopt configurations most
+contributors build day to day and is verified on every PR. `local_engine.json`
+holds everything else and is only verified after merge. The builds specified in
+these files are referenced _by name_ as `--config`:
 
 ```sh
-# Implicitly references ci/builders/mac_unopt.json
+# Implicitly references ci/builders/standalone/mac_host_debug_unopt_arm64.json
 et build --config ci/host_debug_unopt_arm64
 
-# Implicitly references ci/builders/local_engine.json
+# Implicitly references ci/builders/local_engine_common.json
 et build --config host_debug_unopt_arm64
 ```
 
@@ -108,7 +113,7 @@ See [building a host engine](#building-a-host-engine) and
 
 > [!CAUTION]
 > Each build configuration (sometimes called a _variant_) produces a different
-> set of output files in `$ENGINE/src/out`, e.g. ``$ENGINE/src/out/host_debug`;
+> set of output files in `$ENGINE/src/out`, e.g. `$ENGINE/src/out/host_debug`;
 > these outputs can be multiple GBs, and add up quickly. Consider using
 > [`et cleanup`](#reclaiming-older-output-directories) to delete older output
 > directories automatically.
@@ -203,7 +208,7 @@ et build --config android_debug_unopt_arm64 //flutter/shell/platform:all
 
 ### Running C++ tests
 
-C++ unit tests can be simulatenously rebuilt and run using `et test`:
+C++ unit tests can be simultaneously rebuilt and run using `et test`:
 
 ```sh
 et test //flutter/impeller:impeller_unittests
@@ -258,7 +263,8 @@ cd to/project/dir
 et run
 ```
 
-> [!NOTE] > `et run` will rebuild (if necessary) host and target builds, which can take
+> [!NOTE]
+> `et run` will rebuild (if necessary) host and target builds, which can take
 > a significant amount of time.
 
 ## Advanced Features
@@ -376,12 +382,12 @@ et cleanup --untouched-since=2024-01-01
 
 We welcome contributions to improve `et` for our all developers.
 
-- Follow the [Flutter style guide](https://github.com/flutter/flutter/wiki/Style-guide-for-Flutter-repo)
+- Follow the [Flutter style guide](https://github.com/flutter/flutter/blob/main/docs/contributing/Style-guide-for-Flutter-repo.md)
   for Dart code that are relevant outside of the framework repo. It contains
   conventions that go beyond code formatting, which we'll follow even if using
   `dart format` in the future.
 - Do not call directly into `dart:io` except from `main.dart`. Instead access
-  the system only through the `Enviroment` object.
+  the system only through the `Environment` object.
 - All commands must have unit tests. If some functionality needs a fake
   implementation, then write a fake implementation.
 - When adding or changing functionality, update this README.md file.

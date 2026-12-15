@@ -2,19 +2,22 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+import 'dart:ui';
+
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   test('Theme data control test', () {
-    final ThemeData dark = ThemeData.dark();
+    final dark = ThemeData.dark();
 
     expect(dark, hasOneLineDescription);
     expect(dark, equals(dark.copyWith()));
     expect(dark.hashCode, equals(dark.copyWith().hashCode));
 
-    final ThemeData light = ThemeData.light();
+    final light = ThemeData();
     final ThemeData dawn = ThemeData.lerp(dark, light, 0.25);
 
     expect(dawn.brightness, Brightness.dark);
@@ -61,8 +64,8 @@ void main() {
 
   test('Defaults to the default typography for the platform', () {
     for (final TargetPlatform platform in TargetPlatform.values) {
-      final ThemeData theme = ThemeData(platform: platform, useMaterial3: false);
-      final Typography typography = Typography.material2018(platform: platform);
+      final theme = ThemeData(platform: platform, useMaterial3: false);
+      final typography = Typography.material2018(platform: platform);
       expect(
         theme.textTheme,
         typography.black.apply(decoration: TextDecoration.none),
@@ -72,51 +75,51 @@ void main() {
   });
 
   test('Default text theme contrasts with brightness', () {
-    final ThemeData lightTheme = ThemeData(brightness: Brightness.light, useMaterial3: false);
-    final ThemeData darkTheme = ThemeData(brightness: Brightness.dark, useMaterial3: false);
-    final Typography typography = Typography.material2018(platform: lightTheme.platform);
+    final lightTheme = ThemeData(brightness: Brightness.light, useMaterial3: false);
+    final darkTheme = ThemeData(brightness: Brightness.dark, useMaterial3: false);
+    final typography = Typography.material2018(platform: lightTheme.platform);
 
     expect(lightTheme.textTheme.titleLarge!.color, typography.black.titleLarge!.color);
     expect(darkTheme.textTheme.titleLarge!.color, typography.white.titleLarge!.color);
   });
 
   test('Default primary text theme contrasts with primary brightness', () {
-    final ThemeData lightTheme = ThemeData(primaryColor: Colors.white, useMaterial3: false);
-    final ThemeData darkTheme = ThemeData(primaryColor: Colors.black, useMaterial3: false);
-    final Typography typography = Typography.material2018(platform: lightTheme.platform);
+    final lightTheme = ThemeData(primaryColor: Colors.white, useMaterial3: false);
+    final darkTheme = ThemeData(primaryColor: Colors.black, useMaterial3: false);
+    final typography = Typography.material2018(platform: lightTheme.platform);
 
     expect(lightTheme.primaryTextTheme.titleLarge!.color, typography.black.titleLarge!.color);
     expect(darkTheme.primaryTextTheme.titleLarge!.color, typography.white.titleLarge!.color);
   });
 
   test('Default icon theme contrasts with brightness', () {
-    final ThemeData lightTheme = ThemeData(brightness: Brightness.light, useMaterial3: false);
-    final ThemeData darkTheme = ThemeData(brightness: Brightness.dark, useMaterial3: false);
-    final Typography typography = Typography.material2018(platform: lightTheme.platform);
+    final lightTheme = ThemeData(brightness: Brightness.light, useMaterial3: false);
+    final darkTheme = ThemeData(brightness: Brightness.dark, useMaterial3: false);
+    final typography = Typography.material2018(platform: lightTheme.platform);
 
     expect(lightTheme.textTheme.titleLarge!.color, typography.black.titleLarge!.color);
     expect(darkTheme.textTheme.titleLarge!.color, typography.white.titleLarge!.color);
   });
 
   test('Default primary icon theme contrasts with primary brightness', () {
-    final ThemeData lightTheme = ThemeData(primaryColor: Colors.white, useMaterial3: false);
-    final ThemeData darkTheme = ThemeData(primaryColor: Colors.black, useMaterial3: false);
-    final Typography typography = Typography.material2018(platform: lightTheme.platform);
+    final lightTheme = ThemeData(primaryColor: Colors.white, useMaterial3: false);
+    final darkTheme = ThemeData(primaryColor: Colors.black, useMaterial3: false);
+    final typography = Typography.material2018(platform: lightTheme.platform);
 
     expect(lightTheme.primaryTextTheme.titleLarge!.color, typography.black.titleLarge!.color);
     expect(darkTheme.primaryTextTheme.titleLarge!.color, typography.white.titleLarge!.color);
   });
 
   test('light, dark and fallback constructors support useMaterial3', () {
-    final ThemeData lightTheme = ThemeData.light(useMaterial3: true);
+    final lightTheme = ThemeData();
     expect(lightTheme.useMaterial3, true);
     expect(lightTheme.typography, Typography.material2021(colorScheme: lightTheme.colorScheme));
 
-    final ThemeData darkTheme = ThemeData.dark(useMaterial3: true);
+    final darkTheme = ThemeData.dark();
     expect(darkTheme.useMaterial3, true);
     expect(darkTheme.typography, Typography.material2021(colorScheme: darkTheme.colorScheme));
 
-    final ThemeData fallbackTheme = ThemeData.light(useMaterial3: true);
+    final fallbackTheme = ThemeData();
     expect(fallbackTheme.useMaterial3, true);
     expect(
       fallbackTheme.typography,
@@ -127,7 +130,7 @@ void main() {
   testWidgets(
     'Defaults to MaterialTapTargetBehavior.padded on mobile platforms and MaterialTapTargetBehavior.shrinkWrap on desktop',
     (WidgetTester tester) async {
-      final ThemeData themeData = ThemeData(platform: defaultTargetPlatform);
+      final themeData = ThemeData(platform: defaultTargetPlatform);
       switch (defaultTargetPlatform) {
         case TargetPlatform.android:
         case TargetPlatform.fuchsia:
@@ -143,7 +146,7 @@ void main() {
   );
 
   test('Can control fontFamily default', () {
-    final ThemeData themeData = ThemeData(
+    final themeData = ThemeData(
       fontFamily: 'FlutterTest',
       textTheme: const TextTheme(titleLarge: TextStyle(fontFamily: 'Roboto')),
     );
@@ -188,12 +191,12 @@ void main() {
   });
 
   test('ThemeData can generate a light colorScheme from colorSchemeSeed', () {
-    final ThemeData theme = ThemeData(colorSchemeSeed: Colors.blue);
+    final theme = ThemeData(colorSchemeSeed: Colors.blue);
 
     expect(theme.colorScheme.primary, const Color(0xff36618e));
     expect(theme.colorScheme.onPrimary, const Color(0xffffffff));
     expect(theme.colorScheme.primaryContainer, const Color(0xffd1e4ff));
-    expect(theme.colorScheme.onPrimaryContainer, const Color(0xff001d36));
+    expect(theme.colorScheme.onPrimaryContainer, const Color(0xff194975));
     expect(theme.colorScheme.primaryFixed, const Color(0xffd1e4ff));
     expect(theme.colorScheme.primaryFixedDim, const Color(0xffa0cafd));
     expect(theme.colorScheme.onPrimaryFixed, const Color(0xff001d36));
@@ -201,7 +204,7 @@ void main() {
     expect(theme.colorScheme.secondary, const Color(0xff535f70));
     expect(theme.colorScheme.onSecondary, const Color(0xffffffff));
     expect(theme.colorScheme.secondaryContainer, const Color(0xffd7e3f7));
-    expect(theme.colorScheme.onSecondaryContainer, const Color(0xff101c2b));
+    expect(theme.colorScheme.onSecondaryContainer, const Color(0xff3b4858));
     expect(theme.colorScheme.secondaryFixed, const Color(0xffd7e3f7));
     expect(theme.colorScheme.secondaryFixedDim, const Color(0xffbbc7db));
     expect(theme.colorScheme.onSecondaryFixed, const Color(0xff101c2b));
@@ -209,7 +212,7 @@ void main() {
     expect(theme.colorScheme.tertiary, const Color(0xff6b5778));
     expect(theme.colorScheme.onTertiary, const Color(0xffffffff));
     expect(theme.colorScheme.tertiaryContainer, const Color(0xfff2daff));
-    expect(theme.colorScheme.onTertiaryContainer, const Color(0xff251431));
+    expect(theme.colorScheme.onTertiaryContainer, const Color(0xff523f5f));
     expect(theme.colorScheme.tertiaryFixed, const Color(0xfff2daff));
     expect(theme.colorScheme.tertiaryFixedDim, const Color(0xffd6bee4));
     expect(theme.colorScheme.onTertiaryFixed, const Color(0xff251431));
@@ -217,7 +220,7 @@ void main() {
     expect(theme.colorScheme.error, const Color(0xffba1a1a));
     expect(theme.colorScheme.onError, const Color(0xffffffff));
     expect(theme.colorScheme.errorContainer, const Color(0xffffdad6));
-    expect(theme.colorScheme.onErrorContainer, const Color(0xff410002));
+    expect(theme.colorScheme.onErrorContainer, const Color(0xff93000a));
     expect(theme.colorScheme.outline, const Color(0xff73777f));
     expect(theme.colorScheme.outlineVariant, const Color(0xffc3c7cf));
     expect(theme.colorScheme.background, const Color(0xfff8f9ff));
@@ -252,7 +255,7 @@ void main() {
   });
 
   test('ThemeData can generate a dark colorScheme from colorSchemeSeed', () {
-    final ThemeData theme = ThemeData(colorSchemeSeed: Colors.blue, brightness: Brightness.dark);
+    final theme = ThemeData(colorSchemeSeed: Colors.blue, brightness: Brightness.dark);
 
     expect(theme.colorScheme.primary, const Color(0xffa0cafd));
     expect(theme.colorScheme.onPrimary, const Color(0xff003258));
@@ -316,7 +319,7 @@ void main() {
   });
 
   test('ThemeData can generate a default M3 light colorScheme when useMaterial3 is true', () {
-    final ThemeData theme = ThemeData(useMaterial3: true);
+    final theme = ThemeData();
 
     expect(theme.colorScheme.primary, const Color(0xff6750a4));
     expect(theme.colorScheme.onPrimary, const Color(0xffffffff));
@@ -378,9 +381,421 @@ void main() {
   });
 
   test(
+    'ThemeData applies light system colors when useSystemColors is true',
+    () {
+      final theme = ThemeData(
+        colorSchemeSeed: Colors.orange,
+        brightness: Brightness.light,
+        useSystemColors: true,
+      );
+
+      expect(
+        theme.colorScheme.secondary,
+        SystemColor.light.accentColor.value,
+        skip: !SystemColor.light.accentColor.isSupported, // Color not always supported.
+        reason: 'Theme secondary color did not match system accent color',
+      );
+      expect(
+        theme.colorScheme.onSecondary,
+        SystemColor.light.accentColorText.value,
+        skip: !SystemColor.light.accentColorText.isSupported, // Color not always supported.
+        reason: 'Theme onSecondary color did not match system accent color text',
+      );
+      expect(
+        theme.colorScheme.surface,
+        SystemColor.light.canvas.value,
+        skip: !SystemColor.light.canvas.isSupported, // Color not always supported.
+        reason: 'Theme surface color did not match system canvas color',
+      );
+      expect(
+        theme.colorScheme.onSurface,
+        SystemColor.light.canvasText.value,
+        skip: !SystemColor.light.canvasText.isSupported, // Color not always supported.
+        reason: 'Theme onSurface color did not match system canvas color text',
+      );
+
+      // Text theme
+
+      expect(
+        theme.textTheme.displayLarge?.color,
+        SystemColor.light.canvasText.value,
+        skip: !SystemColor.light.canvasText.isSupported, // Color not always supported.
+        reason: 'TextTheme displayLarge color did not match system text color',
+      );
+      expect(
+        theme.textTheme.displayMedium?.color,
+        SystemColor.light.canvasText.value,
+        skip: !SystemColor.light.canvasText.isSupported, // Color not always supported.
+        reason: 'TextTheme displayMedium color did not match system text color',
+      );
+      expect(
+        theme.textTheme.displaySmall?.color,
+        SystemColor.light.canvasText.value,
+        skip: !SystemColor.light.canvasText.isSupported, // Color not always supported.
+        reason: 'TextTheme displaySmall color did not match system text color',
+      );
+      expect(
+        theme.textTheme.headlineLarge?.color,
+        SystemColor.light.canvasText.value,
+        skip: !SystemColor.light.canvasText.isSupported, // Color not always supported.
+        reason: 'TextTheme headlineLarge color did not match system text color',
+      );
+      expect(
+        theme.textTheme.headlineMedium?.color,
+        SystemColor.light.canvasText.value,
+        skip: !SystemColor.light.canvasText.isSupported, // Color not always supported.
+        reason: 'TextTheme headlineMedium color did not match system text color',
+      );
+      expect(
+        theme.textTheme.headlineSmall?.color,
+        SystemColor.light.canvasText.value,
+        skip: !SystemColor.light.canvasText.isSupported, // Color not always supported.
+        reason: 'TextTheme headlineSmall color did not match system text color',
+      );
+      expect(
+        theme.textTheme.titleLarge?.color,
+        SystemColor.light.canvasText.value,
+        skip: !SystemColor.light.canvasText.isSupported, // Color not always supported.
+        reason: 'TextTheme titleLarge color did not match system text color',
+      );
+      expect(
+        theme.textTheme.titleMedium?.color,
+        SystemColor.light.canvasText.value,
+        skip: !SystemColor.light.canvasText.isSupported, // Color not always supported.
+        reason: 'TextTheme titleMedium color did not match system text color',
+      );
+      expect(
+        theme.textTheme.titleSmall?.color,
+        SystemColor.light.canvasText.value,
+        skip: !SystemColor.light.canvasText.isSupported, // Color not always supported.
+        reason: 'TextTheme titleSmall color did not match system text color',
+      );
+      expect(
+        theme.textTheme.bodyLarge?.color,
+        SystemColor.light.canvasText.value,
+        skip: !SystemColor.light.canvasText.isSupported, // Color not always supported.
+        reason: 'TextTheme bodyLarge color did not match system text color',
+      );
+      expect(
+        theme.textTheme.bodyMedium?.color,
+        SystemColor.light.canvasText.value,
+        skip: !SystemColor.light.canvasText.isSupported, // Color not always supported.
+        reason: 'TextTheme bodyMedium color did not match system text color',
+      );
+      expect(
+        theme.textTheme.bodySmall?.color,
+        SystemColor.light.canvasText.value,
+        skip: !SystemColor.light.canvasText.isSupported, // Color not always supported.
+        reason: 'TextTheme bodySmall color did not match system text color',
+      );
+      expect(
+        theme.textTheme.labelLarge?.color,
+        SystemColor.light.canvasText.value,
+        skip: !SystemColor.light.canvasText.isSupported, // Color not always supported.
+        reason: 'TextTheme labelLarge color did not match system text color',
+      );
+      expect(
+        theme.textTheme.labelMedium?.color,
+        SystemColor.light.canvasText.value,
+        skip: !SystemColor.light.canvasText.isSupported, // Color not always supported.
+        reason: 'TextTheme labelMedium color did not match system text color',
+      );
+      expect(
+        theme.textTheme.labelSmall?.color,
+        SystemColor.light.canvasText.value,
+        skip: !SystemColor.light.canvasText.isSupported, // Color not always supported.
+        reason: 'TextTheme labelSmall color did not match system text color',
+      );
+
+      // Button themes
+
+      expect(
+        theme.elevatedButtonTheme.style?.foregroundColor?.resolve(<WidgetState>{
+          WidgetState.pressed,
+        }),
+        SystemColor.light.buttonText.value,
+        skip: !SystemColor.light.buttonText.isSupported, // Color not always supported.
+        reason: 'ElevatedButtonTheme foregroundColor did not match system button text color',
+      );
+      expect(
+        theme.elevatedButtonTheme.style?.backgroundColor?.resolve(<WidgetState>{
+          WidgetState.pressed,
+        }),
+        SystemColor.light.buttonFace.value,
+        skip: !SystemColor.light.buttonFace.isSupported, // Color not always supported.
+        reason: 'ElevatedButtonTheme backgroundColor did not match system button face color',
+      );
+
+      expect(
+        theme.textButtonTheme.style?.foregroundColor?.resolve(<WidgetState>{WidgetState.pressed}),
+        SystemColor.light.buttonText.value,
+        skip: !SystemColor.light.buttonText.isSupported, // Color not always supported.
+        reason: 'TextButtonTheme foregroundColor did not match system button text color',
+      );
+      expect(
+        theme.textButtonTheme.style?.backgroundColor?.resolve(<WidgetState>{WidgetState.pressed}),
+        SystemColor.light.buttonFace.value,
+        skip: !SystemColor.light.buttonFace.isSupported, // Color not always supported.
+        reason: 'TextButtonTheme backgroundColor did not match system button face color',
+      );
+
+      expect(
+        theme.outlinedButtonTheme.style?.foregroundColor?.resolve(<WidgetState>{
+          WidgetState.pressed,
+        }),
+        SystemColor.light.buttonText.value,
+        skip: !SystemColor.light.buttonText.isSupported, // Color not always supported.
+        reason: 'OutlinedButtonTheme foregroundColor did not match system button text color',
+      );
+      expect(
+        theme.outlinedButtonTheme.style?.backgroundColor?.resolve(<WidgetState>{
+          WidgetState.pressed,
+        }),
+        SystemColor.light.buttonFace.value,
+        skip: !SystemColor.light.buttonFace.isSupported, // Color not always supported.
+        reason: 'OutlinedButtonTheme backgroundColor did not match system button face color',
+      );
+
+      expect(
+        theme.filledButtonTheme.style?.foregroundColor?.resolve(<WidgetState>{WidgetState.pressed}),
+        SystemColor.light.buttonText.value,
+        skip: !SystemColor.light.buttonText.isSupported, // Color not always supported.
+        reason: 'FilledButtonTheme foregroundColor did not match system button text color',
+      );
+      expect(
+        theme.filledButtonTheme.style?.backgroundColor?.resolve(<WidgetState>{WidgetState.pressed}),
+        SystemColor.light.buttonFace.value,
+        skip: !SystemColor.light.buttonFace.isSupported, // Color not always supported.
+        reason: 'FilledButtonTheme backgroundColor did not match system button face color',
+      );
+
+      expect(
+        theme.floatingActionButtonTheme.foregroundColor,
+        SystemColor.light.buttonText.value,
+        skip: !SystemColor.light.buttonFace.isSupported, // Color not always supported.
+        reason: 'FloatingActionButtonTheme foregroundColor did not match system button text color',
+      );
+      expect(
+        theme.floatingActionButtonTheme.backgroundColor,
+        SystemColor.light.buttonFace.value,
+        skip: !SystemColor.light.buttonFace.isSupported, // Color not always supported.
+        reason: 'FloatingActionButtonTheme backgroundColor did not match system button face color',
+      );
+    },
+    // Only run this test on platforms that provide system colors.
+    skip: !SystemColor.platformProvidesSystemColors,
+  );
+
+  test(
+    'ThemeData applies dark system colors when useSystemColors is true',
+    () {
+      final theme = ThemeData(
+        colorSchemeSeed: Colors.orange,
+        brightness: Brightness.dark,
+        useSystemColors: true,
+      );
+
+      expect(
+        theme.colorScheme.secondary,
+        SystemColor.dark.accentColor.value,
+        skip: !SystemColor.dark.accentColor.isSupported, // Color not always supported.
+        reason: 'Theme secondary color did not match system accent color',
+      );
+      expect(
+        theme.colorScheme.onSecondary,
+        SystemColor.dark.accentColorText.value,
+        skip: !SystemColor.dark.accentColorText.isSupported, // Color not always supported.
+        reason: 'Theme onSecondary color did not match system accent color text',
+      );
+      expect(
+        theme.colorScheme.surface,
+        SystemColor.dark.canvas.value,
+        skip: !SystemColor.dark.canvas.isSupported, // Color not always supported.
+        reason: 'Theme surface color did not match system canvas color',
+      );
+      expect(
+        theme.colorScheme.onSurface,
+        SystemColor.dark.canvasText.value,
+        skip: !SystemColor.dark.canvasText.isSupported, // Color not always supported.
+        reason: 'Theme onSurface color did not match system canvas color text',
+      );
+
+      // Text theme
+
+      expect(
+        theme.textTheme.displayLarge?.color,
+        SystemColor.dark.canvasText.value,
+        skip: !SystemColor.dark.canvasText.isSupported, // Color not always supported.
+        reason: 'TextTheme displayLarge color did not match system text color',
+      );
+      expect(
+        theme.textTheme.displayMedium?.color,
+        SystemColor.dark.canvasText.value,
+        skip: !SystemColor.dark.canvasText.isSupported, // Color not always supported.
+        reason: 'TextTheme displayMedium color did not match system text color',
+      );
+      expect(
+        theme.textTheme.displaySmall?.color,
+        SystemColor.dark.canvasText.value,
+        skip: !SystemColor.dark.canvasText.isSupported, // Color not always supported.
+        reason: 'TextTheme displaySmall color did not match system text color',
+      );
+      expect(
+        theme.textTheme.headlineLarge?.color,
+        SystemColor.dark.canvasText.value,
+        skip: !SystemColor.dark.canvasText.isSupported, // Color not always supported.
+        reason: 'TextTheme headlineLarge color did not match system text color',
+      );
+      expect(
+        theme.textTheme.headlineMedium?.color,
+        SystemColor.dark.canvasText.value,
+        skip: !SystemColor.dark.canvasText.isSupported, // Color not always supported.
+        reason: 'TextTheme headlineMedium color did not match system text color',
+      );
+      expect(
+        theme.textTheme.headlineSmall?.color,
+        SystemColor.dark.canvasText.value,
+        skip: !SystemColor.dark.canvasText.isSupported, // Color not always supported.
+        reason: 'TextTheme headlineSmall color did not match system text color',
+      );
+      expect(
+        theme.textTheme.titleLarge?.color,
+        SystemColor.dark.canvasText.value,
+        skip: !SystemColor.dark.canvasText.isSupported, // Color not always supported.
+        reason: 'TextTheme titleLarge color did not match system text color',
+      );
+      expect(
+        theme.textTheme.titleMedium?.color,
+        SystemColor.dark.canvasText.value,
+        skip: !SystemColor.dark.canvasText.isSupported, // Color not always supported.
+        reason: 'TextTheme titleMedium color did not match system text color',
+      );
+      expect(
+        theme.textTheme.titleSmall?.color,
+        SystemColor.dark.canvasText.value,
+        skip: !SystemColor.dark.canvasText.isSupported, // Color not always supported.
+        reason: 'TextTheme titleSmall color did not match system text color',
+      );
+      expect(
+        theme.textTheme.bodyLarge?.color,
+        SystemColor.dark.canvasText.value,
+        skip: !SystemColor.dark.canvasText.isSupported, // Color not always supported.
+        reason: 'TextTheme bodyLarge color did not match system text color',
+      );
+      expect(
+        theme.textTheme.bodyMedium?.color,
+        SystemColor.dark.canvasText.value,
+        skip: !SystemColor.dark.canvasText.isSupported, // Color not always supported.
+        reason: 'TextTheme bodyMedium color did not match system text color',
+      );
+      expect(
+        theme.textTheme.bodySmall?.color,
+        SystemColor.dark.canvasText.value,
+        skip: !SystemColor.dark.canvasText.isSupported, // Color not always supported.
+        reason: 'TextTheme bodySmall color did not match system text color',
+      );
+      expect(
+        theme.textTheme.labelLarge?.color,
+        SystemColor.dark.canvasText.value,
+        skip: !SystemColor.dark.canvasText.isSupported, // Color not always supported.
+        reason: 'TextTheme labelLarge color did not match system text color',
+      );
+      expect(
+        theme.textTheme.labelMedium?.color,
+        SystemColor.dark.canvasText.value,
+        skip: !SystemColor.dark.canvasText.isSupported, // Color not always supported.
+        reason: 'TextTheme labelMedium color did not match system text color',
+      );
+      expect(
+        theme.textTheme.labelSmall?.color,
+        SystemColor.dark.canvasText.value,
+        skip: !SystemColor.dark.canvasText.isSupported, // Color not always supported.
+        reason: 'TextTheme labelSmall color did not match system text color',
+      );
+
+      // Button themes
+
+      expect(
+        theme.elevatedButtonTheme.style?.foregroundColor?.resolve(<WidgetState>{
+          WidgetState.pressed,
+        }),
+        SystemColor.dark.buttonText.value,
+        skip: !SystemColor.dark.buttonText.isSupported, // Color not always supported.
+        reason: 'ElevatedButtonTheme foregroundColor did not match system button text color',
+      );
+      expect(
+        theme.elevatedButtonTheme.style?.backgroundColor?.resolve(<WidgetState>{
+          WidgetState.pressed,
+        }),
+        SystemColor.dark.buttonFace.value,
+        skip: !SystemColor.dark.buttonFace.isSupported, // Color not always supported.
+        reason: 'ElevatedButtonTheme backgroundColor did not match system button face color',
+      );
+
+      expect(
+        theme.textButtonTheme.style?.foregroundColor?.resolve(<WidgetState>{WidgetState.pressed}),
+        SystemColor.dark.buttonText.value,
+        skip: !SystemColor.dark.buttonText.isSupported, // Color not always supported.
+        reason: 'TextButtonTheme foregroundColor did not match system button text color',
+      );
+      expect(
+        theme.textButtonTheme.style?.backgroundColor?.resolve(<WidgetState>{WidgetState.pressed}),
+        SystemColor.dark.buttonFace.value,
+        skip: !SystemColor.dark.buttonFace.isSupported, // Color not always supported.
+        reason: 'TextButtonTheme backgroundColor did not match system button face color',
+      );
+
+      expect(
+        theme.outlinedButtonTheme.style?.foregroundColor?.resolve(<WidgetState>{
+          WidgetState.pressed,
+        }),
+        SystemColor.dark.buttonText.value,
+        skip: !SystemColor.dark.buttonText.isSupported, // Color not always supported.
+        reason: 'OutlinedButtonTheme foregroundColor did not match system button text color',
+      );
+      expect(
+        theme.outlinedButtonTheme.style?.backgroundColor?.resolve(<WidgetState>{
+          WidgetState.pressed,
+        }),
+        SystemColor.dark.buttonFace.value,
+        skip: !SystemColor.dark.buttonFace.isSupported, // Color not always supported.
+        reason: 'OutlinedButtonTheme backgroundColor did not match system button face color',
+      );
+
+      expect(
+        theme.filledButtonTheme.style?.foregroundColor?.resolve(<WidgetState>{WidgetState.pressed}),
+        SystemColor.dark.buttonText.value,
+        skip: !SystemColor.dark.buttonText.isSupported, // Color not always supported.
+        reason: 'FilledButtonTheme foregroundColor did not match system button text color',
+      );
+      expect(
+        theme.filledButtonTheme.style?.backgroundColor?.resolve(<WidgetState>{WidgetState.pressed}),
+        SystemColor.dark.buttonFace.value,
+        skip: !SystemColor.dark.buttonFace.isSupported, // Color not always supported.
+        reason: 'FilledButtonTheme backgroundColor did not match system button face color',
+      );
+
+      expect(
+        theme.floatingActionButtonTheme.foregroundColor,
+        SystemColor.dark.buttonText.value,
+        skip: !SystemColor.dark.buttonFace.isSupported, // Color not always supported.
+        reason: 'FloatingActionButtonTheme foregroundColor did not match system button text color',
+      );
+      expect(
+        theme.floatingActionButtonTheme.backgroundColor,
+        SystemColor.dark.buttonFace.value,
+        skip: !SystemColor.dark.buttonFace.isSupported, // Color not always supported.
+        reason: 'FloatingActionButtonTheme backgroundColor did not match system button face color',
+      );
+    },
+    // Only run this test on platforms that provide system colors.
+    skip: !SystemColor.platformProvidesSystemColors,
+  );
+
+  test(
     'ThemeData.light() can generate a default M3 light colorScheme when useMaterial3 is true',
     () {
-      final ThemeData theme = ThemeData.light(useMaterial3: true);
+      final theme = ThemeData.light();
 
       expect(theme.colorScheme.primary, const Color(0xff6750a4));
       expect(theme.colorScheme.onPrimary, const Color(0xffffffff));
@@ -443,7 +858,7 @@ void main() {
   );
 
   test('ThemeData.dark() can generate a default M3 dark colorScheme when useMaterial3 is true', () {
-    final ThemeData theme = ThemeData.dark(useMaterial3: true);
+    final theme = ThemeData.dark();
     expect(theme.colorScheme.primary, const Color(0xffd0bcff));
     expect(theme.colorScheme.onPrimary, const Color(0xff381e72));
     expect(theme.colorScheme.primaryContainer, const Color(0xff4f378b));
@@ -506,8 +921,8 @@ void main() {
   testWidgets('ThemeData.from a light color scheme sets appropriate values', (
     WidgetTester tester,
   ) async {
-    const ColorScheme lightColors = ColorScheme.light();
-    final ThemeData theme = ThemeData.from(colorScheme: lightColors);
+    const lightColors = ColorScheme.light();
+    final theme = ThemeData.from(colorScheme: lightColors);
 
     expect(theme.brightness, equals(Brightness.light));
     expect(theme.primaryColor, equals(lightColors.primary));
@@ -521,8 +936,8 @@ void main() {
   testWidgets('ThemeData.from a dark color scheme sets appropriate values', (
     WidgetTester tester,
   ) async {
-    const ColorScheme darkColors = ColorScheme.dark();
-    final ThemeData theme = ThemeData.from(colorScheme: darkColors);
+    const darkColors = ColorScheme.dark();
+    final theme = ThemeData.from(colorScheme: darkColors);
 
     expect(theme.brightness, equals(Brightness.dark));
     // in dark theme's the color used for main components is surface instead of primary
@@ -534,36 +949,34 @@ void main() {
     expect(theme.applyElevationOverlayColor, isTrue);
   });
 
-  testWidgets(
-    'splashFactory is InkSparkle only for Android non-web when useMaterial3 is true',
-    (WidgetTester tester) async {
-      final ThemeData theme = ThemeData(useMaterial3: true);
+  testWidgets('splashFactory is InkSparkle only for Android non-web when useMaterial3 is true', (
+    WidgetTester tester,
+  ) async {
+    final theme = ThemeData();
 
-      // Basic check that this theme is in fact using material 3.
-      expect(theme.useMaterial3, true);
+    // Basic check that this theme is in fact using material 3.
+    expect(theme.useMaterial3, true);
 
-      switch (debugDefaultTargetPlatformOverride!) {
-        case TargetPlatform.android:
-          if (kIsWeb) {
-            expect(theme.splashFactory, equals(InkRipple.splashFactory));
-          } else {
-            expect(theme.splashFactory, equals(InkSparkle.splashFactory));
-          }
-        case TargetPlatform.iOS:
-        case TargetPlatform.fuchsia:
-        case TargetPlatform.linux:
-        case TargetPlatform.macOS:
-        case TargetPlatform.windows:
+    switch (debugDefaultTargetPlatformOverride!) {
+      case TargetPlatform.android:
+        if (kIsWeb) {
           expect(theme.splashFactory, equals(InkRipple.splashFactory));
-      }
-    },
-    variant: TargetPlatformVariant.all(),
-  );
+        } else {
+          expect(theme.splashFactory, equals(InkSparkle.splashFactory));
+        }
+      case TargetPlatform.iOS:
+      case TargetPlatform.fuchsia:
+      case TargetPlatform.linux:
+      case TargetPlatform.macOS:
+      case TargetPlatform.windows:
+        expect(theme.splashFactory, equals(InkRipple.splashFactory));
+    }
+  }, variant: TargetPlatformVariant.all());
 
   testWidgets(
     'splashFactory is InkSplash for every platform scenario, including Android non-web, when useMaterial3 is false',
     (WidgetTester tester) async {
-      final ThemeData theme = ThemeData(useMaterial3: false);
+      final theme = ThemeData(useMaterial3: false);
 
       switch (debugDefaultTargetPlatformOverride!) {
         case TargetPlatform.android:
@@ -578,50 +991,46 @@ void main() {
     variant: TargetPlatformVariant.all(),
   );
 
-  testWidgets(
-    'VisualDensity.adaptivePlatformDensity returns adaptive values',
-    (WidgetTester tester) async {
-      switch (debugDefaultTargetPlatformOverride!) {
-        case TargetPlatform.android:
-        case TargetPlatform.iOS:
-        case TargetPlatform.fuchsia:
-          expect(VisualDensity.adaptivePlatformDensity, equals(VisualDensity.standard));
-        case TargetPlatform.linux:
-        case TargetPlatform.macOS:
-        case TargetPlatform.windows:
-          expect(VisualDensity.adaptivePlatformDensity, equals(VisualDensity.compact));
-      }
-    },
-    variant: TargetPlatformVariant.all(),
-  );
+  testWidgets('VisualDensity.adaptivePlatformDensity returns adaptive values', (
+    WidgetTester tester,
+  ) async {
+    switch (debugDefaultTargetPlatformOverride!) {
+      case TargetPlatform.android:
+      case TargetPlatform.iOS:
+      case TargetPlatform.fuchsia:
+        expect(VisualDensity.adaptivePlatformDensity, equals(VisualDensity.standard));
+      case TargetPlatform.linux:
+      case TargetPlatform.macOS:
+      case TargetPlatform.windows:
+        expect(VisualDensity.adaptivePlatformDensity, equals(VisualDensity.compact));
+    }
+  }, variant: TargetPlatformVariant.all());
 
-  testWidgets(
-    'VisualDensity.getDensityForPlatform returns adaptive values',
-    (WidgetTester tester) async {
-      switch (debugDefaultTargetPlatformOverride!) {
-        case TargetPlatform.android:
-        case TargetPlatform.iOS:
-        case TargetPlatform.fuchsia:
-          expect(
-            VisualDensity.defaultDensityForPlatform(debugDefaultTargetPlatformOverride!),
-            equals(VisualDensity.standard),
-          );
-        case TargetPlatform.linux:
-        case TargetPlatform.macOS:
-        case TargetPlatform.windows:
-          expect(
-            VisualDensity.defaultDensityForPlatform(debugDefaultTargetPlatformOverride!),
-            equals(VisualDensity.compact),
-          );
-      }
-    },
-    variant: TargetPlatformVariant.all(),
-  );
+  testWidgets('VisualDensity.getDensityForPlatform returns adaptive values', (
+    WidgetTester tester,
+  ) async {
+    switch (debugDefaultTargetPlatformOverride!) {
+      case TargetPlatform.android:
+      case TargetPlatform.iOS:
+      case TargetPlatform.fuchsia:
+        expect(
+          VisualDensity.defaultDensityForPlatform(debugDefaultTargetPlatformOverride!),
+          equals(VisualDensity.standard),
+        );
+      case TargetPlatform.linux:
+      case TargetPlatform.macOS:
+      case TargetPlatform.windows:
+        expect(
+          VisualDensity.defaultDensityForPlatform(debugDefaultTargetPlatformOverride!),
+          equals(VisualDensity.compact),
+        );
+    }
+  }, variant: TargetPlatformVariant.all());
 
   testWidgets(
     'VisualDensity in ThemeData defaults to "compact" on desktop and "standard" on mobile',
     (WidgetTester tester) async {
-      final ThemeData themeData = ThemeData();
+      final themeData = ThemeData();
       switch (debugDefaultTargetPlatformOverride!) {
         case TargetPlatform.android:
         case TargetPlatform.iOS:
@@ -639,11 +1048,10 @@ void main() {
   testWidgets(
     'VisualDensity in ThemeData defaults to the right thing when a platform is supplied to it',
     (WidgetTester tester) async {
-      final ThemeData themeData = ThemeData(
-        platform:
-            debugDefaultTargetPlatformOverride! == TargetPlatform.android
-                ? TargetPlatform.linux
-                : TargetPlatform.android,
+      final themeData = ThemeData(
+        platform: debugDefaultTargetPlatformOverride! == TargetPlatform.android
+            ? TargetPlatform.linux
+            : TargetPlatform.android,
       );
       switch (debugDefaultTargetPlatformOverride!) {
         case TargetPlatform.iOS:
@@ -662,7 +1070,7 @@ void main() {
   testWidgets('Ensure Visual Density effective constraints are clamped', (
     WidgetTester tester,
   ) async {
-    const BoxConstraints square = BoxConstraints.tightFor(width: 35, height: 35);
+    const square = BoxConstraints.tightFor(width: 35, height: 35);
     BoxConstraints expanded = const VisualDensity(
       horizontal: 4.0,
       vertical: 4.0,
@@ -681,7 +1089,7 @@ void main() {
     expect(expanded.maxWidth, equals(35));
     expect(expanded.maxHeight, equals(35));
 
-    const BoxConstraints small = BoxConstraints.tightFor(width: 4, height: 4);
+    const small = BoxConstraints.tightFor(width: 4, height: 4);
     expanded = const VisualDensity(horizontal: 4.0, vertical: 4.0).effectiveConstraints(small);
     expect(expanded.minWidth, equals(4));
     expect(expanded.minHeight, equals(4));
@@ -698,7 +1106,7 @@ void main() {
   testWidgets('Ensure Visual Density effective constraints expand and contract', (
     WidgetTester tester,
   ) async {
-    const BoxConstraints square = BoxConstraints();
+    const square = BoxConstraints();
     final BoxConstraints expanded = const VisualDensity(
       horizontal: 4.0,
       vertical: 4.0,
@@ -719,7 +1127,7 @@ void main() {
   });
 
   group('Theme extensions', () {
-    const Key containerKey = Key('container');
+    const containerKey = Key('container');
 
     testWidgets('can be obtained', (WidgetTester tester) async {
       await tester.pumpWidget(
@@ -763,16 +1171,10 @@ void main() {
     });
 
     testWidgets('can lerp', (WidgetTester tester) async {
-      const MyThemeExtensionA extensionA1 = MyThemeExtensionA(
-        color1: Colors.black,
-        color2: Colors.amber,
-      );
-      const MyThemeExtensionA extensionA2 = MyThemeExtensionA(
-        color1: Colors.white,
-        color2: Colors.blue,
-      );
-      const MyThemeExtensionB extensionB1 = MyThemeExtensionB(textStyle: TextStyle(fontSize: 50));
-      const MyThemeExtensionB extensionB2 = MyThemeExtensionB(textStyle: TextStyle(fontSize: 100));
+      const extensionA1 = MyThemeExtensionA(color1: Colors.black, color2: Colors.amber);
+      const extensionA2 = MyThemeExtensionA(color1: Colors.white, color2: Colors.blue);
+      const extensionB1 = MyThemeExtensionB(textStyle: TextStyle(fontSize: 50));
+      const extensionB2 = MyThemeExtensionB(textStyle: TextStyle(fontSize: 100));
 
       // Both ThemeData arguments include both extensions.
       ThemeData lerped = ThemeData.lerp(
@@ -816,7 +1218,7 @@ void main() {
     });
 
     testWidgets('should return null on extension not found', (WidgetTester tester) async {
-      final ThemeData theme = ThemeData(extensions: const <ThemeExtension<dynamic>>{});
+      final theme = ThemeData(extensions: const <ThemeExtension<dynamic>>{});
 
       expect(theme.extension<MyThemeExtensionA>(), isNull);
     });
@@ -832,15 +1234,15 @@ void main() {
 
     // Focus color and hover color are used in the default button theme, so
     // use an empty one to ensure that just focus and hover colors are tested.
-    const ButtonThemeData buttonTheme = ButtonThemeData();
+    const buttonTheme = ButtonThemeData();
 
-    final ThemeData focusColorBlack = ThemeData(focusColor: Colors.black, buttonTheme: buttonTheme);
-    final ThemeData focusColorWhite = ThemeData(focusColor: Colors.white, buttonTheme: buttonTheme);
+    final focusColorBlack = ThemeData(focusColor: Colors.black, buttonTheme: buttonTheme);
+    final focusColorWhite = ThemeData(focusColor: Colors.white, buttonTheme: buttonTheme);
     expect(focusColorBlack != focusColorWhite, true);
     expect(focusColorBlack.hashCode != focusColorWhite.hashCode, true);
 
-    final ThemeData hoverColorBlack = ThemeData(hoverColor: Colors.black, buttonTheme: buttonTheme);
-    final ThemeData hoverColorWhite = ThemeData(hoverColor: Colors.white, buttonTheme: buttonTheme);
+    final hoverColorBlack = ThemeData(hoverColor: Colors.black, buttonTheme: buttonTheme);
+    final hoverColorWhite = ThemeData(hoverColor: Colors.white, buttonTheme: buttonTheme);
     expect(hoverColorBlack != hoverColorWhite, true);
     expect(hoverColorBlack.hashCode != hoverColorWhite.hashCode, true);
   });
@@ -848,27 +1250,27 @@ void main() {
   testWidgets('ThemeData.copyWith correctly creates new ThemeData with all copied arguments', (
     WidgetTester tester,
   ) async {
-    final SliderThemeData sliderTheme = SliderThemeData.fromPrimaryColors(
+    final sliderTheme = SliderThemeData.fromPrimaryColors(
       primaryColor: Colors.black,
       primaryColorDark: Colors.black,
       primaryColorLight: Colors.black,
       valueIndicatorTextStyle: const TextStyle(color: Colors.black),
     );
 
-    final ChipThemeData chipTheme = ChipThemeData.fromDefaults(
+    final chipTheme = ChipThemeData.fromDefaults(
       primaryColor: Colors.black,
       secondaryColor: Colors.white,
       labelStyle: const TextStyle(color: Colors.black),
     );
 
-    const PageTransitionsTheme pageTransitionTheme = PageTransitionsTheme(
+    const pageTransitionTheme = PageTransitionsTheme(
       builders: <TargetPlatform, PageTransitionsBuilder>{
         TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
         TargetPlatform.macOS: CupertinoPageTransitionsBuilder(),
       },
     );
 
-    final ThemeData theme = ThemeData.raw(
+    final theme = ThemeData.raw(
       // For the sanity of the reader, make sure these properties are in the same
       // order everywhere that they are separated by section comments (e.g.
       // GENERAL CONFIGURATION). Each section except for deprecations should be
@@ -915,16 +1317,17 @@ void main() {
       typography: Typography.material2018(),
       // COMPONENT THEMES
       actionIconTheme: const ActionIconThemeData(),
-      appBarTheme: const AppBarTheme(backgroundColor: Colors.black),
+      appBarTheme: const AppBarThemeData(backgroundColor: Colors.black),
       badgeTheme: const BadgeThemeData(backgroundColor: Colors.black),
       bannerTheme: const MaterialBannerThemeData(backgroundColor: Colors.black),
-      bottomAppBarTheme: const BottomAppBarTheme(color: Colors.black),
+      bottomAppBarTheme: const BottomAppBarThemeData(color: Colors.black),
       bottomNavigationBarTheme: const BottomNavigationBarThemeData(
         type: BottomNavigationBarType.fixed,
       ),
       bottomSheetTheme: const BottomSheetThemeData(backgroundColor: Colors.black),
       buttonTheme: const ButtonThemeData(colorScheme: ColorScheme.dark()),
       cardTheme: const CardThemeData(color: Colors.black),
+      carouselViewTheme: const CarouselViewThemeData(),
       checkboxTheme: const CheckboxThemeData(),
       chipTheme: chipTheme,
       dataTableTheme: const DataTableThemeData(),
@@ -983,20 +1386,20 @@ void main() {
       indicatorColor: Colors.black,
     );
 
-    final SliderThemeData otherSliderTheme = SliderThemeData.fromPrimaryColors(
+    final otherSliderTheme = SliderThemeData.fromPrimaryColors(
       primaryColor: Colors.white,
       primaryColorDark: Colors.white,
       primaryColorLight: Colors.white,
       valueIndicatorTextStyle: const TextStyle(color: Colors.white),
     );
 
-    final ChipThemeData otherChipTheme = ChipThemeData.fromDefaults(
+    final otherChipTheme = ChipThemeData.fromDefaults(
       primaryColor: Colors.white,
       secondaryColor: Colors.black,
       labelStyle: const TextStyle(color: Colors.white),
     );
 
-    final ThemeData otherTheme = ThemeData.raw(
+    final otherTheme = ThemeData.raw(
       // For the sanity of the reader, make sure these properties are in the same
       // order everywhere that they are separated by section comments (e.g.
       // GENERAL CONFIGURATION). Each section except for deprecations should be
@@ -1005,13 +1408,11 @@ void main() {
       // GENERAL CONFIGURATION
       adaptationMap: const <Type, Adaptation<Object>>{SwitchThemeData: SwitchThemeAdaptation()},
       applyElevationOverlayColor: true,
-      cupertinoOverrideTheme: ThemeData.light().cupertinoOverrideTheme,
+      cupertinoOverrideTheme: ThemeData().cupertinoOverrideTheme,
       extensions: const <Object, ThemeExtension<dynamic>>{
         MyThemeExtensionB: MyThemeExtensionB(textStyle: TextStyle()),
       },
-      inputDecorationTheme: ThemeData.light().inputDecorationTheme.copyWith(
-        border: InputBorder.none,
-      ),
+      inputDecorationTheme: ThemeData().inputDecorationTheme.copyWith(border: InputBorder.none),
       materialTapTargetSize: MaterialTapTargetSize.padded,
       pageTransitionsTheme: const PageTransitionsTheme(),
       platform: TargetPlatform.android,
@@ -1038,23 +1439,24 @@ void main() {
       splashColor: Colors.white,
       unselectedWidgetColor: Colors.white,
       // TYPOGRAPHY & ICONOGRAPHY
-      iconTheme: ThemeData.light().iconTheme,
-      primaryIconTheme: ThemeData.light().iconTheme,
-      primaryTextTheme: ThemeData.light().textTheme,
-      textTheme: ThemeData.light().textTheme,
+      iconTheme: ThemeData().iconTheme,
+      primaryIconTheme: ThemeData().iconTheme,
+      primaryTextTheme: ThemeData().textTheme,
+      textTheme: ThemeData().textTheme,
       typography: Typography.material2018(platform: TargetPlatform.iOS),
       // COMPONENT THEMES
       actionIconTheme: const ActionIconThemeData(),
-      appBarTheme: const AppBarTheme(backgroundColor: Colors.white),
+      appBarTheme: const AppBarThemeData(backgroundColor: Colors.white),
       badgeTheme: const BadgeThemeData(backgroundColor: Colors.black),
       bannerTheme: const MaterialBannerThemeData(backgroundColor: Colors.white),
-      bottomAppBarTheme: const BottomAppBarTheme(color: Colors.white),
+      bottomAppBarTheme: const BottomAppBarThemeData(color: Colors.white),
       bottomNavigationBarTheme: const BottomNavigationBarThemeData(
         type: BottomNavigationBarType.shifting,
       ),
       bottomSheetTheme: const BottomSheetThemeData(backgroundColor: Colors.white),
       buttonTheme: const ButtonThemeData(colorScheme: ColorScheme.light()),
       cardTheme: const CardThemeData(color: Colors.white),
+      carouselViewTheme: const CarouselViewThemeData(),
       checkboxTheme: const CheckboxThemeData(),
       chipTheme: otherChipTheme,
       dataTableTheme: const DataTableThemeData(),
@@ -1305,13 +1707,13 @@ void main() {
     // This test makes sure that the ThemeData debug output doesn't get too
     // verbose, which has been a problem in the past.
 
-    const ColorScheme darkColors = ColorScheme.dark();
-    final ThemeData darkTheme = ThemeData.from(colorScheme: darkColors);
+    const darkColors = ColorScheme.dark();
+    final darkTheme = ThemeData.from(colorScheme: darkColors);
 
     expect(darkTheme.toString().length, lessThan(200));
 
-    const ColorScheme lightColors = ColorScheme.light();
-    final ThemeData lightTheme = ThemeData.from(colorScheme: lightColors);
+    const lightColors = ColorScheme.light();
+    final lightTheme = ThemeData.from(colorScheme: lightColors);
 
     expect(lightTheme.toString().length, lessThan(200));
   });
@@ -1319,7 +1721,7 @@ void main() {
   testWidgets('ThemeData brightness parameter overrides ColorScheme brightness', (
     WidgetTester tester,
   ) async {
-    const ColorScheme lightColors = ColorScheme.light();
+    const lightColors = ColorScheme.light();
     expect(
       () => ThemeData(colorScheme: lightColors, brightness: Brightness.dark),
       throwsAssertionError,
@@ -1329,10 +1731,9 @@ void main() {
   testWidgets('ThemeData.copyWith brightness parameter overrides ColorScheme brightness', (
     WidgetTester tester,
   ) async {
-    const ColorScheme lightColors = ColorScheme.light();
-    final ThemeData theme = ThemeData.from(
-      colorScheme: lightColors,
-    ).copyWith(brightness: Brightness.dark);
+    const lightColors = ColorScheme.light();
+    final ThemeData theme = ThemeData.from(colorScheme: lightColors)
+        .copyWith(brightness: Brightness.dark);
 
     // The brightness parameter only overrides ColorScheme.brightness.
     expect(theme.brightness, equals(Brightness.dark));
@@ -1347,7 +1748,7 @@ void main() {
 
   test('ThemeData diagnostics include all properties', () {
     // List of properties must match the properties in ThemeData.hashCode()
-    final Set<String> expectedPropertyNames = <String>{
+    final expectedPropertyNames = <String>{
       // GENERAL CONFIGURATION
       'adaptations',
       'applyElevationOverlayColor',
@@ -1395,6 +1796,7 @@ void main() {
       'bottomSheetTheme',
       'buttonTheme',
       'cardTheme',
+      'carouselViewTheme',
       'checkboxTheme',
       'chipTheme',
       'dataTableTheme',
@@ -1437,13 +1839,12 @@ void main() {
       'indicatorColor',
     };
 
-    final DiagnosticPropertiesBuilder properties = DiagnosticPropertiesBuilder();
-    ThemeData.light().debugFillProperties(properties);
-    final List<String> propertyNameList =
-        properties.properties
-            .map((final DiagnosticsNode node) => node.name)
-            .whereType<String>()
-            .toList();
+    final properties = DiagnosticPropertiesBuilder();
+    ThemeData().debugFillProperties(properties);
+    final List<String> propertyNameList = properties.properties
+        .map((DiagnosticsNode node) => node.name)
+        .whereType<String>()
+        .toList();
     final Set<String> propertyNames = propertyNameList.toSet();
 
     // Ensure there are no duplicates.
@@ -1454,7 +1855,7 @@ void main() {
   });
 
   group('Theme adaptationMap', () {
-    const Key containerKey = Key('container');
+    const containerKey = Key('container');
 
     testWidgets('can be obtained', (WidgetTester tester) async {
       await tester.pumpWidget(
@@ -1474,16 +1875,11 @@ void main() {
       );
 
       expect(adaptiveString, 'Adaptive theme.');
-      expect(
-        adaptiveSwitchTheme.thumbColor?.resolve(<MaterialState>{}),
-        isSameColorAs(Colors.brown),
-      );
+      expect(adaptiveSwitchTheme.thumbColor?.resolve(<WidgetState>{}), isSameColorAs(Colors.brown));
     });
 
     testWidgets('should return null on extension not found', (WidgetTester tester) async {
-      final ThemeData theme = ThemeData(
-        adaptations: const <Adaptation<Object>>[StringAdaptation()],
-      );
+      final theme = ThemeData(adaptations: const <Adaptation<Object>>[StringAdaptation()]);
 
       expect(theme.extension<SwitchThemeAdaptation>(), isNull);
     });
@@ -1590,6 +1986,32 @@ void main() {
           ),
         );
       }
+    },
+  );
+
+  testWidgets(
+    'ThemeData.inputDecorationTheme accepts only a InputDecorationTheme or a InputDecorationThemeData',
+    (WidgetTester tester) async {
+      ThemeData(inputDecorationTheme: const InputDecorationTheme());
+      expect(tester.takeException(), isNull);
+
+      ThemeData(inputDecorationTheme: const InputDecorationThemeData());
+      expect(tester.takeException(), isNull);
+
+      expect(
+        () {
+          ThemeData(inputDecorationTheme: Object());
+        },
+        throwsA(
+          isA<ArgumentError>().having(
+            (ArgumentError error) => error.message,
+            'message',
+            equals(
+              'inputDecorationTheme must be either a InputDecorationThemeData or a InputDecorationTheme',
+            ),
+          ),
+        ),
+      );
     },
   );
 }

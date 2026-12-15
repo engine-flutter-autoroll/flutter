@@ -36,11 +36,15 @@ import 'viewport.dart';
 /// [SliverAppBar.forceElevated] property to ensure that the app bar shows a
 /// shadow, since it would otherwise not necessarily be aware that it had
 /// content ostensibly below it.
-typedef NestedScrollViewHeaderSliversBuilder =
-    List<Widget> Function(BuildContext context, bool innerBoxIsScrolled);
+typedef NestedScrollViewHeaderSliversBuilder = List<Widget> Function(
+  BuildContext context,
+  bool innerBoxIsScrolled,
+);
 
 /// A scrolling view inside of which can be nested other scrolling views, with
 /// their scroll positions being intrinsically linked.
+///
+/// {@youtube 560 315 https://www.youtube.com/watch?v=DeB2kyLfvfo}
 ///
 /// The most common use case for this widget is a scrollable view with a
 /// flexible [SliverAppBar] containing a [TabBar] in the header (built by
@@ -332,8 +336,8 @@ class NestedScrollView extends StatefulWidget {
   /// For sample code showing how to use this method, see the [NestedScrollView]
   /// documentation.
   static SliverOverlapAbsorberHandle sliverOverlapAbsorberHandleFor(BuildContext context) {
-    final _InheritedNestedScrollView? target =
-        context.dependOnInheritedWidgetOfExactType<_InheritedNestedScrollView>();
+    final _InheritedNestedScrollView? target = context
+        .dependOnInheritedWidgetOfExactType<_InheritedNestedScrollView>();
     assert(
       target != null,
       'NestedScrollView.sliverOverlapAbsorberHandleFor must be called with a context that contains a NestedScrollView.',
@@ -618,15 +622,7 @@ class _NestedScrollCoordinator implements ScrollActivityDelegate, ScrollHoldCont
     this._onHasScrolledBodyChanged,
     this._floatHeaderSlivers,
   ) {
-    // TODO(polina-c): stop duplicating code across disposables
-    // https://github.com/flutter/flutter/issues/137435
-    if (kFlutterMemoryAllocationsEnabled) {
-      FlutterMemoryAllocations.instance.dispatchObjectCreated(
-        library: 'package:flutter/widgets.dart',
-        className: '$_NestedScrollCoordinator',
-        object: this,
-      );
-    }
+    assert(debugMaybeDispatchCreated('widgets', '_NestedScrollCoordinator', this));
     final double initialScrollOffset = _parent?.initialScrollOffset ?? 0.0;
     _outerController = _NestedScrollController(
       this,
@@ -801,8 +797,12 @@ class _NestedScrollCoordinator implements ScrollActivityDelegate, ScrollHoldCont
 
   _NestedScrollMetrics _getMetrics(_NestedScrollPosition innerPosition, double velocity) {
     double pixels, minRange, maxRange, correctionOffset;
-    double extra = 0.0;
+    var extra = 0.0;
     if (innerPosition.pixels == innerPosition.minScrollExtent) {
+      // minRange/maxRange here always span the outer position's full range,
+      // so it can't degenerate the way it can in the `else` branch; see
+      // correctPixelsIfOutOfRange for why that branch needs the correction
+      // and this one doesn't.
       pixels = clampDouble(
         _outerPosition!.pixels,
         _outerPosition!.minScrollExtent,
@@ -814,6 +814,10 @@ class _NestedScrollCoordinator implements ScrollActivityDelegate, ScrollHoldCont
       correctionOffset = 0.0;
     } else {
       assert(innerPosition.pixels != innerPosition.minScrollExtent);
+      // The `extra` computations below assume the outer position is within
+      // its own range; see correctPixelsIfOutOfRange for why that can
+      // transiently be false, and why it must be corrected here.
+      _outerPosition!.correctPixelsIfOutOfRange();
       if (innerPosition.pixels < innerPosition.minScrollExtent) {
         pixels =
             innerPosition.pixels - innerPosition.minScrollExtent + _outerPosition!.minScrollExtent;
@@ -905,7 +909,7 @@ class _NestedScrollCoordinator implements ScrollActivityDelegate, ScrollHoldCont
     if (!_outerPosition!.haveDimensions) {
       return;
     }
-    bool innerCanDrag = false;
+    var innerCanDrag = false;
     for (final _NestedScrollPosition position in _innerPositions) {
       if (!position.haveDimensions) {
         return;
@@ -927,7 +931,7 @@ class _NestedScrollCoordinator implements ScrollActivityDelegate, ScrollHoldCont
       duration,
       curve,
     );
-    final List<Future<void>> resultFutures = <Future<void>>[outerActivity.done];
+    final resultFutures = <Future<void>>[outerActivity.done];
     beginActivity(outerActivity, (_NestedScrollPosition position) {
       final DrivenScrollActivity innerActivity = position.createDrivenScrollActivity(
         nestOffset(to, position),
@@ -978,7 +982,7 @@ class _NestedScrollCoordinator implements ScrollActivityDelegate, ScrollHoldCont
       // Dragging "up" - delta is positive
       // Prioritize getting rid of any inner overscroll, and then the outer
       // view, so that the app bar will scroll out of the way asap.
-      double outerDelta = delta;
+      var outerDelta = delta;
       for (final _NestedScrollPosition position in _innerPositions) {
         if (position.pixels < 0.0) {
           // This inner position is in overscroll.
@@ -999,7 +1003,7 @@ class _NestedScrollCoordinator implements ScrollActivityDelegate, ScrollHoldCont
       }
     } else {
       // Dragging "down" - delta is negative
-      double innerDelta = delta;
+      var innerDelta = delta;
       // Apply delta to the outer header first if it is configured to float.
       if (_floatHeaderSlivers) {
         innerDelta = _outerPosition!.applyClampedPointerSignalUpdate(delta);
@@ -1009,7 +1013,7 @@ class _NestedScrollCoordinator implements ScrollActivityDelegate, ScrollHoldCont
         // Apply the innerDelta, if we have not floated in the outer scrollable,
         // any leftover delta after this will be passed on to the outer
         // scrollable by the outerDelta.
-        double outerDelta = 0.0; // it will go negative if it changes
+        var outerDelta = 0.0; // it will go negative if it changes
         for (final _NestedScrollPosition position in _innerPositions) {
           final double overscroll = position.applyClampedPointerSignalUpdate(innerDelta);
           outerDelta = math.min(outerDelta, overscroll);
@@ -1047,7 +1051,7 @@ class _NestedScrollCoordinator implements ScrollActivityDelegate, ScrollHoldCont
   }
 
   Drag drag(DragStartDetails details, VoidCallback dragCancelCallback) {
-    final ScrollDragController drag = ScrollDragController(
+    final drag = ScrollDragController(
       delegate: this,
       details: details,
       onDragCanceled: dragCancelCallback,
@@ -1071,7 +1075,7 @@ class _NestedScrollCoordinator implements ScrollActivityDelegate, ScrollHoldCont
       // Dragging "up"
       // Prioritize getting rid of any inner overscroll, and then the outer
       // view, so that the app bar will scroll out of the way asap.
-      double outerDelta = delta;
+      var outerDelta = delta;
       for (final _NestedScrollPosition position in _innerPositions) {
         if (position.pixels < 0.0) {
           // This inner position is in overscroll.
@@ -1092,7 +1096,7 @@ class _NestedScrollCoordinator implements ScrollActivityDelegate, ScrollHoldCont
       }
     } else {
       // Dragging "down" - delta is positive
-      double innerDelta = delta;
+      var innerDelta = delta;
       // Apply delta to the outer header first if it is configured to float.
       if (_floatHeaderSlivers) {
         innerDelta = _outerPosition!.applyClampedDragUpdate(delta);
@@ -1102,10 +1106,10 @@ class _NestedScrollCoordinator implements ScrollActivityDelegate, ScrollHoldCont
         // Apply the innerDelta, if we have not floated in the outer scrollable,
         // any leftover delta after this will be passed on to the outer
         // scrollable by the outerDelta.
-        double outerDelta = 0.0; // it will go positive if it changes
-        final List<double> overscrolls = <double>[];
+        var outerDelta = 0.0; // it will go positive if it changes
+        final overscrolls = <double>[];
         final List<_NestedScrollPosition> innerPositions = _innerPositions.toList();
-        for (final _NestedScrollPosition position in innerPositions) {
+        for (final position in innerPositions) {
           final double overscroll = position.applyClampedDragUpdate(innerDelta);
           outerDelta = math.max(outerDelta, overscroll);
           overscrolls.add(overscroll);
@@ -1115,7 +1119,7 @@ class _NestedScrollCoordinator implements ScrollActivityDelegate, ScrollHoldCont
         }
 
         // Now deal with any overscroll
-        for (int i = 0; i < innerPositions.length; ++i) {
+        for (var i = 0; i < innerPositions.length; ++i) {
           final double remainingDelta = overscrolls[i] - outerDelta;
           if (remainingDelta > 0.0) {
             innerPositions[i].applyFullDragUpdate(remainingDelta);
@@ -1136,9 +1140,7 @@ class _NestedScrollCoordinator implements ScrollActivityDelegate, ScrollHoldCont
 
   @mustCallSuper
   void dispose() {
-    if (kFlutterMemoryAllocationsEnabled) {
-      FlutterMemoryAllocations.instance.dispatchObjectDisposed(object: this);
-    }
+    assert(debugMaybeDispatchDisposed(this));
     _currentDrag?.dispose();
     _currentDrag = null;
     _outerController.dispose();
@@ -1282,14 +1284,13 @@ class _NestedScrollPosition extends ScrollPosition implements ScrollActivityDele
     // artificially set using the scroll controller.
     final double min = delta < 0.0 ? -double.infinity : math.min(minScrollExtent, pixels);
     // The logic for max is equivalent but on the other side.
-    final double max =
-        delta > 0.0
-            ? double.infinity
-            // If pixels < 0.0, then we are currently in overscroll. The max should be
-            // 0.0, representing the end of the overscrolled portion.
-            : pixels < 0.0
-            ? 0.0
-            : math.max(maxScrollExtent, pixels);
+    final double max = delta > 0.0
+        ? double.infinity
+        // If pixels < 0.0, then we are currently in overscroll. The max should be
+        // 0.0, representing the end of the overscrolled portion.
+        : pixels < 0.0
+        ? 0.0
+        : math.max(maxScrollExtent, pixels);
     final double oldPixels = pixels;
     final double newPixels = clampDouble(pixels - delta, min, max);
     final double clampedDelta = newPixels - pixels;
@@ -1470,6 +1471,27 @@ class _NestedScrollPosition extends ScrollPosition implements ScrollActivityDele
     }
   }
 
+  /// Corrects [pixels] back within `[minScrollExtent, maxScrollExtent]` if
+  /// it is currently outside that range.
+  ///
+  /// A header sliver's extent (e.g. a [SliverAppBar]'s `expandedHeight`) can
+  /// change mid-fling, leaving this position transiently out of range for
+  /// one frame until the next layout catches up.
+  /// `RangeMaintainingScrollPhysics` intentionally skips its usual
+  /// correction while a ballistic activity is in flight, so nothing else
+  /// corrects it in that window. The coordinator calls this before computing
+  /// ballistic metrics so it never operates on a stale out-of-range value.
+  void correctPixelsIfOutOfRange() {
+    // Not haveDimensions: this can run before that bookkeeping flag is set,
+    // e.g. via ScrollPosition.restoreOffset -> jumpTo -> goBallistic during
+    // state restoration, even though pixels/minScrollExtent/maxScrollExtent
+    // already hold valid values by then.
+    assert(hasPixels && hasContentDimensions);
+    if (pixels < minScrollExtent || pixels > maxScrollExtent) {
+      correctPixels(clampDouble(pixels, minScrollExtent, maxScrollExtent));
+    }
+  }
+
   @override
   void applyNewDimensions() {
     super.applyNewDimensions();
@@ -1560,7 +1582,7 @@ class _NestedOuterBallisticScrollActivity extends BallisticScrollActivity {
 
   @override
   bool applyMoveTo(double value) {
-    bool done = false;
+    var done = false;
     if (velocity > 0.0) {
       if (value < metrics.minRange) {
         return true;
@@ -1734,8 +1756,7 @@ class RenderSliverOverlapAbsorber extends RenderSliver
   /// [SliverOverlapAbsorberHandle].
   ///
   /// The [sliver] must be a [RenderSliver].
-  RenderSliverOverlapAbsorber({required SliverOverlapAbsorberHandle handle, RenderSliver? sliver})
-    : _handle = handle {
+  RenderSliverOverlapAbsorber({required this._handle, RenderSliver? sliver}) {
     child = sliver;
   }
 
@@ -1878,8 +1899,8 @@ class SliverOverlapInjector extends SingleChildRenderObjectWidget {
 /// that it will always be laid out before the [RenderSliverOverlapInjector]
 /// during a particular frame.
 class RenderSliverOverlapInjector extends RenderSliver {
-  /// Creates a sliver that is as tall as the value of the given [handle]'s extent.
-  RenderSliverOverlapInjector({required SliverOverlapAbsorberHandle handle}) : _handle = handle;
+  /// Creates a sliver that is as tall as the value of the given [_handle]'s extent.
+  RenderSliverOverlapInjector({required this._handle});
 
   double? _currentLayoutExtent;
   double? _currentMaxExtent;
@@ -1935,13 +1956,18 @@ class RenderSliverOverlapInjector extends RenderSliver {
       'The SliverOverlapAbsorber is typically contained in the list of slivers '
       'provided by NestedScrollView.headerSliverBuilder.\n',
     );
+    final double clampedPaintExtent = math.min(
+      _currentLayoutExtent!,
+      constraints.remainingPaintExtent,
+    );
     final double clampedLayoutExtent = math.min(
       _currentLayoutExtent! - constraints.scrollOffset,
       constraints.remainingPaintExtent,
     );
     geometry = SliverGeometry(
       scrollExtent: _currentLayoutExtent!,
-      paintExtent: math.max(0.0, clampedLayoutExtent),
+      paintExtent: math.max(0.0, clampedPaintExtent),
+      layoutExtent: math.max(0.0, clampedLayoutExtent),
       maxPaintExtent: _currentMaxExtent!,
     );
   }
@@ -1950,11 +1976,10 @@ class RenderSliverOverlapInjector extends RenderSliver {
   void debugPaint(PaintingContext context, Offset offset) {
     assert(() {
       if (debugPaintSizeEnabled) {
-        final Paint paint =
-            Paint()
-              ..color = const Color(0xFFCC9933)
-              ..strokeWidth = 3.0
-              ..style = PaintingStyle.stroke;
+        final paint = Paint()
+          ..color = const Color(0xFFCC9933)
+          ..strokeWidth = 3.0
+          ..style = PaintingStyle.stroke;
         Offset start, end, delta;
         switch (constraints.axis) {
           case Axis.vertical:
@@ -1968,7 +1993,7 @@ class RenderSliverOverlapInjector extends RenderSliver {
             end = Offset(offset.dy + geometry!.paintExtent, y);
             delta = Offset(0.0, constraints.crossAxisExtent / 5.0);
         }
-        for (int index = -2; index <= 2; index += 1) {
+        for (var index = -2; index <= 2; index += 1) {
           paintZigZag(
             context.canvas,
             paint,
@@ -2057,9 +2082,9 @@ class RenderNestedScrollViewViewport extends RenderViewport {
     super.anchor,
     super.children,
     super.center,
-    required SliverOverlapAbsorberHandle handle,
+    required this._handle,
     super.clipBehavior,
-  }) : _handle = handle;
+  });
 
   /// The object to notify when [markNeedsLayout] is called.
   SliverOverlapAbsorberHandle get handle => _handle;

@@ -2,12 +2,14 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+import 'package:meta/meta.dart';
 import 'package:ui/ui.dart' as ui;
 
+import '../browser_detection.dart';
 import '../dom.dart';
 import 'semantics.dart';
 
-/// The method used to represend a label of a leaf node in the DOM.
+/// The method used to represent a label of a leaf node in the DOM.
 ///
 /// This is required by some screen readers and web crawlers.
 ///
@@ -118,11 +120,13 @@ final class AriaLabelRepresentation extends LabelRepresentationBehavior {
     if (label == _previousLabel) {
       return;
     }
+    _previousLabel = label;
     owner.setAttribute('aria-label', label);
   }
 
   @override
   void cleanUp() {
+    _previousLabel = null;
     owner.removeAttribute('aria-label');
   }
 
@@ -158,11 +162,18 @@ final class DomTextRepresentation extends LabelRepresentationBehavior {
     final DomText domText = domDocument.createTextNode(label);
     _domText = domText;
     semanticsObject.element.appendChild(domText);
+
+    // Clip the text to the node's rect. Text that overflows, such as a long
+    // label wrapping inside a small button, is still hit-tested by the browser
+    // and would steal taps from nodes underneath it. This is safe because DOM
+    // text is only used by nodes without children.
+    semanticsObject.element.style.overflow = 'hidden';
   }
 
   @override
   void cleanUp() {
     _domText?.remove();
+    semanticsObject.element.style.overflow = 'visible';
   }
 
   // DOM text does not introduce extra DOM elements, so focus should go to the
@@ -172,28 +183,26 @@ final class DomTextRepresentation extends LabelRepresentationBehavior {
 }
 
 /// A span queue for a size update.
-typedef _QueuedSizeUpdate =
-    ({
-      // The span to be sized.
-      SizedSpanRepresentation representation,
+typedef _QueuedSizeUpdate = ({
+  // The span to be sized.
+  SizedSpanRepresentation representation,
 
-      // The desired size.
-      ui.Size targetSize,
-    });
+  // The desired size.
+  ui.Size targetSize,
+});
 
 /// The size of a span as measured in the DOM.
-typedef _Measurement =
-    ({
-      // The span that was measured.
-      SizedSpanRepresentation representation,
+typedef _Measurement = ({
+  // The span that was measured.
+  SizedSpanRepresentation representation,
 
-      // The measured size of the DOM element before the size adjustment.
-      ui.Size domSize,
+  // The measured size of the DOM element before the size adjustment.
+  ui.Size domSize,
 
-      // The size of the element that the screen reader should observe after the
-      // size adjustment.
-      ui.Size targetSize,
-    });
+  // The size of the element that the screen reader should observe after the
+  // size adjustment.
+  ui.Size targetSize,
+});
 
 /// Sets the label as the text of a `<span>` child element.
 ///
@@ -211,7 +220,7 @@ typedef _Measurement =
 /// ## Why use scaling rather than another method?
 ///
 /// Due to https://g-issues.chromium.org/issues/40875151?pli=1&authuser=0 and a
-/// lack of an ARIA role for plain text nodes (expecially after the removal of
+/// lack of an ARIA role for plain text nodes (especially after the removal of
 /// ARIA role "text" in WebKit, starting with Safari 17), there is no way to
 /// customize the size of the screen reader focus ring for a plain text element.
 /// The focus ring always tightly hugs the text itself. The following approaches
@@ -266,8 +275,8 @@ final class SizedSpanRepresentation extends LabelRepresentationBehavior {
   @override
   void update(String label) {
     final ui.Size? size = semanticsObject.rect?.size;
-    final bool labelChanged = label != _previousLabel;
-    final bool sizeChanged = size != _previousSize;
+    final labelChanged = label != _previousLabel;
+    final sizeChanged = size != _previousSize;
 
     // Label must be updated before sizing because the size depends on text
     // content.
@@ -342,7 +351,7 @@ final class SizedSpanRepresentation extends LabelRepresentationBehavior {
     assert(
       queue != null && queue.isNotEmpty,
       '_updateSizes was called with an empty _resizeQueue. This should never '
-      'happend. If it does, please file an issue at '
+      'happen. If it does, please file an issue at '
       'https://github.com/flutter/flutter/issues/new/choose',
     );
 
@@ -353,7 +362,7 @@ final class SizedSpanRepresentation extends LabelRepresentationBehavior {
       return;
     }
 
-    final List<_Measurement> measurements = <_Measurement>[];
+    final measurements = <_Measurement>[];
 
     // Step 1: set `display` to `inline` so that the measurement measures the
     //         true size of the text. Update all spans in a batch so that the
@@ -388,7 +397,7 @@ final class SizedSpanRepresentation extends LabelRepresentationBehavior {
 
     // Step 3: update all spans at a batch without taking any further DOM
     //         measurements, which avoids additional reflows.
-    for (final _Measurement measurement in measurements) {
+    for (final measurement in measurements) {
       final SizedSpanRepresentation representation = measurement.representation;
       final double domWidth = measurement.domSize.width;
       final double domHeight = measurement.domSize.height;
@@ -432,6 +441,10 @@ final class SizedSpanRepresentation extends LabelRepresentationBehavior {
 /// Renders the label for a [SemanticsObject] that can be scanned by screen
 /// readers, web crawlers, and other automated agents.
 ///
+/// The hint property from the semantics object is translated to `aria-description`
+/// (when supported by the browser) or `aria-describedby` (as a fallback) to provide
+/// additional accessibility information to screen readers.
+///
 /// See [computeDomSemanticsLabel] for the exact logic that constructs the label
 /// of a semantic node.
 class LabelAndValue extends SemanticBehavior {
@@ -446,8 +459,15 @@ class LabelAndValue extends SemanticBehavior {
   /// instead.
   LabelRepresentation preferredRepresentation;
 
+  DomElement? _describedBySpan;
+  String? get _describedById => _describedBySpan?.id;
+
   @override
   void update() {
+    if (semanticsObject.isAccessibilityFocusBlocked) {
+      _cleanUpDom();
+      return;
+    }
     final String? computedLabel = _computeLabel();
 
     if (computedLabel == null) {
@@ -456,6 +476,7 @@ class LabelAndValue extends SemanticBehavior {
     }
 
     _getEffectiveRepresentation().update(computedLabel);
+    _updateHintDescription(semanticsObject.hint);
   }
 
   LabelRepresentationBehavior? _representation;
@@ -468,8 +489,9 @@ class LabelAndValue extends SemanticBehavior {
   /// screen reader. If the are no children, use the representation preferred
   /// by the role.
   LabelRepresentationBehavior _getEffectiveRepresentation() {
-    final LabelRepresentation effectiveRepresentation =
-        semanticsObject.hasChildren ? LabelRepresentation.ariaLabel : preferredRepresentation;
+    final LabelRepresentation effectiveRepresentation = semanticsObject.hasChildren
+        ? LabelRepresentation.ariaLabel
+        : preferredRepresentation;
 
     LabelRepresentationBehavior? representation = _representation;
     if (representation == null || representation.kind != effectiveRepresentation) {
@@ -481,7 +503,7 @@ class LabelAndValue extends SemanticBehavior {
 
   /// Computes the final label to be assigned to the node.
   ///
-  /// The label is a concatenation of tooltip, label, hint, and value, whichever
+  /// The label is a concatenation of tooltip, label, and value, whichever
   /// combination is present.
   String? _computeLabel() {
     // If the node is incrementable the value is reported to the browser via
@@ -491,13 +513,91 @@ class LabelAndValue extends SemanticBehavior {
     return computeDomSemanticsLabel(
       tooltip: semanticsObject.hasTooltip ? semanticsObject.tooltip : null,
       label: semanticsObject.hasLabel ? semanticsObject.label : null,
-      hint: semanticsObject.hint,
       value: shouldDisplayValue ? semanticsObject.value : null,
     );
   }
 
+  void _updateHintDescription(String? hint) {
+    if (hint != null && hint.trim().isNotEmpty) {
+      _setAriaDescriptionOrDescribedBy(hint);
+    } else {
+      _cleanUpDescriptionOrDescribedBy();
+    }
+  }
+
+  void _setAriaDescriptionOrDescribedBy(String hint) {
+    if (supportsAriaDescription) {
+      owner.setAttribute('aria-description', hint);
+      owner.removeAttribute('aria-describedby');
+    } else {
+      final String id = _ensureDescribedBy(hint);
+      owner.setAttribute('aria-describedby', id);
+      owner.removeAttribute('aria-description');
+    }
+  }
+
+  String _ensureDescribedBy(String hint) {
+    _describedBySpan ??= domDocument.createElement('span');
+    _describedBySpan!.id = 'flt-hint-${semanticsObject.id}';
+    _describedBySpan!.setAttribute('hidden', '');
+    _describedBySpan!.text = hint;
+    if (!(_describedBySpan?.isConnected ?? false)) {
+      // Append the describedby span as a sibling to the semantics element,
+      // not as a child. This is crucial because if the span were a child,
+      // element.text would read both the label and hint text concatenated
+      // together (e.g., "LabelHint" instead of just "Label").
+      //
+      // DOM structure we want:
+      //   <parent>
+      //     <flt-semantics>Label</flt-semantics>
+      //     <span hidden aria-hidden="true">Hint</span>
+      //   </parent>
+      //
+      // This ensures element.text on the semantics element returns only "Label"
+      // while aria-describedby still works correctly since it references by ID.
+      final DomElement? parent = owner.element.parentElement;
+      if (parent != null && parent.tagName.toLowerCase() != 'flt-semantics-host') {
+        // Only append to parent if it's not the semantics host to avoid
+        // breaking test expectations that expect semanticsHost.children.single
+        parent.append(_describedBySpan!);
+      } else {
+        // Fallback: append to document.body if no suitable parent is available
+        // or if the parent is the semantics host.
+        // This can happen during DOM construction or if the element is detached.
+        // aria-describedby will still work since it references the span by ID.
+        domDocument.body!.append(_describedBySpan!);
+      }
+    }
+    return _describedById!;
+  }
+
+  static bool? _supportsAriaDescription;
+
+  static bool get supportsAriaDescription {
+    _supportsAriaDescription ??= _checkAriaDescriptionSupport();
+    return _supportsAriaDescription!;
+  }
+
+  @visibleForTesting
+  static set supportsAriaDescriptionForTest(bool? value) {
+    _supportsAriaDescription = value;
+  }
+
+  static bool _checkAriaDescriptionSupport() {
+    return isChromium || isEdge || isSafari174OrNewer || isFirefox119OrNewer;
+  }
+
+  void _cleanUpDescriptionOrDescribedBy() {
+    owner.removeAttribute('aria-description');
+    owner.removeAttribute('aria-describedby');
+    _describedBySpan?.remove();
+    _describedBySpan = null;
+  }
+
   void _cleanUpDom() {
+    _cleanUpDescriptionOrDescribedBy();
     _representation?.cleanUp();
+    _representation = null;
   }
 
   @override
@@ -509,7 +609,7 @@ class LabelAndValue extends SemanticBehavior {
   /// Moves the focus to the element that carries the semantic label.
   ///
   /// Typically a node would be [Focusable] and focus request would be satisfied
-  /// by transfering focus through the normal focusability features. However,
+  /// by transferring focus through the normal focusability features. However,
   /// sometimes accessibility focus needs to be moved to a non-focusable node,
   /// such as the title of a dialog. This method handles that situation.
   /// Different label representations use different DOM structures, so the
@@ -519,32 +619,32 @@ class LabelAndValue extends SemanticBehavior {
   }
 }
 
-String? computeDomSemanticsLabel({String? tooltip, String? label, String? hint, String? value}) {
-  final String? labelHintValue = _computeLabelHintValue(label: label, hint: hint, value: value);
+String? computeDomSemanticsLabel({String? tooltip, String? label, String? value}) {
+  final String? labelValue = _computeLabelValue(label: label, value: value);
 
-  if (tooltip == null && labelHintValue == null) {
+  if (tooltip == null && labelValue == null) {
     return null;
   }
 
-  final StringBuffer combinedValue = StringBuffer();
+  final combinedValue = StringBuffer();
   if (tooltip != null) {
     combinedValue.write(tooltip);
 
     // Separate the tooltip from the rest via a line-break (if the rest exists).
-    if (labelHintValue != null) {
+    if (labelValue != null) {
       combinedValue.writeln();
     }
   }
 
-  if (labelHintValue != null) {
-    combinedValue.write(labelHintValue);
+  if (labelValue != null) {
+    combinedValue.write(labelValue);
   }
 
   return combinedValue.isNotEmpty ? combinedValue.toString() : null;
 }
 
-String? _computeLabelHintValue({String? label, String? hint, String? value}) {
-  final String combinedValue = <String?>[label, hint, value]
+String? _computeLabelValue({String? label, String? value}) {
+  final String combinedValue = <String?>[label, value]
       .whereType<String>() // poor man's null filter
       .where((String element) => element.trim().isNotEmpty)
       .join(' ');

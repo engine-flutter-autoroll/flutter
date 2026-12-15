@@ -47,6 +47,9 @@ class Focusable extends SemanticBehavior {
   /// not take the focus. The return value can be used to decide whether to stop
   /// searching for a node that should take focus.
   bool focusAsRouteDefault() {
+    if (!semanticsObject.isFocusable) {
+      return false;
+    }
     _focusManager._lastEvent = AccessibilityFocusManagerEvent.requestedFocus;
     owner.element.focusWithoutScroll();
     return true;
@@ -63,6 +66,9 @@ class Focusable extends SemanticBehavior {
       );
     } else {
       _focusManager.stopManaging();
+      if (semanticsObject.isAccessibilityFocusBlocked) {
+        owner.element.removeAttribute('tabindex');
+      }
     }
   }
 
@@ -74,23 +80,22 @@ class Focusable extends SemanticBehavior {
 }
 
 /// Objects associated with the element whose focus is being managed.
-typedef _FocusTarget =
-    ({
-      /// [SemanticsObject.id] of the semantics node being managed.
-      int semanticsNodeId,
+typedef _FocusTarget = ({
+  /// [SemanticsObject.id] of the semantics node being managed.
+  int semanticsNodeId,
 
-      /// The element whose focus is being managed.
-      DomElement element,
+  /// The element whose focus is being managed.
+  DomElement element,
 
-      /// The listener for the "focus" DOM event.
-      DomEventListener domFocusListener,
+  /// The listener for the "focus" DOM event.
+  DomEventListener domFocusListener,
 
-      /// The listener for the "blur" DOM event.
-      DomEventListener domBlurListener,
-    });
+  /// The listener for the "blur" DOM event.
+  DomEventListener domBlurListener,
+});
 
 enum AccessibilityFocusManagerEvent {
-  /// No event has happend for the target element.
+  /// No event has happened for the target element.
   nothing,
 
   /// The engine requested focus on the DOM element, possibly because the
@@ -168,8 +173,12 @@ class AccessibilityFocusManager {
     final _FocusTarget newTarget = (
       semanticsNodeId: semanticsNodeId,
       element: element,
-      domFocusListener: createDomEventListener((_) => _didReceiveDomFocus()),
-      domBlurListener: createDomEventListener((_) => _didReceiveDomBlur()),
+      domFocusListener: createDomEventListener((DomEvent _) {
+        _didReceiveDomFocus();
+      }),
+      domBlurListener: createDomEventListener((DomEvent _) {
+        _didReceiveDomBlur();
+      }),
     );
     _target = newTarget;
     _lastEvent = AccessibilityFocusManagerEvent.nothing;

@@ -7,48 +7,65 @@ import 'dart:math' as math;
 
 import 'package:meta/meta.dart';
 import 'package:process/process.dart';
+import 'package:unified_analytics/unified_analytics.dart';
 
 import '../application_package.dart';
 import '../base/common.dart';
 import '../base/file_system.dart';
 import '../base/io.dart';
 import '../base/logger.dart';
+import '../base/os.dart';
+import '../base/platform.dart';
 import '../base/process.dart';
+import '../base/template.dart';
 import '../base/utils.dart';
 import '../base/version.dart';
 import '../build_info.dart';
+import '../context/tool_context.dart';
 import '../convert.dart';
+import '../darwin/darwin.dart';
 import '../devfs.dart';
 import '../device.dart';
 import '../device_port_forwarder.dart';
 import '../device_vm_service_discovery_for_attach.dart';
-import '../globals.dart' as globals;
+import '../features.dart';
+import '../macos/cocoapods.dart';
 import '../macos/xcode.dart';
+import '../mdns_discovery.dart';
 import '../project.dart';
 import '../protocol_discovery.dart';
 import '../vmservice.dart';
 import 'application_package.dart';
+import 'devices.dart';
+import 'ios_workflow.dart';
 import 'mac.dart';
 import 'plist_parser.dart';
+import 'xcodeproj.dart';
 
-const String iosSimulatorId = 'apple_ios_simulator';
+const iosSimulatorId = 'apple_ios_simulator';
 
 class IOSSimulators extends PollingDeviceDiscovery {
-  IOSSimulators({required IOSSimulatorUtils iosSimulatorUtils})
-    : _iosSimulatorUtils = iosSimulatorUtils,
-      super('iOS simulators');
+  IOSSimulators({
+    required this._iosSimulatorUtils,
+    required this._iosWorkflow,
+    required this._platform,
+  }) : super('iOS simulators');
 
   final IOSSimulatorUtils _iosSimulatorUtils;
+  final IOSWorkflow _iosWorkflow;
+  final Platform _platform;
 
   @override
-  bool get supportsPlatform => globals.platform.isMacOS;
+  bool get supportsPlatform => _platform.isMacOS;
 
   @override
-  bool get canListAnything => globals.iosWorkflow?.canListDevices ?? false;
+  bool get canListAnything => _iosWorkflow.canListDevices;
 
   @override
-  Future<List<Device>> pollingGetDevices({Duration? timeout}) async =>
-      _iosSimulatorUtils.getAttachedDevices();
+  Future<List<Device>> pollingGetDevices({
+    Duration? timeout,
+    bool forWirelessDiscovery = false,
+  }) async => _iosSimulatorUtils.getAttachedDevices();
 
   @override
   List<String> get wellKnownIds => const <String>[];
@@ -56,39 +73,70 @@ class IOSSimulators extends PollingDeviceDiscovery {
 
 class IOSSimulatorUtils {
   IOSSimulatorUtils({
-    required Xcode xcode,
-    required Logger logger,
-    required ProcessManager processManager,
-  }) : _simControl = SimControl(logger: logger, processManager: processManager, xcode: xcode),
-       _xcode = xcode;
+    required this._analytics,
+    required this._cocoaPods,
+    required this._featureFlags,
+    required this._plistParser,
+    required this._templateRenderer,
+    required this._toolContext,
+    required this._xcode,
+    required this._xcodeProjectInterpreter,
+    MDnsVmServiceDiscovery? mdnsVmServiceDiscovery,
+  }) {
+    final ToolContext(:Logger logger, :Platform platform, :ProcessManager processManager) =
+        _toolContext;
+    _mdnsVmServiceDiscovery =
+        mdnsVmServiceDiscovery ??
+        MDnsVmServiceDiscovery(analytics: _analytics, logger: logger, platform: platform);
+    _simControl = SimControl(logger: logger, processManager: processManager, xcode: _xcode);
+  }
 
-  final SimControl _simControl;
+  late final MDnsVmServiceDiscovery _mdnsVmServiceDiscovery;
+  late final SimControl _simControl;
   final Xcode _xcode;
+  final XcodeProjectInterpreter _xcodeProjectInterpreter;
+  final Analytics _analytics;
+  final CocoaPods _cocoaPods;
+  final FeatureFlags _featureFlags;
+  final PlistParser _plistParser;
+  final TemplateRenderer _templateRenderer;
+  final ToolContext _toolContext;
 
   Future<List<IOSSimulator>> getAttachedDevices() async {
     if (!_xcode.isInstalledAndMeetsVersionCheck) {
       return <IOSSimulator>[];
     }
 
+    final ToolContext(:Logger logger, :OperatingSystemUtils os) = _toolContext;
+    final CpuArch cpuArch = os.hostPlatform.cpuArch;
+
     final List<BootedSimDevice> connected = await _simControl.getConnectedDevices();
     return connected
         .map<IOSSimulator?>((BootedSimDevice device) {
-          final String? udid = device.udid;
-          final String? name = device.name;
+          final BootedSimDevice(:String? udid, :String? name) = device;
           if (udid == null) {
-            globals.printTrace('Could not parse simulator udid');
+            logger.printTrace('Could not parse simulator udid');
             return null;
           }
           if (name == null) {
-            globals.printTrace('Could not parse simulator name');
+            logger.printTrace('Could not parse simulator name');
             return null;
           }
           return IOSSimulator(
             udid,
+            analytics: _analytics,
+            cocoaPods: _cocoaPods,
+            cpuArch: cpuArch,
+            featureFlags: _featureFlags,
+            mdnsVmServiceDiscovery: _mdnsVmServiceDiscovery,
             name: name,
+            plistParser: _plistParser,
             simControl: _simControl,
             simulatorCategory: device.category,
-            logger: _simControl._logger,
+            templateRenderer: _templateRenderer,
+            toolContext: _toolContext,
+            xcode: _xcode,
+            xcodeProjectInterpreter: _xcodeProjectInterpreter,
           );
         })
         .whereType<IOSSimulator>()
@@ -96,7 +144,7 @@ class IOSSimulatorUtils {
   }
 
   Future<List<IOSSimulatorRuntime>> getAvailableIOSRuntimes() async {
-    if (!_xcode.isInstalledAndMeetsVersionCheck) {
+    if (!_xcode.isInstalledAndMeetsVersionCheck || !_xcode.isSimctlInstalled) {
       return <IOSSimulatorRuntime>[];
     }
 
@@ -106,17 +154,16 @@ class IOSSimulatorUtils {
 
 /// A wrapper around the `simctl` command line tool.
 class SimControl {
-  SimControl({required Logger logger, required ProcessManager processManager, required Xcode xcode})
+  SimControl({required Logger logger, required ProcessManager processManager, required this._xcode})
     : _logger = logger,
-      _xcode = xcode,
       _processUtils = ProcessUtils(processManager: processManager, logger: logger);
 
   final Logger _logger;
   final ProcessUtils _processUtils;
   final Xcode _xcode;
 
-  /// Runs `simctl list --json` and returns the JSON of the corresponding
-  /// [section].
+  /// Runs `simctl list --json` and returns the JSON of
+  /// the corresponding section.
   Future<Map<String, Object?>> _listBootedDevices() async {
     // Sample output from `simctl list available booted --json`:
     //
@@ -148,7 +195,7 @@ class SimControl {
     //   }
     // }
 
-    final List<String> command = <String>[
+    final command = <String>[
       ..._xcode.xcrunCommand(),
       'simctl',
       'list',
@@ -158,7 +205,13 @@ class SimControl {
       '--json',
     ];
     _logger.printTrace(command.join(' '));
-    final RunResult results = await _processUtils.run(command);
+    final RunResult results;
+    try {
+      results = await _processUtils.run(command);
+    } on Exception catch (exception) {
+      _logger.printError('Error executing simctl:\n$exception');
+      return <String, Map<String, Object?>>{};
+    }
     if (results.exitCode != 0) {
       _logger.printError('Error executing simctl: ${results.exitCode}\n${results.stderr}');
       return <String, Map<String, Object?>>{};
@@ -181,6 +234,11 @@ class SimControl {
 
   /// Returns all the connected simulator devices.
   Future<List<BootedSimDevice>> getConnectedDevices() async {
+    if (!await _xcode.isSimctlInstalledAsync()) {
+      _logger.printTrace('Skipping iOS simulator discovery because simctl is not available.');
+      return <BootedSimDevice>[];
+    }
+
     final Map<String, Object?> devicesSection = await _listBootedDevices();
 
     return <BootedSimDevice>[
@@ -289,7 +347,7 @@ class SimControl {
 
   /// Runs `simctl list runtimes available iOS --json` and returns all available iOS simulator runtimes.
   Future<List<IOSSimulatorRuntime>> listAvailableIOSRuntimes() async {
-    final List<IOSSimulatorRuntime> runtimes = <IOSSimulatorRuntime>[];
+    final runtimes = <IOSSimulatorRuntime>[];
     final RunResult results = await _processUtils.run(<String>[
       ..._xcode.xcrunCommand(),
       'simctl',
@@ -340,23 +398,46 @@ class BootedSimDevice {
 class IOSSimulator extends Device {
   IOSSimulator(
     super.id, {
+    required this._analytics,
+    required this._cocoaPods,
+    required this._cpuArch,
+    required this._featureFlags,
+    required this._mdnsVmServiceDiscovery,
     required this.name,
+    required this._plistParser,
+    required this._simControl,
     required this.simulatorCategory,
-    required SimControl simControl,
-    required super.logger,
-  }) : _simControl = simControl,
-       super(category: Category.mobile, platformType: PlatformType.ios, ephemeral: true);
+    required this._templateRenderer,
+    required ToolContext super.toolContext,
+    required this._xcode,
+    required this._xcodeProjectInterpreter,
+  }) : super(
+         category: Category.mobile,
+         ephemeral: true,
+         logger: toolContext.logger,
+         platformType: PlatformType.ios,
+       );
 
   @override
   final String name;
 
   final String simulatorCategory;
 
+  final MDnsVmServiceDiscovery _mdnsVmServiceDiscovery;
   final SimControl _simControl;
+
+  final CpuArch _cpuArch;
+  final Analytics _analytics;
+  final CocoaPods _cocoaPods;
+  final FeatureFlags _featureFlags;
+  final PlistParser _plistParser;
+  final TemplateRenderer _templateRenderer;
+  final Xcode _xcode;
+  final XcodeProjectInterpreter _xcodeProjectInterpreter;
 
   @override
   DevFSWriter createDevFSWriter(ApplicationPackage? app, String? userIdentifier) {
-    return LocalDevFSWriter(fileSystem: globals.fs);
+    return LocalDevFSWriter(fileSystem: toolContext.fs);
   }
 
   @override
@@ -380,7 +461,10 @@ class IOSSimulator extends Device {
   @override
   bool supportsRuntimeMode(BuildMode buildMode) => buildMode == BuildMode.debug;
 
-  final Map<IOSApp?, DeviceLogReader> _logReaders = <IOSApp?, DeviceLogReader>{};
+  @override
+  Future<CpuArch> get cpuArch async => _cpuArch;
+
+  final _logReaders = <IOSApp?, _IOSSimulatorLogReader>{};
   _IOSSimulatorDevicePortForwarder? _portForwarder;
 
   @override
@@ -412,15 +496,15 @@ class IOSSimulator extends Device {
   }
 
   @override
-  bool isSupported() {
-    if (!globals.platform.isMacOS) {
+  Future<bool> isSupported() async {
+    if (!toolContext.platform.isMacOS) {
       _supportMessage = 'iOS devices require a Mac host machine.';
       return false;
     }
 
     // Check if the device is part of a blocked category.
     // We do not yet support WatchOS or tvOS devices.
-    final RegExp blocklist = RegExp(r'Apple (TV|Watch)', caseSensitive: false);
+    final blocklist = RegExp(r'Apple (TV|Watch)', caseSensitive: false);
     if (blocklist.hasMatch(name)) {
       _supportMessage = 'Flutter does not support Apple TV or Apple Watch.';
       return false;
@@ -431,8 +515,8 @@ class IOSSimulator extends Device {
   String? _supportMessage;
 
   @override
-  String supportMessage() {
-    if (isSupported()) {
+  Future<String> supportMessage() async {
+    if (await isSupported()) {
       return 'Supported';
     }
 
@@ -449,13 +533,14 @@ class IOSSimulator extends Device {
     bool prebuiltApplication = false,
     String? userIdentifier,
   }) async {
+    final ToolContext(:FileSystem fs, :Logger logger) = toolContext;
     if (!prebuiltApplication && package is BuildableIOSApp) {
-      globals.printTrace('Building ${package.name} for $id.');
+      logger.printTrace('Building ${package.name} for $id.');
 
       try {
         await _setupUpdatedApplicationBundle(package, debuggingOptions.buildInfo, mainPath);
       } on ToolExit catch (e) {
-        globals.printError('${e.message}');
+        logger.printError('${e.message}');
         return LaunchResult.failed();
       }
     } else {
@@ -473,13 +558,25 @@ class IOSSimulator extends Device {
 
     ProtocolDiscovery? vmServiceDiscovery;
     if (debuggingOptions.debuggingEnabled) {
+      final _IOSSimulatorLogReader logReader = getLogReader(app: package);
       vmServiceDiscovery = ProtocolDiscovery.vmService(
-        getLogReader(app: package),
+        logReader,
         ipv6: debuggingOptions.ipv6,
         hostPort: debuggingOptions.hostVmServicePort,
         devicePort: debuggingOptions.deviceVmServicePort,
-        logger: globals.logger,
+        logger: logger,
       );
+      // Launch the app only after the log stream is ready; otherwise the
+      // Dart VM Service URL it logs on startup can be missed.
+      const warningDelay = Duration(seconds: 30);
+      final timer = Timer(warningDelay, () {
+        logger.printError(
+          'The iOS simulator log stream did not start after ${warningDelay.inSeconds} seconds. '
+          'This is taking much longer than expected...',
+        );
+      });
+      await logReader._ready.future;
+      timer.cancel();
     }
 
     // Launch the updated application in the simulator.
@@ -488,13 +585,13 @@ class IOSSimulator extends Device {
       // which should always yield the correct value and does not require
       // parsing the xcodeproj or configuration files.
       // See https://github.com/flutter/flutter/issues/31037 for more information.
-      final String plistPath = globals.fs.path.join(package.simulatorBundlePath, 'Info.plist');
-      final String? bundleIdentifier = globals.plistParser.getValueFromFile<String>(
+      final String plistPath = fs.path.join(package.simulatorBundlePath, 'Info.plist');
+      final String? bundleIdentifier = _plistParser.getValueFromFile<String>(
         plistPath,
         PlistParser.kCFBundleIdentifierKey,
       );
       if (bundleIdentifier == null) {
-        globals.printError(
+        logger.printError(
           'Invalid prebuilt iOS app. Info.plist does not contain bundle identifier',
         );
         return LaunchResult.failed();
@@ -502,7 +599,7 @@ class IOSSimulator extends Device {
 
       await _simControl.launch(id, bundleIdentifier, launchArguments);
     } on Exception catch (error) {
-      globals.printError('$error');
+      logger.printError('$error');
       return LaunchResult.failed();
     }
 
@@ -512,19 +609,19 @@ class IOSSimulator extends Device {
 
     // Wait for the service protocol port here. This will complete once the
     // device has printed "Dart VM Service is listening on..."
-    globals.printTrace('Waiting for VM Service port to be available...');
+    logger.printTrace('Waiting for VM Service port to be available...');
 
     try {
       final Uri? deviceUri = await vmServiceDiscovery?.uri;
       if (deviceUri != null) {
         return LaunchResult.succeeded(vmServiceUri: deviceUri);
       }
-      globals.printError(
+      logger.printError(
         'Error waiting for a debug connection: '
         'The log reader failed unexpectedly',
       );
     } on Exception catch (error) {
-      globals.printError('Error waiting for a debug connection: $error');
+      logger.printError('Error waiting for a debug connection: $error');
     } finally {
       await vmServiceDiscovery?.cancel();
     }
@@ -536,38 +633,50 @@ class IOSSimulator extends Device {
     BuildInfo buildInfo,
     String? mainPath,
   ) async {
+    final ToolContext(:FileSystem fs, :Logger logger, :ProcessUtils processUtils) = toolContext;
     // Step 1: Build the Xcode project.
     // The build mode for the simulator is always debug.
     assert(buildInfo.isDebug);
 
     final XcodeBuildResult buildResult = await buildXcodeProject(
+      analytics: _analytics,
       app: app,
       buildInfo: buildInfo,
+      featureFlags: _featureFlags,
+      plistParser: _plistParser,
+      templateRenderer: _templateRenderer,
+      toolContext: toolContext,
+      xcodeProjectInterpreter: _xcodeProjectInterpreter,
       targetOverride: mainPath,
       environmentType: EnvironmentType.simulator,
       deviceID: id,
+      cocoaPods: _cocoaPods,
+      xcode: _xcode,
     );
     if (!buildResult.success) {
       await diagnoseXcodeBuildFailure(
         buildResult,
-        analytics: globals.analytics,
-        fileSystem: globals.fs,
-        logger: globals.logger,
-        platform: SupportedPlatform.ios,
+        analytics: _analytics,
+        fileSystem: fs,
+        logger: logger,
+        platform: FlutterDarwinPlatform.ios,
+        processUtils: processUtils,
         project: app.project.parent,
+        xcode: _xcode,
+        device: this,
       );
       throwToolExit('Could not build the application for the simulator.');
     }
 
     // Step 2: Assert that the Xcode project was successfully built.
-    final Directory bundle = globals.fs.directory(app.simulatorBundlePath);
+    final Directory bundle = fs.directory(app.simulatorBundlePath);
     final bool bundleExists = bundle.existsSync();
     if (!bundleExists) {
       throwToolExit('Could not find the built application bundle at ${bundle.path}.');
     }
 
     // Step 3: Install the updated bundle to the simulator.
-    await _simControl.install(id, globals.fs.path.absolute(bundle.path));
+    await _simControl.install(id, fs.path.absolute(bundle.path));
   }
 
   @override
@@ -579,17 +688,19 @@ class IOSSimulator extends Device {
   }
 
   String get logFilePath {
-    final String? logPath = globals.platform.environment['IOS_SIMULATOR_LOG_FILE_PATH'];
+    final ToolContext(:FileSystem fs, :FileSystemUtils fileSystemUtils, :Platform platform) =
+        toolContext;
+    final String? logPath = platform.environment['IOS_SIMULATOR_LOG_FILE_PATH'];
     return logPath != null
         ? logPath.replaceAll('%{id}', id)
-        : globals.fs.path.join(
-          globals.fsUtils.homeDirPath!,
-          'Library',
-          'Logs',
-          'CoreSimulator',
-          id,
-          'system.log',
-        );
+        : fs.path.join(
+            fileSystemUtils.homeDirPath!,
+            'Library',
+            'Logs',
+            'CoreSimulator',
+            id,
+            'system.log',
+          );
   }
 
   @override
@@ -598,7 +709,7 @@ class IOSSimulator extends Device {
   @override
   Future<String> get sdkNameAndVersion async => simulatorCategory;
 
-  final RegExp _iosSdkRegExp = RegExp(r'iOS( |-)(\d+)');
+  final _iosSdkRegExp = RegExp(r'iOS( |-)(\d+)');
 
   Future<int> get sdkMajorVersion async {
     final Match? sdkMatch = _iosSdkRegExp.firstMatch(await sdkNameAndVersion);
@@ -606,9 +717,12 @@ class IOSSimulator extends Device {
   }
 
   @override
-  DeviceLogReader getLogReader({covariant IOSApp? app, bool includePastLogs = false}) {
+  _IOSSimulatorLogReader getLogReader({covariant IOSApp? app, bool includePastLogs = false}) {
     assert(!includePastLogs, 'Past log reading not supported on iOS simulators.');
-    return _logReaders.putIfAbsent(app, () => _IOSSimulatorLogReader(this, app));
+    return _logReaders.putIfAbsent(
+      app,
+      () => _IOSSimulatorLogReader(this, app, logger: toolContext.logger),
+    );
   }
 
   @override
@@ -617,7 +731,7 @@ class IOSSimulator extends Device {
 
   @override
   void clearLogs() {
-    final File logFile = globals.fs.file(logFilePath);
+    final File logFile = toolContext.fs.file(logFilePath);
     if (logFile.existsSync()) {
       final RandomAccessFile randomFile = logFile.openSync(mode: FileMode.write);
       randomFile.truncateSync(0);
@@ -627,7 +741,7 @@ class IOSSimulator extends Device {
 
   Future<void> ensureLogsExists() async {
     if (await sdkMajorVersion < 11) {
-      final File logFile = globals.fs.file(logFilePath);
+      final File logFile = toolContext.fs.file(logFilePath);
       if (!logFile.existsSync()) {
         logFile.writeAsBytesSync(<int>[]);
       }
@@ -643,15 +757,18 @@ class IOSSimulator extends Device {
     required bool ipv6,
     required Logger logger,
   }) {
-    final MdnsVMServiceDiscoveryForAttach mdnsVMServiceDiscoveryForAttach =
-        MdnsVMServiceDiscoveryForAttach(
-          device: this,
-          appId: appId,
-          deviceVmservicePort: filterDevicePort,
-          hostVmservicePort: expectedHostPort,
-          usesIpv6: ipv6,
-          useDeviceIPAsHost: false,
-        );
+    final mdnsVMServiceDiscoveryForAttach = MdnsVMServiceDiscoveryForAttach(
+      device: this,
+      appId: appId,
+      deviceVmservicePort: filterDevicePort,
+      hostVmservicePort: expectedHostPort,
+      mdnsVmServiceDiscovery: _mdnsVmServiceDiscovery,
+      // Do not throw on error since DelegateVMServiceDiscoveryForAttach falls
+      // back to log-based protocol discovery.
+      throwOnError: false,
+      useDeviceIPAsHost: false,
+      usesIpv6: ipv6,
+    );
 
     return DelegateVMServiceDiscoveryForAttach(<VMServiceDiscoveryForAttach>[
       mdnsVMServiceDiscoveryForAttach,
@@ -681,10 +798,68 @@ class IOSSimulator extends Device {
 
   @override
   Future<void> dispose() async {
-    for (final DeviceLogReader logReader in _logReaders.values) {
-      logReader.dispose();
-    }
+    await Future.wait(<Future<void>>[
+      for (final DeviceLogReader logReader in _logReaders.values) logReader.dispose(),
+    ]);
     await _portForwarder?.dispose();
+  }
+
+  Future<Process> _launchDeviceSystemLogTool() async {
+    return toolContext.processUtils.start(<String>['tail', '-n', '0', '-F', logFilePath]);
+  }
+
+  Future<Process> _launchDeviceUnifiedLogging(String? appName) async {
+    // Make NSPredicate concatenation easier to read.
+    String orP(List<String> clauses) => '(${clauses.join(" OR ")})';
+    String andP(List<String> clauses) => clauses.join(' AND ');
+    String notP(String clause) => 'NOT($clause)';
+
+    final String predicate = andP(<String>[
+      'eventType = logEvent',
+      if (appName != null) 'processImagePath ENDSWITH "$appName"',
+      // Either from Flutter or Swift (maybe assertion or fatal error) or from the app itself.
+      orP(<String>[
+        'senderImagePath ENDSWITH "/Flutter"',
+        'senderImagePath ENDSWITH "/libswiftCore.dylib"',
+        'processImageUUID == senderImageUUID',
+        'eventMessage CONTAINS "UIScene life cycle is required"',
+        'eventMessage CONTAINS "`UIScene` lifecycle will soon be required"',
+        'eventMessage CONTAINS "This process does not adopt UIScene lifecycle."',
+      ]),
+      // Filter out some messages that clearly aren't related to Flutter.
+      notP('eventMessage CONTAINS ": could not find icon for representation -> com.apple."'),
+      notP('eventMessage BEGINSWITH "assertion failed: "'),
+      notP('eventMessage CONTAINS " libxpc.dylib "'),
+    ]);
+
+    return toolContext.processUtils.start(<String>[
+      ..._xcode.xcrunCommand(),
+      'simctl',
+      'spawn',
+      id,
+      'log',
+      'stream',
+      '--style',
+      'json',
+      '--predicate',
+      predicate,
+    ]);
+  }
+
+  Future<Process?> _launchSystemLogTool() async {
+    // Versions of iOS prior to 11 tail the simulator syslog file.
+    if (await sdkMajorVersion < 11) {
+      return toolContext.processUtils.start(<String>[
+        'tail',
+        '-n',
+        '0',
+        '-F',
+        '/private/var/log/system.log',
+      ]);
+    }
+
+    // For iOS 11 and later, all relevant detail is in the device log.
+    return null;
   }
 }
 
@@ -748,75 +923,52 @@ class IOSSimulatorRuntime {
 
 /// Launches the device log reader process on the host and parses the syslog.
 @visibleForTesting
-Future<Process> launchDeviceSystemLogTool(IOSSimulator device) async {
-  return globals.processUtils.start(<String>['tail', '-n', '0', '-F', device.logFilePath]);
-}
+Future<Process> launchDeviceSystemLogTool(IOSSimulator device) =>
+    device._launchDeviceSystemLogTool();
 
 /// Launches the device log reader process on the host and parses unified logging.
 @visibleForTesting
-Future<Process> launchDeviceUnifiedLogging(IOSSimulator device, String? appName) async {
-  // Make NSPredicate concatenation easier to read.
-  String orP(List<String> clauses) => '(${clauses.join(" OR ")})';
-  String andP(List<String> clauses) => clauses.join(' AND ');
-  String notP(String clause) => 'NOT($clause)';
-
-  final String predicate = andP(<String>[
-    'eventType = logEvent',
-    if (appName != null) 'processImagePath ENDSWITH "$appName"',
-    // Either from Flutter or Swift (maybe assertion or fatal error) or from the app itself.
-    orP(<String>[
-      'senderImagePath ENDSWITH "/Flutter"',
-      'senderImagePath ENDSWITH "/libswiftCore.dylib"',
-      'processImageUUID == senderImageUUID',
-    ]),
-    // Filter out some messages that clearly aren't related to Flutter.
-    notP('eventMessage CONTAINS ": could not find icon for representation -> com.apple."'),
-    notP('eventMessage BEGINSWITH "assertion failed: "'),
-    notP('eventMessage CONTAINS " libxpc.dylib "'),
-  ]);
-
-  return globals.processUtils.start(<String>[
-    ...globals.xcode!.xcrunCommand(),
-    'simctl',
-    'spawn',
-    device.id,
-    'log',
-    'stream',
-    '--style',
-    'json',
-    '--predicate',
-    predicate,
-  ]);
-}
+Future<Process> launchDeviceUnifiedLogging(IOSSimulator device, String? appName) =>
+    device._launchDeviceUnifiedLogging(appName);
 
 @visibleForTesting
-Future<Process?> launchSystemLogTool(IOSSimulator device) async {
-  // Versions of iOS prior to 11 tail the simulator syslog file.
-  if (await device.sdkMajorVersion < 11) {
-    return globals.processUtils.start(<String>[
-      'tail',
-      '-n',
-      '0',
-      '-F',
-      '/private/var/log/system.log',
-    ]);
+Future<Process?> launchSystemLogTool(IOSSimulator device) => device._launchSystemLogTool();
+
+class _IOSSimulatorLogReader extends SharedIOSDeviceLogReader {
+  _IOSSimulatorLogReader(this.device, IOSApp? app, {required this._logger})
+    : _appName = app?.name?.replaceAll('.app', '') {
+    final uisceneCrashInterceptor = LogInterceptor(
+      identifier: 'uiscene_crash',
+      pattern: RegExp(r'UIScene life\s?cycle is required'),
+      action: (String message) {
+        throwToolExit(kUISceneMigrationRequiredError);
+      },
+      excludeFromStream: false,
+    );
+    addLogInterceptor(uisceneCrashInterceptor);
   }
 
-  // For iOS 11 and later, all relevant detail is in the device log.
-  return null;
-}
-
-class _IOSSimulatorLogReader extends DeviceLogReader {
-  _IOSSimulatorLogReader(this.device, IOSApp? app) : _appName = app?.name?.replaceAll('.app', '');
-
   final IOSSimulator device;
+  final Logger _logger;
 
   final String? _appName;
 
-  late final StreamController<String> _linesController = StreamController<String>.broadcast(
+  late final _linesController = StreamController<String>.broadcast(
     onListen: _start,
     onCancel: _stop,
   );
+
+  /// Completes once the log stream is ready to deliver events, or has exited.
+  ///
+  /// `log stream` is ready once it prints its first line (a "Filtering the log
+  /// data using ..." header).
+  ///
+  /// Recreated on every listen, since each one starts a new `log stream`.
+  var _ready = Completer<void>();
+
+  @override
+  @visibleForTesting
+  StreamController<String> get linesController => _linesController;
 
   // We log from two files: the device and the system log.
   Process? _deviceProcess;
@@ -829,49 +981,42 @@ class _IOSSimulatorLogReader extends DeviceLogReader {
   String get name => device.name;
 
   Future<void> _start() async {
+    // Use a local so that a previous process exiting late cannot complete it.
+    _ready = Completer<void>();
+    final Completer<void> ready = _ready;
     // Unified logging iOS 11 and greater (introduced in iOS 10).
     if (await device.sdkMajorVersion >= 11) {
       _deviceProcess = await launchDeviceUnifiedLogging(device, _appName);
-      _deviceProcess?.stdout
-          .transform<String>(utf8.decoder)
-          .transform<String>(const LineSplitter())
-          .listen(_onUnifiedLoggingLine);
-      _deviceProcess?.stderr
-          .transform<String>(utf8.decoder)
-          .transform<String>(const LineSplitter())
-          .listen(_onUnifiedLoggingLine);
+      _deviceProcess?.stdout.transform(utf8LineDecoder).listen((String line) {
+        if (!ready.isCompleted) {
+          ready.complete();
+        }
+        _onUnifiedLoggingLine(line);
+      });
+      _deviceProcess?.stderr.transform(utf8LineDecoder).listen(_onUnifiedLoggingLine);
     } else {
       // Fall back to syslog parsing.
       await device.ensureLogsExists();
       _deviceProcess = await launchDeviceSystemLogTool(device);
-      _deviceProcess?.stdout
-          .transform<String>(utf8.decoder)
-          .transform<String>(const LineSplitter())
-          .listen(_onSysLogDeviceLine);
-      _deviceProcess?.stderr
-          .transform<String>(utf8.decoder)
-          .transform<String>(const LineSplitter())
-          .listen(_onSysLogDeviceLine);
+      _deviceProcess?.stdout.transform(utf8LineDecoder).listen(_onSysLogDeviceLine);
+      _deviceProcess?.stderr.transform(utf8LineDecoder).listen(_onSysLogDeviceLine);
     }
 
     // Track system.log crashes.
     // ReportCrash[37965]: Saved crash report for FlutterRunner[37941]...
     _systemProcess = await launchSystemLogTool(device);
     if (_systemProcess != null) {
-      _systemProcess?.stdout
-          .transform<String>(utf8.decoder)
-          .transform<String>(const LineSplitter())
-          .listen(_onSystemLine);
-      _systemProcess?.stderr
-          .transform<String>(utf8.decoder)
-          .transform<String>(const LineSplitter())
-          .listen(_onSystemLine);
+      _systemProcess?.stdout.transform(utf8LineDecoder).listen(_onSystemLine);
+      _systemProcess?.stderr.transform(utf8LineDecoder).listen(_onSystemLine);
     }
 
     // We don't want to wait for the process or its callback. Best effort
     // cleanup in the callback.
     unawaited(
       _deviceProcess?.exitCode.whenComplete(() {
+        if (!ready.isCompleted) {
+          ready.complete();
+        }
         if (_linesController.hasListener) {
           _linesController.close();
         }
@@ -882,23 +1027,21 @@ class _IOSSimulatorLogReader extends DeviceLogReader {
   // Match the log prefix (in order to shorten it):
   // * Xcode 8: Sep 13 15:28:51 cbracken-macpro localhost Runner[37195]: (Flutter) The Dart VM service is listening on http://127.0.0.1:57701/
   // * Xcode 9: 2017-09-13 15:26:57.228948-0700  localhost Runner[37195]: (Flutter) The Dart VM service is listening on http://127.0.0.1:57701/
-  static final RegExp _mapRegex = RegExp(
-    r'\S+ +\S+ +(?:\S+) (.+?(?=\[))\[\d+\]\)?: (\(.*?\))? *(.*)$',
-  );
+  static final _mapRegex = RegExp(r'\S+ +\S+ +(?:\S+) (.+?(?=\[))\[\d+\]\)?: (\(.*?\))? *(.*)$');
 
   // Jan 31 19:23:28 --- last message repeated 1 time ---
-  static final RegExp _lastMessageSingleRegex = RegExp(
+  static final _lastMessageSingleRegex = RegExp(
     r'\S+ +\S+ +\S+ --- last message repeated 1 time ---$',
   );
-  static final RegExp _lastMessageMultipleRegex = RegExp(
+  static final _lastMessageMultipleRegex = RegExp(
     r'\S+ +\S+ +\S+ --- last message repeated (\d+) times ---$',
   );
 
-  static final RegExp _flutterRunnerRegex = RegExp(r' FlutterRunner\[\d+\] ');
+  static final _flutterRunnerRegex = RegExp(r' FlutterRunner\[\d+\] ');
 
   // Remember what we did with the last line, in case we need to process
   // a multiline record
-  bool _lastLineMatched = false;
+  var _lastLineMatched = false;
 
   String? _filterDeviceLine(String string) {
     final Match? match = _mapRegex.matchAsPrefix(string);
@@ -968,21 +1111,21 @@ class _IOSSimulatorLogReader extends DeviceLogReader {
   String? _lastLine;
 
   void _onSysLogDeviceLine(String line) {
-    globals.printTrace('[DEVICE LOG] $line');
+    _logger.printTrace('[DEVICE LOG] $line');
     final Match? multi = _lastMessageMultipleRegex.matchAsPrefix(line);
 
     if (multi != null) {
       if (_lastLine != null) {
         int repeat = int.parse(multi.group(1)!);
         repeat = math.max(0, math.min(100, repeat));
-        for (int i = 1; i < repeat; i++) {
-          _linesController.add(_lastLine!);
+        for (var i = 1; i < repeat; i++) {
+          addLogToStream(_lastLine!);
         }
       }
     } else {
       _lastLine = _filterDeviceLine(line);
       if (_lastLine != null) {
-        _linesController.add(_lastLine!);
+        addLogToStream(_lastLine!);
         _lastLineMatched = true;
       } else {
         _lastLineMatched = false;
@@ -991,7 +1134,7 @@ class _IOSSimulatorLogReader extends DeviceLogReader {
   }
 
   //   "eventMessage" : "flutter: 21",
-  static final RegExp _unifiedLoggingEventMessageRegex = RegExp(r'.*"eventMessage" : (".*")');
+  static final _unifiedLoggingEventMessageRegex = RegExp(r'.*"eventMessage" : (".*")');
   void _onUnifiedLoggingLine(String line) {
     // The log command predicate handles filtering, so every log eventMessage should be decoded and added.
     final Match? eventMessageMatch = _unifiedLoggingEventMessageRegex.firstMatch(line);
@@ -1000,10 +1143,10 @@ class _IOSSimulatorLogReader extends DeviceLogReader {
       try {
         final Object? decodedJson = jsonDecode(message);
         if (decodedJson is String) {
-          _linesController.add(decodedJson);
+          addLogToStream(decodedJson);
         }
       } on FormatException {
-        globals.printError('Logger returned non-JSON response: $message');
+        _logger.printError('Logger returned non-JSON response: $message');
       }
     }
   }
@@ -1014,14 +1157,14 @@ class _IOSSimulatorLogReader extends DeviceLogReader {
   }
 
   void _onSystemLine(String line) {
-    globals.printTrace('[SYS LOG] $line');
+    _logger.printTrace('[SYS LOG] $line');
     if (!_flutterRunnerRegex.hasMatch(line)) {
       return;
     }
 
     final String filteredLine = _filterSystemLog(line);
 
-    _linesController.add(filteredLine);
+    addLogToStream(filteredLine);
   }
 
   void _stop() {
@@ -1030,7 +1173,7 @@ class _IOSSimulatorLogReader extends DeviceLogReader {
   }
 
   @override
-  void dispose() {
+  Future<void> dispose() async {
     _stop();
   }
 
@@ -1043,7 +1186,7 @@ class _IOSSimulatorDevicePortForwarder extends DevicePortForwarder {
 
   final IOSSimulator device;
 
-  final List<ForwardedPort> _ports = <ForwardedPort>[];
+  final _ports = <ForwardedPort>[];
 
   @override
   List<ForwardedPort> get forwardedPorts => _ports;
@@ -1065,9 +1208,14 @@ class _IOSSimulatorDevicePortForwarder extends DevicePortForwarder {
 
   @override
   Future<void> dispose() async {
-    final List<ForwardedPort> portsCopy = List<ForwardedPort>.of(_ports);
-    for (final ForwardedPort port in portsCopy) {
+    final portsCopy = List<ForwardedPort>.of(_ports);
+    for (final port in portsCopy) {
       await unforward(port);
     }
   }
+}
+
+/// Provides access to [IOSSimulatorUtils].
+abstract interface class IOSSimulatorUtilsProvider {
+  IOSSimulatorUtils get iosSimulatorUtils;
 }

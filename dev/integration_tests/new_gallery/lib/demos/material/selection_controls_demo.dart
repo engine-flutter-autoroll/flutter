@@ -3,6 +3,7 @@
 // found in the LICENSE file.
 
 import 'package:flutter/material.dart';
+
 import '../../gallery_localizations.dart';
 import 'material_demo_types.dart';
 
@@ -167,7 +168,7 @@ class _RadioDemoState extends State<_RadioDemo> with RestorationMixin {
           mainAxisAlignment: MainAxisAlignment.center,
           children: <Widget>[
             for (int index = 0; index < 2; ++index)
-              Radio<int>(value: index, groupValue: radioValue.value, onChanged: null),
+              Radio<int>(value: index, groupValue: radioValue.value),
           ],
         ),
       ],

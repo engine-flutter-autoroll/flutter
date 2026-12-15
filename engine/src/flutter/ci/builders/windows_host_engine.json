@@ -7,6 +7,9 @@
         "Tests to run on windows hosts should go in one of the other windows_ build ",
         "definition files."
     ],
+    "luci_flags": {
+      "upload_content_hash": true
+    },
     "builds": [
         {
             "archives": [
@@ -32,7 +35,6 @@
             ],
             "gclient_variables": {
                 "download_android_deps": false,
-                "download_jdk": false,
                 "use_rbe": true
             },
             "gn": [
@@ -41,7 +43,6 @@
                 "--runtime-mode",
                 "debug",
                 "--no-lto",
-                "--no-goma",
                 "--rbe"
             ],
             "name": "ci\\host_debug",
@@ -49,7 +50,6 @@
             "ninja": {
                 "config": "ci/host_debug",
                 "targets": [
-                    "flutter:unittests",
                     "flutter/build/archives:artifacts",
                     "flutter/build/archives:embedder",
                     "flutter/tools/font_subset",
@@ -78,7 +78,6 @@
             ],
             "gclient_variables": {
                 "download_android_deps": false,
-                "download_jdk": false,
                 "use_rbe": true
             },
             "gn": [
@@ -86,8 +85,7 @@
                 "ci/host_profile",
                 "--runtime-mode",
                 "profile",
-                "--no-lto",
-                "--no-goma",
+                "--thin-lto",
                 "--rbe"
             ],
             "name": "ci\\host_profile",
@@ -119,7 +117,6 @@
             ],
             "gclient_variables": {
                 "download_android_deps": false,
-                "download_jdk": false,
                 "use_rbe": true
             },
             "generators": {},
@@ -128,8 +125,7 @@
                 "ci/host_release",
                 "--runtime-mode",
                 "release",
-                "--no-lto",
-                "--no-goma",
+                "--thin-lto",
                 "--rbe"
             ],
             "name": "ci\\host_release",

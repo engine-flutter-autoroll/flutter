@@ -2,8 +2,13 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-import 'package:flutter/material.dart';
+import 'dart:math' as math;
+
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+const _kTransparent = Color(0x00000000);
+const _kBlue = Color(0xFF0000FF);
 
 class MyPainter extends CustomPainter {
   const MyPainter({required this.color});
@@ -33,7 +38,7 @@ class MethodAndArguments {
     if (!(other is MethodAndArguments && other.method == method)) {
       return false;
     }
-    for (int i = 0; i < arguments.length; i++) {
+    for (var i = 0; i < arguments.length; i++) {
       if (arguments[i] != other.arguments[i]) {
         return false;
       }
@@ -53,12 +58,12 @@ void main() {
     testWidgets('matches when the predicate returns true', (WidgetTester tester) async {
       await tester.pumpWidget(
         const CustomPaint(
-          painter: MyPainter(color: Colors.transparent),
+          painter: MyPainter(color: _kTransparent),
           child: SizedBox(width: 50, height: 50),
         ),
       );
 
-      final List<MethodAndArguments> methodsAndArguments = <MethodAndArguments>[];
+      final methodsAndArguments = <MethodAndArguments>[];
 
       expect(
         tester.renderObject(find.byType(CustomPaint)),
@@ -70,7 +75,7 @@ void main() {
 
       expect(methodsAndArguments, <MethodAndArguments>[
         const MethodAndArguments(#save, <dynamic>[]),
-        const MethodAndArguments(#drawColor, <dynamic>[Colors.transparent, BlendMode.color]),
+        const MethodAndArguments(#drawColor, <dynamic>[_kTransparent, BlendMode.color]),
         // The #restore call is never evaluated
       ]);
     });
@@ -78,12 +83,12 @@ void main() {
     testWidgets('fails when the predicate always returns false', (WidgetTester tester) async {
       await tester.pumpWidget(
         const CustomPaint(
-          painter: MyPainter(color: Colors.transparent),
+          painter: MyPainter(color: _kTransparent),
           child: SizedBox(width: 50, height: 50),
         ),
       );
 
-      final List<MethodAndArguments> methodsAndArguments = <MethodAndArguments>[];
+      final methodsAndArguments = <MethodAndArguments>[];
 
       expect(
         tester.renderObject(find.byType(CustomPaint)),
@@ -97,7 +102,7 @@ void main() {
 
       expect(methodsAndArguments, <MethodAndArguments>[
         const MethodAndArguments(#save, <dynamic>[]),
-        const MethodAndArguments(#drawColor, <dynamic>[Colors.transparent, BlendMode.color]),
+        const MethodAndArguments(#drawColor, <dynamic>[_kTransparent, BlendMode.color]),
         const MethodAndArguments(#restore, <dynamic>[]),
       ]);
     });
@@ -105,12 +110,12 @@ void main() {
     testWidgets('fails when the predicate throws', (WidgetTester tester) async {
       await tester.pumpWidget(
         const CustomPaint(
-          painter: MyPainter(color: Colors.transparent),
+          painter: MyPainter(color: _kTransparent),
           child: SizedBox(width: 50, height: 50),
         ),
       );
 
-      final List<MethodAndArguments> methodsAndArguments = <MethodAndArguments>[];
+      final methodsAndArguments = <MethodAndArguments>[];
 
       expect(
         tester.renderObject(find.byType(CustomPaint)),
@@ -130,7 +135,7 @@ void main() {
 
       expect(methodsAndArguments, <MethodAndArguments>[
         const MethodAndArguments(#save, <dynamic>[]),
-        const MethodAndArguments(#drawColor, <dynamic>[Colors.transparent, BlendMode.color]),
+        const MethodAndArguments(#drawColor, <dynamic>[_kTransparent, BlendMode.color]),
         // The #restore call is never evaluated
       ]);
     });
@@ -140,12 +145,12 @@ void main() {
     testWidgets('matches when the predicate always returns true', (WidgetTester tester) async {
       await tester.pumpWidget(
         const CustomPaint(
-          painter: MyPainter(color: Colors.transparent),
+          painter: MyPainter(color: _kTransparent),
           child: SizedBox(width: 50, height: 50),
         ),
       );
 
-      final List<MethodAndArguments> methodsAndArguments = <MethodAndArguments>[];
+      final methodsAndArguments = <MethodAndArguments>[];
 
       expect(
         tester.renderObject(find.byType(CustomPaint)),
@@ -157,7 +162,7 @@ void main() {
 
       expect(methodsAndArguments, <MethodAndArguments>[
         const MethodAndArguments(#save, <dynamic>[]),
-        const MethodAndArguments(#drawColor, <dynamic>[Colors.transparent, BlendMode.color]),
+        const MethodAndArguments(#drawColor, <dynamic>[_kTransparent, BlendMode.color]),
         const MethodAndArguments(#restore, <dynamic>[]),
       ]);
     });
@@ -165,12 +170,12 @@ void main() {
     testWidgets('fails when the predicate returns false', (WidgetTester tester) async {
       await tester.pumpWidget(
         const CustomPaint(
-          painter: MyPainter(color: Colors.transparent),
+          painter: MyPainter(color: _kTransparent),
           child: SizedBox(width: 50, height: 50),
         ),
       );
 
-      final List<MethodAndArguments> methodsAndArguments = <MethodAndArguments>[];
+      final methodsAndArguments = <MethodAndArguments>[];
 
       expect(
         tester.renderObject(find.byType(CustomPaint)),
@@ -185,7 +190,7 @@ void main() {
 
       expect(methodsAndArguments, <MethodAndArguments>[
         const MethodAndArguments(#save, <dynamic>[]),
-        const MethodAndArguments(#drawColor, <dynamic>[Colors.transparent, BlendMode.color]),
+        const MethodAndArguments(#drawColor, <dynamic>[_kTransparent, BlendMode.color]),
         // The #restore call is never evaluated
       ]);
     });
@@ -193,12 +198,12 @@ void main() {
     testWidgets('fails if the predicate ever throws', (WidgetTester tester) async {
       await tester.pumpWidget(
         const CustomPaint(
-          painter: MyPainter(color: Colors.transparent),
+          painter: MyPainter(color: _kTransparent),
           child: SizedBox(width: 50, height: 50),
         ),
       );
 
-      final List<MethodAndArguments> methodsAndArguments = <MethodAndArguments>[];
+      final methodsAndArguments = <MethodAndArguments>[];
 
       expect(
         tester.renderObject(find.byType(CustomPaint)),
@@ -215,9 +220,233 @@ void main() {
 
       expect(methodsAndArguments, <MethodAndArguments>[
         const MethodAndArguments(#save, <dynamic>[]),
-        const MethodAndArguments(#drawColor, <dynamic>[Colors.transparent, BlendMode.color]),
+        const MethodAndArguments(#drawColor, <dynamic>[_kTransparent, BlendMode.color]),
         // The #restore call is never evaluated
       ]);
     });
   });
+
+  group('arc', () {
+    final Rect rect = Offset.zero & const Size.square(50);
+    const double startAngle = math.pi / 4;
+    const double sweepAngle = math.pi / 2;
+    const useCenter = false;
+    final paint = Paint()..color = _kBlue;
+
+    Future<void> pumpPainter(WidgetTester tester) async {
+      await tester.pumpWidget(
+        Center(
+          child: CustomPaint(
+            painter: _ArcPainter(
+              startAngle: startAngle,
+              sweepAngle: sweepAngle,
+              useCenter: useCenter,
+              paint: paint,
+            ),
+            size: rect.size,
+          ),
+        ),
+      );
+    }
+
+    testWidgets('matches when rect is correct', (WidgetTester tester) async {
+      await pumpPainter(tester);
+      expect(tester.renderObject(find.byType(CustomPaint)), paints..arc(rect: rect));
+    });
+
+    testWidgets('does not match when rect is incorrect', (WidgetTester tester) async {
+      await pumpPainter(tester);
+
+      expect(
+        () => expect(
+          tester.renderObject(find.byType(CustomPaint)),
+          paints..arc(rect: rect.deflate(10)),
+        ),
+        throwsA(
+          isA<TestFailure>().having(
+            (TestFailure failure) => failure.message,
+            'message',
+            contains(
+              'It called drawArc with a paint whose rect, '
+              'Rect.fromLTRB(0.0, 0.0, 50.0, 50.0), was not exactly the '
+              'expected rect (Rect.fromLTRB(10.0, 10.0, 40.0, 40.0)).',
+            ),
+          ),
+        ),
+      );
+    });
+
+    testWidgets('matches when startAngle is correct', (WidgetTester tester) async {
+      await pumpPainter(tester);
+      expect(tester.renderObject(find.byType(CustomPaint)), paints..arc(startAngle: startAngle));
+    });
+
+    testWidgets('does not match when startAngle is incorrect', (WidgetTester tester) async {
+      await pumpPainter(tester);
+
+      expect(
+        () => expect(
+          tester.renderObject(find.byType(CustomPaint)),
+          paints..arc(startAngle: startAngle * 2),
+        ),
+        throwsA(
+          isA<TestFailure>().having(
+            (TestFailure failure) => failure.message,
+            'message',
+            contains(
+              'It called drawArc with a start angle, 0.7853981633974483, which '
+              'was not exactly the expected start angle (1.5707963267948966).',
+            ),
+          ),
+        ),
+      );
+    });
+
+    testWidgets('matches when sweepAngle is correct', (WidgetTester tester) async {
+      await pumpPainter(tester);
+      expect(tester.renderObject(find.byType(CustomPaint)), paints..arc(sweepAngle: sweepAngle));
+    });
+
+    testWidgets('does not match when sweepAngle is incorrect', (WidgetTester tester) async {
+      await pumpPainter(tester);
+
+      expect(
+        () => expect(
+          tester.renderObject(find.byType(CustomPaint)),
+          paints..arc(sweepAngle: sweepAngle * 2),
+        ),
+        throwsA(
+          isA<TestFailure>().having(
+            (TestFailure failure) => failure.message,
+            'message',
+            contains(
+              'It called drawArc with a sweep angle, 1.5707963267948966, which '
+              'was not exactly the expected sweep angle (3.141592653589793).',
+            ),
+          ),
+        ),
+      );
+    });
+
+    testWidgets('matches when useCenter is correct', (WidgetTester tester) async {
+      await pumpPainter(tester);
+      expect(tester.renderObject(find.byType(CustomPaint)), paints..arc(useCenter: useCenter));
+    });
+
+    testWidgets('does not match when useCenter is incorrect', (WidgetTester tester) async {
+      await pumpPainter(tester);
+
+      expect(
+        () => expect(
+          tester.renderObject(find.byType(CustomPaint)),
+          paints..arc(useCenter: !useCenter),
+        ),
+        throwsA(
+          isA<TestFailure>().having(
+            (TestFailure failure) => failure.message,
+            'message',
+            contains(
+              'It called drawArc with a useCenter value, false, which was not '
+              'exactly the expected value (true)',
+            ),
+          ),
+        ),
+      );
+    });
+  });
+
+  group('rsuperellipse', () {
+    final rsuperellipse = RSuperellipse.fromRectAndRadius(
+      Offset.zero & const Size.square(50),
+      const Radius.circular(5),
+    );
+    final paint = Paint()..color = _kBlue;
+
+    Future<void> pumpPainter(WidgetTester tester) async {
+      await tester.pumpWidget(
+        Center(
+          child: CustomPaint(
+            painter: _RSuperellipsePainter(rsuperellipse: rsuperellipse, paint: paint),
+            size: rsuperellipse.outerRect.size,
+          ),
+        ),
+      );
+    }
+
+    testWidgets('matches when rsuperellipse is correct', (WidgetTester tester) async {
+      await pumpPainter(tester);
+      expect(
+        tester.renderObject(find.byType(CustomPaint)),
+        paints..rsuperellipse(rsuperellipse: rsuperellipse),
+      );
+    });
+
+    testWidgets('does not match when rsuperellipse is incorrect', (WidgetTester tester) async {
+      await pumpPainter(tester);
+
+      expect(
+        () => expect(
+          tester.renderObject(find.byType(CustomPaint)),
+          paints..rsuperellipse(rsuperellipse: rsuperellipse.deflate(10)),
+        ),
+        throwsA(
+          isA<TestFailure>().having(
+            (TestFailure failure) => failure.message,
+            'message',
+            contains(
+              'It called drawRSuperellipse with a rounded superellipse, '
+              'RSuperellipse.fromLTRBR(0.0, 0.0, 50.0, 50.0, 5.0), which was '
+              'not exactly the expected rounded superellipse '
+              '(RSuperellipse.fromLTRBR(10.0, 10.0, 40.0, 40.0, 0.0))',
+            ),
+          ),
+        ),
+      );
+    });
+  });
+}
+
+class _ArcPainter extends CustomPainter {
+  const _ArcPainter({
+    required this.startAngle,
+    required this.sweepAngle,
+    required this.useCenter,
+    required this._paint,
+  });
+
+  final double startAngle;
+
+  final double sweepAngle;
+
+  final bool useCenter;
+
+  final Paint _paint;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.drawArc(Offset.zero & size, startAngle, sweepAngle, useCenter, _paint);
+  }
+
+  @override
+  bool shouldRepaint(MyPainter oldDelegate) {
+    return true;
+  }
+}
+
+class _RSuperellipsePainter extends CustomPainter {
+  const _RSuperellipsePainter({required this.rsuperellipse, required this._paint});
+
+  final RSuperellipse rsuperellipse;
+
+  final Paint _paint;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.drawRSuperellipse(rsuperellipse, _paint);
+  }
+
+  @override
+  bool shouldRepaint(MyPainter oldDelegate) {
+    return true;
+  }
 }

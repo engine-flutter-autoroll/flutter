@@ -22,6 +22,24 @@ class EmbedderExternalTextureGL : public flutter::Texture {
 
   ~EmbedderExternalTextureGL();
 
+  // |flutter::Texture|
+  void Paint(PaintContext& context,
+             const DlRect& bounds,
+             bool freeze,
+             const DlImageSampling sampling) override;
+
+  // |flutter::Texture|
+  void OnGrContextCreated() override;
+
+  // |flutter::Texture|
+  void OnGrContextDestroyed() override;
+
+  // |flutter::Texture|
+  void MarkNewFrameAvailable() override;
+
+  // |flutter::Texture|
+  void OnTextureUnregistered() override;
+
  private:
   const ExternalTextureCallback& external_texture_callback_;
   sk_sp<DlImage> last_image_;
@@ -38,24 +56,6 @@ class EmbedderExternalTextureGL : public flutter::Texture {
   sk_sp<DlImage> ResolveTextureImpeller(int64_t texture_id,
                                         impeller::AiksContext* aiks_context,
                                         const SkISize& size);
-
-  // |flutter::Texture|
-  void Paint(PaintContext& context,
-             const SkRect& bounds,
-             bool freeze,
-             const DlImageSampling sampling) override;
-
-  // |flutter::Texture|
-  void OnGrContextCreated() override;
-
-  // |flutter::Texture|
-  void OnGrContextDestroyed() override;
-
-  // |flutter::Texture|
-  void MarkNewFrameAvailable() override;
-
-  // |flutter::Texture|
-  void OnTextureUnregistered() override;
 
   FML_DISALLOW_COPY_AND_ASSIGN(EmbedderExternalTextureGL);
 };

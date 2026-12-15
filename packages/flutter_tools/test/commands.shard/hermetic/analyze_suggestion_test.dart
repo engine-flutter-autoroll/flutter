@@ -8,14 +8,15 @@ import 'package:flutter_tools/src/artifacts.dart';
 import 'package:flutter_tools/src/base/file_system.dart';
 import 'package:flutter_tools/src/base/logger.dart';
 import 'package:flutter_tools/src/base/platform.dart';
-import 'package:flutter_tools/src/base/terminal.dart';
+import 'package:flutter_tools/src/cache.dart';
 import 'package:flutter_tools/src/commands/analyze.dart';
 import 'package:flutter_tools/src/project.dart';
 import 'package:flutter_tools/src/project_validator.dart';
 import 'package:flutter_tools/src/project_validator_result.dart';
 
 import '../../src/common.dart';
-import '../../src/context.dart';
+import '../../src/contexts.dart';
+import '../../src/fake_process_manager.dart';
 import '../../src/test_flutter_command_runner.dart';
 
 class ProjectValidatorDummy extends ProjectValidator {
@@ -105,38 +106,50 @@ class ProjectValidatorCrash extends ProjectValidator {
 
 void main() {
   late FileSystem fileSystem;
-  late Terminal terminal;
   late ProcessManager processManager;
   late Platform platform;
 
   group('analyze --suggestions command', () {
     setUp(() {
+      Cache.disableLocking();
       fileSystem = MemoryFileSystem.test();
-      terminal = Terminal.test();
+      fileSystem
+          .directory('/Users/bkonyi/flutter/widget_preview_analysis_server/bin/cache')
+          .createSync(recursive: true);
+      fileSystem.file('pubspec.yaml').writeAsStringSync('''
+name: foo_project
+environment:
+  sdk: ^3.7.0-0
+''');
       processManager = FakeProcessManager.empty();
       platform = FakePlatform();
     });
 
-    testUsingContext('success, error and warning', () async {
-      final BufferLogger loggerTest = BufferLogger.test();
-      final AnalyzeCommand command = AnalyzeCommand(
-        artifacts: Artifacts.test(),
-        fileSystem: fileSystem,
-        logger: loggerTest,
-        platform: platform,
-        terminal: terminal,
-        processManager: processManager,
+    tearDown(() {
+      Cache.enableLocking();
+    });
+
+    test('success, error and warning', () async {
+      final loggerTest = BufferLogger.test();
+      final command = AnalyzeCommand(
         allProjectValidators: <ProjectValidator>[
           ProjectValidatorDummy(),
           ProjectValidatorSecondDummy(),
         ],
         suppressAnalytics: true,
+        context: TestAnalyzeCommandContext(
+          artifacts: Artifacts.test(),
+          fs: fileSystem,
+          logger: loggerTest,
+          platform: platform,
+          processManager: processManager,
+        ),
       );
       final CommandRunner<void> runner = createTestCommandRunner(command);
 
-      await runner.run(<String>['analyze', '--suggestions', './']);
+      await runner.run(<String>['analyze', '--suggestions', '--no-pub', './']);
 
-      const String expected =
+      const expected =
           '\n'
           '┌──────────────────────────────────────────┐\n'
           '│ First Dummy                              │\n'
@@ -151,41 +164,44 @@ void main() {
       expect(loggerTest.statusText, contains(expected));
     });
 
-    testUsingContext('crash', () async {
-      final BufferLogger loggerTest = BufferLogger.test();
-      final AnalyzeCommand command = AnalyzeCommand(
-        artifacts: Artifacts.test(),
-        fileSystem: fileSystem,
-        logger: loggerTest,
-        platform: platform,
-        terminal: terminal,
-        processManager: processManager,
+    test('crash', () async {
+      final loggerTest = BufferLogger.test();
+      final command = AnalyzeCommand(
         allProjectValidators: <ProjectValidator>[ProjectValidatorCrash()],
         suppressAnalytics: true,
+        context: TestAnalyzeCommandContext(
+          artifacts: Artifacts.test(),
+          fs: fileSystem,
+          logger: loggerTest,
+          platform: platform,
+          processManager: processManager,
+        ),
       );
       final CommandRunner<void> runner = createTestCommandRunner(command);
 
-      await runner.run(<String>['analyze', '--suggestions', './']);
+      await runner.run(<String>['analyze', '--suggestions', '--no-pub', './']);
 
-      const String expected = '[☠] Exception: my exception: #0      ProjectValidatorCrash.start';
+      const expected = '[☠] Exception: my exception: #0      ProjectValidatorCrash.start';
 
       expect(loggerTest.statusText, contains(expected));
     });
 
-    testUsingContext('--watch and --suggestions not compatible together', () async {
-      final BufferLogger loggerTest = BufferLogger.test();
-      final AnalyzeCommand command = AnalyzeCommand(
-        artifacts: Artifacts.test(),
-        fileSystem: fileSystem,
-        logger: loggerTest,
-        platform: platform,
-        terminal: terminal,
-        processManager: processManager,
+    test('--watch and --suggestions not compatible together', () async {
+      final loggerTest = BufferLogger.test();
+      final command = AnalyzeCommand(
         allProjectValidators: <ProjectValidator>[],
         suppressAnalytics: true,
+        context: TestAnalyzeCommandContext(
+          artifacts: Artifacts.test(),
+          fs: fileSystem,
+          logger: loggerTest,
+          platform: platform,
+          processManager: processManager,
+        ),
       );
       final CommandRunner<void> runner = createTestCommandRunner(command);
-      Future<void> result() => runner.run(<String>['analyze', '--suggestions', '--watch']);
+      Future<void> result() =>
+          runner.run(<String>['analyze', '--suggestions', '--watch', '--no-pub']);
 
       expect(result, throwsToolExit(message: 'flag --watch is not compatible with --suggestions'));
     });

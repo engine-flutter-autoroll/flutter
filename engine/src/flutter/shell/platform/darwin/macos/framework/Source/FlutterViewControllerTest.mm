@@ -8,8 +8,10 @@
 
 #import <OCMock/OCMock.h>
 
+#include "flutter/common/constants.h"
 #include "flutter/fml/platform/darwin/cf_utils.h"
 #import "flutter/shell/platform/darwin/common/framework/Headers/FlutterBinaryMessenger.h"
+#import "flutter/shell/platform/darwin/common/framework/Headers/FlutterMacros.h"
 #import "flutter/shell/platform/darwin/macos/framework/Headers/FlutterEngine.h"
 #import "flutter/shell/platform/darwin/macos/framework/Source/FlutterDartProject_Internal.h"
 #import "flutter/shell/platform/darwin/macos/framework/Source/FlutterEngineTestUtils.h"
@@ -19,6 +21,8 @@
 #include "flutter/shell/platform/embedder/test_utils/key_codes.g.h"
 #include "flutter/testing/autoreleasepool_test.h"
 #include "flutter/testing/testing.h"
+
+FLUTTER_ASSERT_ARC
 
 #pragma mark - Test Helper Classes
 
@@ -95,6 +99,14 @@ static const FlutterKeyEvent kDefaultFlutterKeyEvent = {};
   self.mouseUpCalled = YES;
 }
 @end
+
+// Matches an encoded JSON message whose content equals that of |expected|.
+static id JSONMessageWithContentOf(NSData* expected) {
+  id expectedContent = [[FlutterJSONMessageCodec sharedInstance] decode:expected];
+  return [OCMArg checkWithBlock:^BOOL(NSData* message) {
+    return [[[FlutterJSONMessageCodec sharedInstance] decode:message] isEqual:expectedContent];
+  }];
+}
 
 @interface FlutterViewControllerTestObjC : NSObject
 - (bool)testKeyEventsAreSentToFramework:(id)mockEngine;
@@ -224,15 +236,27 @@ TEST_F(FlutterViewControllerTest, ReparentsPluginWhenAccessibilityDisabled) {
   window.contentView = viewController.view;
   NSView* dummyView = [[NSView alloc] initWithFrame:CGRectZero];
   [viewController.view addSubview:dummyView];
+
+  NSDictionary* setClientConfig = @{
+    @"viewId" : @(flutter::kFlutterImplicitViewId),
+  };
+  FlutterMethodCall* methodCall =
+      [FlutterMethodCall methodCallWithMethodName:@"TextInput.setClient"
+                                        arguments:@[ @(1), setClientConfig ]];
+  FlutterResult result = ^(id result) {
+  };
+  [engine.textInputPlugin handleMethodCall:methodCall result:result];
+
   // Attaches FlutterTextInputPlugin to the view;
-  [dummyView addSubview:viewController.textInputPlugin];
+  [dummyView addSubview:engine.textInputPlugin];
   // Makes sure the textInputPlugin can be the first responder.
-  EXPECT_TRUE([window makeFirstResponder:viewController.textInputPlugin]);
-  EXPECT_EQ([window firstResponder], viewController.textInputPlugin);
-  EXPECT_FALSE(viewController.textInputPlugin.superview == viewController.view);
+
+  EXPECT_TRUE([window makeFirstResponder:engine.textInputPlugin]);
+  EXPECT_EQ([window firstResponder], engine.textInputPlugin);
+  EXPECT_FALSE(engine.textInputPlugin.superview == viewController.view);
   [viewController onAccessibilityStatusChanged:NO];
   // FlutterView becomes child of view controller
-  EXPECT_TRUE(viewController.textInputPlugin.superview == viewController.view);
+  EXPECT_TRUE(viewController.engine.textInputPlugin.superview == viewController.view);
 }
 
 TEST_F(FlutterViewControllerTest, CanSetMouseTrackingModeBeforeViewLoaded) {
@@ -343,6 +367,10 @@ TEST_F(FlutterViewControllerTest, testViewControllerIsReleased) {
   OCMStub(  // NOLINT(google-objc-avoid-throwing-exception)
       [engineMock binaryMessenger])
       .andReturn(binaryMessengerMock);
+  FlutterKeyboardManager* keyboardManager =
+      [[FlutterKeyboardManager alloc] initWithDelegate:engineMock];
+  OCMStub([engineMock keyboardManager]).andReturn(keyboardManager);
+
   OCMStub([[engineMock ignoringNonObjectArgs] sendKeyEvent:kDefaultFlutterKeyEvent
                                                   callback:nil
                                                   userData:nil])
@@ -367,7 +395,7 @@ TEST_F(FlutterViewControllerTest, testViewControllerIsReleased) {
   @try {
     OCMVerify(  // NOLINT(google-objc-avoid-throwing-exception)
         [binaryMessengerMock sendOnChannel:@"flutter/keyevent"
-                                   message:encodedKeyEvent
+                                   message:JSONMessageWithContentOf(encodedKeyEvent)
                                binaryReply:[OCMArg any]]);
   } @catch (...) {
     return false;
@@ -388,6 +416,10 @@ TEST_F(FlutterViewControllerTest, testViewControllerIsReleased) {
         called = true;
         last_event = *event;
       }));
+  FlutterKeyboardManager* keyboardManager =
+      [[FlutterKeyboardManager alloc] initWithDelegate:engineMock];
+  OCMStub([engineMock keyboardManager]).andReturn(keyboardManager);
+
   FlutterViewController* viewController = [[FlutterViewController alloc] initWithEngine:engineMock
                                                                                 nibName:@""
                                                                                  bundle:nil];
@@ -456,11 +488,24 @@ TEST_F(FlutterViewControllerTest, testViewControllerIsReleased) {
                                                      defer:NO];
   window.contentView = viewController.view;
 
-  [viewController.view addSubview:viewController.textInputPlugin];
+  NSDictionary* setClientConfig = @{
+    @"viewId" : @(flutter::kFlutterImplicitViewId),
+  };
+  FlutterMethodCall* methodCall =
+      [FlutterMethodCall methodCallWithMethodName:@"TextInput.setClient"
+                                        arguments:@[ @(1), setClientConfig ]];
+  FlutterResult result = ^(id result) {
+  };
+  [viewController.engine.textInputPlugin handleMethodCall:methodCall result:result];
+
+  [viewController.engine.textInputPlugin
+      handleMethodCall:[FlutterMethodCall methodCallWithMethodName:@"TextInput.show" arguments:@[]]
+                result:^(id){
+                }];
 
   // Make the textInputPlugin first responder. This should still result in
   // view controller reporting the key event.
-  [window makeFirstResponder:viewController.textInputPlugin];
+  [window makeFirstResponder:viewController.engine.textInputPlugin];
 
   [viewController.view performKeyEquivalent:event];
 
@@ -475,6 +520,9 @@ TEST_F(FlutterViewControllerTest, testViewControllerIsReleased) {
   OCMStub(  // NOLINT(google-objc-avoid-throwing-exception)
       [engineMock binaryMessenger])
       .andReturn(binaryMessengerMock);
+  FlutterKeyboardManager* keyboardManager =
+      [[FlutterKeyboardManager alloc] initWithDelegate:engineMock];
+  OCMStub([engineMock keyboardManager]).andReturn(keyboardManager);
   OCMStub([[engineMock ignoringNonObjectArgs] sendKeyEvent:kDefaultFlutterKeyEvent
                                                   callback:nil
                                                   userData:nil])
@@ -499,7 +547,7 @@ TEST_F(FlutterViewControllerTest, testViewControllerIsReleased) {
   NSEvent* event = [NSEvent eventWithCGEvent:cgEvent];
   OCMExpect(  // NOLINT(google-objc-avoid-throwing-exception)
       [binaryMessengerMock sendOnChannel:@"flutter/keyevent"
-                                 message:encodedKeyEvent
+                                 message:JSONMessageWithContentOf(encodedKeyEvent)
                              binaryReply:[OCMArg any]])
       .andDo((^(NSInvocation* invocation) {
         FlutterBinaryReply handler;
@@ -517,7 +565,7 @@ TEST_F(FlutterViewControllerTest, testViewControllerIsReleased) {
         [responderMock keyDown:[OCMArg any]]);
     OCMVerify(  // NOLINT(google-objc-avoid-throwing-exception)
         [binaryMessengerMock sendOnChannel:@"flutter/keyevent"
-                                   message:encodedKeyEvent
+                                   message:JSONMessageWithContentOf(encodedKeyEvent)
                                binaryReply:[OCMArg any]]);
   } @catch (...) {
     return false;
@@ -549,6 +597,9 @@ TEST_F(FlutterViewControllerTest, testViewControllerIsReleased) {
   OCMStub(  // NOLINT(google-objc-avoid-throwing-exception)
       [engineMock binaryMessenger])
       .andReturn(binaryMessengerMock);
+  FlutterKeyboardManager* keyboardManager =
+      [[FlutterKeyboardManager alloc] initWithDelegate:engineMock];
+  OCMStub([engineMock keyboardManager]).andReturn(keyboardManager);
   OCMStub([[engineMock ignoringNonObjectArgs] sendKeyEvent:kDefaultFlutterKeyEvent
                                                   callback:nil
                                                   userData:nil])
@@ -572,7 +623,7 @@ TEST_F(FlutterViewControllerTest, testViewControllerIsReleased) {
   NSEvent* event = [NSEvent eventWithCGEvent:cgEvent];
   OCMExpect(  // NOLINT(google-objc-avoid-throwing-exception)
       [binaryMessengerMock sendOnChannel:@"flutter/keyevent"
-                                 message:encodedKeyEvent
+                                 message:JSONMessageWithContentOf(encodedKeyEvent)
                              binaryReply:[OCMArg any]])
       .andDo((^(NSInvocation* invocation) {
         FlutterBinaryReply handler;
@@ -588,7 +639,7 @@ TEST_F(FlutterViewControllerTest, testViewControllerIsReleased) {
   @try {
     OCMVerify(  // NOLINT(google-objc-avoid-throwing-exception)
         [binaryMessengerMock sendOnChannel:@"flutter/keyevent"
-                                   message:encodedKeyEvent
+                                   message:JSONMessageWithContentOf(encodedKeyEvent)
                                binaryReply:[OCMArg any]]);
   } @catch (NSException* e) {
     NSLog(@"%@", e.reason);
@@ -602,6 +653,9 @@ TEST_F(FlutterViewControllerTest, testViewControllerIsReleased) {
   OCMStub(  // NOLINT(google-objc-avoid-throwing-exception)
       [engineMock binaryMessenger])
       .andReturn(binaryMessengerMock);
+  FlutterKeyboardManager* keyboardManager =
+      [[FlutterKeyboardManager alloc] initWithDelegate:engineMock];
+  OCMStub([engineMock keyboardManager]).andReturn(keyboardManager);
   OCMStub([[engineMock ignoringNonObjectArgs] sendKeyEvent:kDefaultFlutterKeyEvent
                                                   callback:nil
                                                   userData:nil])
@@ -626,7 +680,7 @@ TEST_F(FlutterViewControllerTest, testViewControllerIsReleased) {
   NSEvent* event = [NSEvent eventWithCGEvent:cgEvent];
   OCMExpect(  // NOLINT(google-objc-avoid-throwing-exception)
       [binaryMessengerMock sendOnChannel:@"flutter/keyevent"
-                                 message:encodedKeyEvent
+                                 message:JSONMessageWithContentOf(encodedKeyEvent)
                              binaryReply:[OCMArg any]])
       .andDo((^(NSInvocation* invocation) {
         FlutterBinaryReply handler;
@@ -644,7 +698,7 @@ TEST_F(FlutterViewControllerTest, testViewControllerIsReleased) {
         never(), [responderMock keyDown:[OCMArg any]]);
     OCMVerify(  // NOLINT(google-objc-avoid-throwing-exception)
         [binaryMessengerMock sendOnChannel:@"flutter/keyevent"
-                                   message:encodedKeyEvent
+                                   message:JSONMessageWithContentOf(encodedKeyEvent)
                                binaryReply:[OCMArg any]]);
   } @catch (...) {
     return false;
@@ -659,6 +713,13 @@ TEST_F(FlutterViewControllerTest, testViewControllerIsReleased) {
       .andReturn(binaryMessengerMock);
   __block bool called = false;
   __block FlutterKeyEvent last_event;
+  __block FlutterKeyboardManager* keyboardManager =
+      [[FlutterKeyboardManager alloc] initWithDelegate:engineMock];
+
+  OCMStub([engineMock keyboardManager]).andDo(^(NSInvocation* invocation) {
+    [invocation setReturnValue:&keyboardManager];
+  });
+
   OCMStub([[engineMock ignoringNonObjectArgs] sendKeyEvent:kDefaultFlutterKeyEvent
                                                   callback:nil
                                                   userData:nil])
@@ -695,7 +756,7 @@ TEST_F(FlutterViewControllerTest, testViewControllerIsReleased) {
   EXPECT_EQ(last_event.type, kFlutterKeyEventTypeDown);
   EXPECT_EQ(last_event.physical, kPhysicalKeyA);
 
-  [viewController onPreEngineRestart];
+  keyboardManager = [[FlutterKeyboardManager alloc] initWithDelegate:engineMock];
 
   called = false;
   [viewController keyDown:keyADown];
@@ -889,7 +950,8 @@ TEST_F(FlutterViewControllerTest, testViewControllerIsReleased) {
   CGEventRef cgEventDiscreteShift =
       CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitPixel, 1, 0);
   CGEventSetType(cgEventDiscreteShift, kCGEventScrollWheel);
-  CGEventSetFlags(cgEventDiscreteShift, kCGEventFlagMaskShift | flutter::kModifierFlagShiftLeft);
+  CGEventSetFlags(cgEventDiscreteShift, static_cast<uint64_t>(kCGEventFlagMaskShift) |
+                                            static_cast<uint64_t>(flutter::kModifierFlagShiftLeft));
   CGEventSetIntegerValueField(cgEventDiscreteShift, kCGScrollWheelEventIsContinuous, 0);
   CGEventSetIntegerValueField(cgEventDiscreteShift, kCGScrollWheelEventDeltaAxis2,
                               0);  // scroll_delta_x
@@ -1086,7 +1148,7 @@ static void SwizzledNoop(id self, SEL _cmd) {}
 // See: https://developer.apple.com/documentation/appkit/nsresponder/1524634-mousedown
 //
 // TODO(cbracken): https://github.com/flutter/flutter/issues/154063
-// Remove this test when we drop support for macOS 12 (Monterey).
+// Remove this test once the minimum supported macOS version is 13.3.1 or later.
 - (bool)testMouseDownUpEventsSentToNextResponder:(id)engineMock {
   if (@available(macOS 13.3.1, *)) {
     // This workaround is disabled for macOS 13.3.1 onwards, since the underlying AppKit bug is
@@ -1138,6 +1200,10 @@ static void SwizzledNoop(id self, SEL _cmd) {}
   // Need to return a real renderer to allow view controller to load.
   FlutterRenderer* renderer_ = [[FlutterRenderer alloc] initWithFlutterEngine:engineMock];
   OCMStub([engineMock renderer]).andReturn(renderer_);
+
+  FlutterKeyboardManager* keyboardManager =
+      [[FlutterKeyboardManager alloc] initWithDelegate:engineMock];
+  OCMStub([engineMock keyboardManager]).andReturn(keyboardManager);
 
   // Capture calls to sendKeyEvent
   __block NSMutableArray<KeyEventWrapper*>* events = [NSMutableArray array];

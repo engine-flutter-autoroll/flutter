@@ -16,9 +16,12 @@ library;
 import 'package:flutter/foundation.dart';
 
 import 'basic.dart';
+import 'container.dart';
+import 'debug.dart';
 import 'focus_manager.dart';
 import 'framework.dart';
 import 'inherited_notifier.dart';
+import 'transitions.dart';
 
 /// A widget that manages a [FocusNode] to allow keyboard focus to be given
 /// to this widget and its descendants.
@@ -129,25 +132,19 @@ class Focus extends StatefulWidget {
     this.parentNode,
     this.autofocus = false,
     this.onFocusChange,
-    FocusOnKeyEventCallback? onKeyEvent,
+    this._onKeyEvent,
     @Deprecated(
       'Use onKeyEvent instead. '
       'This feature was deprecated after v3.18.0-2.0.pre.',
     )
-    FocusOnKeyCallback? onKey,
-    bool? canRequestFocus,
-    bool? skipTraversal,
-    bool? descendantsAreFocusable,
-    bool? descendantsAreTraversable,
+    this._onKey,
+    this._canRequestFocus,
+    this._skipTraversal,
+    this._descendantsAreFocusable,
+    this._descendantsAreTraversable,
     this.includeSemantics = true,
-    String? debugLabel,
-  }) : _onKeyEvent = onKeyEvent,
-       _onKey = onKey,
-       _canRequestFocus = canRequestFocus,
-       _skipTraversal = skipTraversal,
-       _descendantsAreFocusable = descendantsAreFocusable,
-       _descendantsAreTraversable = descendantsAreTraversable,
-       _debugLabel = debugLabel;
+    this._debugLabel,
+  });
 
   /// Creates a Focus widget that uses the given [focusNode] as the source of
   /// truth for attributes on the node, rather than the attributes of this widget.
@@ -286,6 +283,7 @@ class Focus extends StatefulWidget {
   bool get canRequestFocus => _canRequestFocus ?? focusNode?.canRequestFocus ?? true;
   final bool? _canRequestFocus;
 
+  /// {@template flutter.widgets.Focus.skipTraversal}
   /// Sets the [FocusNode.skipTraversal] flag on the focus node so that it won't
   /// be visited by the [FocusTraversalPolicy].
   ///
@@ -295,6 +293,7 @@ class Focus extends StatefulWidget {
   /// This is different from [FocusNode.canRequestFocus] because it only implies
   /// that the widget can't be reached via traversal, not that it can't be
   /// focused. It may still be focused explicitly.
+  /// {@endtemplate}
   bool get skipTraversal => _skipTraversal ?? focusNode?.skipTraversal ?? false;
   final bool? _skipTraversal;
 
@@ -454,10 +453,9 @@ class Focus extends StatefulWidget {
     bool scopeOk = false,
     bool createDependency = true,
   }) {
-    final _FocusInheritedScope? scope =
-        createDependency
-            ? context.dependOnInheritedWidgetOfExactType<_FocusInheritedScope>()
-            : context.getInheritedWidgetOfExactType<_FocusInheritedScope>();
+    final _FocusInheritedScope? scope = createDependency
+        ? context.dependOnInheritedWidgetOfExactType<_FocusInheritedScope>()
+        : context.getInheritedWidgetOfExactType<_FocusInheritedScope>();
 
     return switch (scope?.notifier) {
       null => null,
@@ -721,15 +719,20 @@ class _FocusState extends State<Focus> {
         // node will gain focus and take focus from this widget.
         // TODO(gspencergoog): Allow this to be set on iOS once the issue is
         // addressed: https://github.com/flutter/flutter/issues/150030
-        onFocus:
-            defaultTargetPlatform != TargetPlatform.iOS && _couldRequestFocus
-                ? focusNode.requestFocus
-                : null,
+        onFocus: defaultTargetPlatform != TargetPlatform.iOS && _couldRequestFocus
+            ? focusNode.requestFocus
+            : null,
         focusable: _couldRequestFocus,
-        focused: _hadPrimaryFocus,
+        focused: _couldRequestFocus ? _hadPrimaryFocus : null,
         child: widget.child,
       );
     }
+    assert(() {
+      if (debugPaintFocusBoxes) {
+        child = _DebugFocusBorder(node: focusNode, child: child);
+      }
+      return true;
+    }());
     return _FocusInheritedScope(node: focusNode, child: child);
   }
 }
@@ -895,6 +898,43 @@ class _FocusScopeState extends _FocusState {
       result = Semantics(explicitChildNodes: true, child: result);
     }
     return result;
+  }
+}
+
+/// Wraps a child with a colored border indicating the focus state of the node.
+/// Only used when [debugPaintFocusBoxes] is true.
+class _DebugFocusBorder extends StatelessWidget {
+  const _DebugFocusBorder({required this.node, required this.child});
+
+  final FocusNode node;
+  final Widget child;
+
+  Color get _borderColor {
+    if (node.hasPrimaryFocus) {
+      return const Color(0xF000FF00);
+    } else if (node.hasFocus) {
+      return const Color(0xF00000FF);
+    } else if (!node.canRequestFocus) {
+      return const Color(0xF0FF0000);
+    } else if (node.skipTraversal) {
+      return const Color(0xF0FFFF00);
+    } else {
+      return const Color(0xF000FFFF);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: node,
+      builder: (BuildContext context, _) {
+        return DecoratedBox(
+          decoration: BoxDecoration(border: Border.all(color: _borderColor, width: 3.0)),
+          position: DecorationPosition.foreground,
+          child: child,
+        );
+      },
+    );
   }
 }
 

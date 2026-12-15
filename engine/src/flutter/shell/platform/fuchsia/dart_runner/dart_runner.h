@@ -9,8 +9,8 @@
 #include <lib/fidl/cpp/binding_set.h>
 #include <lib/sys/cpp/component_context.h>
 
-#include "dart_test_component_controller.h"
-#include "runtime/dart/utils/mapped_resource.h"
+#include "flutter/shell/platform/fuchsia/dart_runner/dart_test_component_controller.h"
+#include "flutter/shell/platform/fuchsia/runtime/dart/utils/mapped_resource.h"
 
 namespace dart_runner {
 
@@ -18,6 +18,9 @@ class DartRunner : public fuchsia::component::runner::ComponentRunner {
  public:
   explicit DartRunner(sys::ComponentContext* context);
   ~DartRunner() override;
+
+  void handle_unknown_method(uint64_t ordinal,
+                             bool method_has_response) override;
 
  private:
   // |fuchsia::component::runner::ComponentRunner| implementation:

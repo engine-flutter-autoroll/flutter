@@ -64,7 +64,7 @@ void Canvas::saveLayerWithoutBounds(Dart_Handle paint_objects,
         paint.paint(dl_paint, kSaveLayerWithPaintFlags, DlTileMode::kDecal);
     FML_DCHECK(save_paint);
     TRACE_EVENT0("flutter", "ui.Canvas::saveLayer (Recorded)");
-    builder()->SaveLayer(nullptr, save_paint);
+    builder()->SaveLayer(std::nullopt, save_paint);
   }
 }
 
@@ -174,6 +174,13 @@ void Canvas::clipRect(double left,
 void Canvas::clipRRect(const RRect& rrect, bool doAntiAlias) {
   if (display_list_builder_) {
     builder()->ClipRoundRect(rrect.rrect, DlClipOp::kIntersect, doAntiAlias);
+  }
+}
+
+void Canvas::clipRSuperellipse(const RSuperellipse* rse, bool doAntiAlias) {
+  if (display_list_builder_) {
+    builder()->ClipRoundSuperellipse(rse->rsuperellipse(), DlClipOp::kIntersect,
+                                     doAntiAlias);
   }
 }
 
@@ -295,6 +302,19 @@ void Canvas::drawDRRect(const RRect& outer,
   }
 }
 
+void Canvas::drawRSuperellipse(const RSuperellipse* rse,
+                               Dart_Handle paint_objects,
+                               Dart_Handle paint_data) {
+  Paint paint(paint_objects, paint_data);
+
+  FML_DCHECK(paint.isNotNull());
+  if (display_list_builder_) {
+    DlPaint dl_paint;
+    paint.paint(dl_paint, kDrawDRRectFlags, DlTileMode::kDecal);
+    builder()->DrawRoundSuperellipse(rse->rsuperellipse(), dl_paint);
+  }
+}
+
 void Canvas::drawOval(double left,
                       double top,
                       double right,
@@ -358,15 +378,14 @@ void Canvas::drawArc(double left,
 void Canvas::drawPath(const CanvasPath* path,
                       Dart_Handle paint_objects,
                       Dart_Handle paint_data) {
-  Paint paint(paint_objects, paint_data);
-
-  FML_DCHECK(paint.isNotNull());
   if (!path) {
     Dart_ThrowException(
         ToDart("Canvas.drawPath called with non-genuine Path."));
     return;
   }
   if (display_list_builder_) {
+    Paint paint(paint_objects, paint_data);
+    FML_DCHECK(paint.isNotNull());
     DlPaint dl_paint;
     paint.paint(dl_paint, kDrawPathFlags, DlTileMode::kDecal);
     builder()->DrawPath(path->path(), dl_paint);

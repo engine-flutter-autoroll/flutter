@@ -34,15 +34,16 @@ export 'package:flutter/foundation.dart'
         visibleForTesting;
 export 'package:flutter/foundation.dart'
     show ErrorDescription, ErrorHint, ErrorSummary, FlutterError, debugPrint, debugPrintStack;
-export 'package:flutter/foundation.dart' show ValueChanged, ValueGetter, ValueSetter, VoidCallback;
 export 'package:flutter/foundation.dart' show DiagnosticLevel, DiagnosticsNode;
 export 'package:flutter/foundation.dart' show Key, LocalKey, ValueKey;
+export 'package:flutter/foundation.dart' show ValueChanged, ValueGetter, ValueSetter, VoidCallback;
 export 'package:flutter/rendering.dart'
     show RenderBox, RenderObject, debugDumpLayerTree, debugDumpRenderTree;
 
 // Examples can assume:
 // late BuildContext context;
 // void setState(VoidCallback fn) { }
+// class ExpensiveToConstructClass { }
 // abstract class RenderFrogJar extends RenderObject { }
 // abstract class FrogJar extends RenderObjectWidget { const FrogJar({super.key}); }
 // abstract class FrogJarParentData extends ParentData { late Size size; }
@@ -62,14 +63,14 @@ class _DebugOnly {
   const _DebugOnly();
 }
 
-/// An annotation used by test_analysis package to verify patterns are followed
+/// An annotation used by analyzer plugins to verify patterns are followed
 /// that allow for tree-shaking of both fields and their initializers. This
 /// annotation has no impact on code by itself, but indicates the following pattern
 /// should be followed for a given field:
 ///
 /// ```dart
 /// class Bar {
-///   final Object? bar = kDebugMode ? Object() : null;
+///   late final Object debugOnlyField = ExpensiveToConstructClass();
 /// }
 /// ```
 const _DebugOnly _debugOnly = _DebugOnly();
@@ -106,6 +107,7 @@ class ObjectKey extends LocalKey {
 
   @override
   String toString() {
+    // ignore: flutter_analyzer_plugin/no_runtimetype_in_tostring
     if (runtimeType == ObjectKey) {
       return '[${describeIdentity(value)}]';
     }
@@ -211,7 +213,8 @@ class LabeledGlobalKey<T extends State<StatefulWidget>> extends GlobalKey<T> {
 
   @override
   String toString() {
-    final String label = _debugLabel != null ? ' $_debugLabel' : '';
+    final label = _debugLabel != null ? ' $_debugLabel' : '';
+    // ignore: flutter_analyzer_plugin/no_runtimetype_in_tostring
     if (runtimeType == LabeledGlobalKey) {
       return '[GlobalKey#${shortHash(this)}$label]';
     }
@@ -266,7 +269,7 @@ class GlobalObjectKey<T extends State<StatefulWidget>> extends GlobalKey<T> {
     // The runtimeType string of a GlobalObjectKey() returns 'GlobalObjectKey<State<StatefulWidget>>'
     // because GlobalObjectKey is instantiated to its bounds. To avoid cluttering the output
     // we remove the suffix.
-    const String suffix = '<State<StatefulWidget>>';
+    const suffix = '<State<StatefulWidget>>';
     if (selfType.endsWith(suffix)) {
       selfType = selfType.substring(0, selfType.length - suffix.length);
     }
@@ -309,6 +312,7 @@ class GlobalObjectKey<T extends State<StatefulWidget>> extends GlobalKey<T> {
 ///  * [StatelessWidget], for widgets that always build the same way given a
 ///    particular configuration and ambient state.
 @immutable
+@pragma('track-creation-locations')
 abstract class Widget extends DiagnosticableTree {
   /// Initializes [key] for subclasses.
   const Widget({this.key});
@@ -822,8 +826,6 @@ enum _StateLifecycle {
 /// The signature of [State.setState] functions.
 typedef StateSetter = void Function(VoidCallback fn);
 
-const String _flutterWidgetsLibrary = 'package:flutter/widgets.dart';
-
 /// The logic and internal state for a [StatefulWidget].
 ///
 /// State is information that (1) can be read synchronously when the widget is
@@ -999,9 +1001,11 @@ abstract class State<T extends StatefulWidget> with Diagnosticable {
   /// {@endtemplate}
   ///
   /// You should not use [BuildContext.dependOnInheritedWidgetOfExactType] from this
-  /// method. However, [didChangeDependencies] will be called immediately
-  /// following this method, and [BuildContext.dependOnInheritedWidgetOfExactType] can
-  /// be used there.
+  /// method: the framework calls this method only once for each [State] object
+  /// and does not call it again when an inherited widget changes, so a value
+  /// read here from an inherited widget is never updated. However,
+  /// [didChangeDependencies] will be called immediately following this method,
+  /// and [BuildContext.dependOnInheritedWidgetOfExactType] can be used there.
   ///
   /// Implementations of this method should start with a call to the inherited
   /// method, as in `super.initState()`.
@@ -1009,13 +1013,7 @@ abstract class State<T extends StatefulWidget> with Diagnosticable {
   @mustCallSuper
   void initState() {
     assert(_debugLifecycleState == _StateLifecycle.created);
-    if (kFlutterMemoryAllocationsEnabled) {
-      FlutterMemoryAllocations.instance.dispatchObjectCreated(
-        library: _flutterWidgetsLibrary,
-        className: '$State',
-        object: this,
-      );
-    }
+    assert(debugMaybeDispatchCreated('widgets', 'State', this));
   }
 
   /// Called whenever the widget configuration changes.
@@ -1174,7 +1172,9 @@ abstract class State<T extends StatefulWidget> with Diagnosticable {
             'This error happens if you call setState() on a State object for a widget that '
             'no longer appears in the widget tree (e.g., whose parent widget no longer '
             'includes the widget in its build). This error can occur when code calls '
-            'setState() from a timer or an animation callback.',
+            'setState() from a timer, from an animation callback, or after an '
+            'asynchronous operation (such as an awaited network request or other '
+            'Future) completes after the widget has been removed from the tree.',
           ),
           ErrorHint(
             'The preferred solution is '
@@ -1305,7 +1305,22 @@ abstract class State<T extends StatefulWidget> with Diagnosticable {
   /// {@macro flutter.widgets.State.initState}
   ///
   /// Implementations of this method should end with a call to the inherited
-  /// method, as in `super.dispose()`.
+  /// method, as in `super.dispose()`. The framework does not wait for any
+  /// [Future] returned by this method, and checks that `super.dispose()` was
+  /// called as soon as this method returns, so this method should not be
+  /// asynchronous. Asynchronous cleanup can be started, without being awaited,
+  /// before calling `super.dispose()`. Any such cleanup continues after the
+  /// [State] is unmounted, so it must not access [context] or call [setState]
+  /// after an asynchronous gap, and it should handle its own errors.
+  ///
+  /// {@tool dartpad}
+  /// This example shows a [StatefulWidget] that listens to a [Stream]. Its
+  /// [State] cancels the subscription in [dispose] without awaiting the
+  /// returned [Future], and resubscribes in [didUpdateWidget] when the
+  /// widget is given a different stream.
+  ///
+  /// ** See code in examples/api/lib/widgets/framework/state.dispose.0.dart **
+  /// {@end-tool}
   ///
   /// ## Caveats
   ///
@@ -1345,9 +1360,7 @@ abstract class State<T extends StatefulWidget> with Diagnosticable {
       _debugLifecycleState = _StateLifecycle.defunct;
       return true;
     }());
-    if (kFlutterMemoryAllocationsEnabled) {
-      FlutterMemoryAllocations.instance.dispatchObjectDisposed(object: this);
-    }
+    assert(debugMaybeDispatchDisposed(this));
   }
 
   /// Describes the part of the user interface represented by this widget.
@@ -1484,6 +1497,9 @@ abstract class State<T extends StatefulWidget> with Diagnosticable {
   /// this method because they need to do some expensive work (e.g., network
   /// fetches) when their dependencies change, and that work would be too
   /// expensive to do for every build.
+  ///
+  /// Implementations of this method should start with a call to the inherited
+  /// method, as in `super.didChangeDependencies`.
   @protected
   @mustCallSuper
   void didChangeDependencies() {}
@@ -1508,7 +1524,7 @@ abstract class State<T extends StatefulWidget> with Diagnosticable {
   }
 
   // If @protected State methods are added or removed, the analysis rule should be
-  // updated accordingly (dev/bots/custom_rules/protect_public_state_subtypes.dart)
+  // updated accordingly (dev/flutter_analyzer_plugin/lib/src/rules/protect_public_state_subtypes.dart)
 }
 
 /// A widget that has a child widget provided to it, instead of building a new
@@ -1659,7 +1675,7 @@ abstract class ParentDataWidget<T extends ParentData> extends ProxyWidget {
     assert(T != dynamic);
     assert(T != ParentData);
 
-    final String description =
+    final description =
         'The ParentDataWidget $this wants to apply ParentData of type $T to a RenderObject';
     return <DiagnosticsNode>[
       if (parentData == null)
@@ -1933,9 +1949,10 @@ abstract class RenderObjectWidget extends Widget {
   @protected
   void updateRenderObject(BuildContext context, covariant RenderObject renderObject) {}
 
-  /// A render object previously associated with this widget has been removed
-  /// from the tree. The given [RenderObject] will be of the same type as
-  /// returned by this object's [createRenderObject].
+  /// This method is called when a RenderObject that was previously
+  /// associated with this widget is removed from the render tree.
+  /// The provided [RenderObject] will be of the same type as the one created by
+  /// this widget's [createRenderObject] method.
   @protected
   void didUnmountRenderObject(covariant RenderObject renderObject) {}
 }
@@ -2062,13 +2079,54 @@ abstract class MultiChildRenderObjectWidget extends RenderObjectWidget {
 
 // ELEMENTS
 
-enum _ElementLifecycle { initial, active, inactive, defunct }
+enum _ElementLifecycle {
+  /// The [Element] is created but has not yet been incorporated into the element
+  /// tree.
+  initial,
+
+  /// The [Element] is incorporated into the Element tree, either via
+  /// [Element.mount] or [Element.activate].
+  active,
+
+  /// The previously `active` [Element] is removed from the Element tree via
+  /// [Element.deactivate].
+  ///
+  /// This [Element] may become `active` again if a parent reclaims it using
+  /// a [GlobalKey], or `defunct` if no parent reclaims it at the end of the
+  /// build phase.
+  inactive,
+
+  /// The [Element] encountered an unrecoverable error while being rebuilt when it
+  /// was `active` or while being incorporated in the tree.
+  ///
+  /// This indicates the [Element]'s subtree is in an inconsistent state and must
+  /// not be re-incorporated into the tree again.
+  ///
+  /// When an unrecoverable error is encountered, the framework calls
+  /// [Element.deactivate] on this [Element] and sets its state to `failed`. This
+  /// process is done on a best-effort basis and does not surface any additional
+  /// errors.
+  ///
+  /// This is one of the two final stages of the element lifecycle and is not
+  /// reversible. Reaching this state typically means that a widget implementation
+  /// is throwing unhandled exceptions that need to be properly handled.
+  failed,
+
+  /// The [Element] is disposed and should not be interacted with.
+  ///
+  /// The [Element] must be `inactive` before transitioning into this state,
+  /// and the state transition occurs in [BuildOwner.finalizeTree] which signals
+  /// the end of the build phase.
+  ///
+  /// This is the final stage of the element lifecycle and is not reversible.
+  defunct,
+}
 
 class _InactiveElements {
   bool _locked = false;
   final Set<Element> _elements = HashSet<Element>();
 
-  void _unmount(Element element) {
+  static void _unmount(Element element) {
     assert(element._lifecycleState == _ElementLifecycle.inactive);
     assert(() {
       if (debugPrintGlobalKeyedWidgetLifecycle) {
@@ -2100,8 +2158,12 @@ class _InactiveElements {
 
   static void _deactivateRecursively(Element element) {
     assert(element._lifecycleState == _ElementLifecycle.active);
-    element.deactivate();
-    assert(element._lifecycleState == _ElementLifecycle.inactive);
+    try {
+      element.deactivate();
+    } catch (_) {
+      Element._deactivateFailedSubtreeRecursively(element);
+      rethrow;
+    }
     element.visitChildren(_deactivateRecursively);
     assert(() {
       element.debugDeactivated();
@@ -2113,10 +2175,18 @@ class _InactiveElements {
     assert(!_locked);
     assert(!_elements.contains(element));
     assert(element._parent == null);
-    if (element._lifecycleState == _ElementLifecycle.active) {
-      _deactivateRecursively(element);
+
+    switch (element._lifecycleState) {
+      case _ElementLifecycle.active:
+        _deactivateRecursively(element);
+        // This element is only added to _elements if the whole subtree is
+        // successfully deactivated.
+        _elements.add(element);
+      case _ElementLifecycle.inactive:
+        _elements.add(element);
+      case _ElementLifecycle.initial || _ElementLifecycle.failed || _ElementLifecycle.defunct:
+        assert(false, '$element must not be deactivated when in ${element._lifecycleState} state.');
     }
-    _elements.add(element);
   }
 
   void remove(Element element) {
@@ -2124,7 +2194,7 @@ class _InactiveElements {
     assert(_elements.contains(element));
     assert(element._parent == null);
     _elements.remove(element);
-    assert(element._lifecycleState != _ElementLifecycle.active);
+    assert(element._lifecycleState == _ElementLifecycle.inactive);
   }
 
   bool debugContains(Element element) {
@@ -2168,9 +2238,9 @@ typedef ConditionalElementVisitor = bool Function(Element element);
 /// (And similarly, the parent of any children for [RenderObjectWidget]s.)
 ///
 /// In particular, this means that within a build method, the build context of
-/// the widget of the build method is not the same as the build context of the
-/// widgets returned by that build method. This can lead to some tricky cases.
-/// For example, [Theme.of(context)] looks for the nearest enclosing [Theme] of
+/// the widget which has the build method is not the same as the build context
+/// of the widgets returned by the build method. This can lead to some tricky cases.
+/// For example, [Theme.of] looks for the nearest enclosing [Theme] of
 /// the given build context. If a build method for a widget Q includes a [Theme]
 /// within its returned widget tree, and attempts to use [Theme.of] passing its
 /// own context, the build method for Q will not find that [Theme] object. It
@@ -2369,12 +2439,29 @@ abstract class BuildContext {
   /// [Theme.of].
   ///
   /// This method should not be called from widget constructors or from
-  /// [State.initState] methods, because those methods would not get called
-  /// again if the inherited value were to change. To ensure that the widget
-  /// correctly updates itself when the inherited value changes, only call this
-  /// (directly or indirectly) from build methods, layout and paint callbacks,
-  /// or from [State.didChangeDependencies] (which is called immediately after
-  /// [State.initState]).
+  /// [State.initState] methods. While calling this method effectively registers
+  /// the [BuildContext] as a dependent for future rebuilds, the constructor and
+  /// [State.initState] are lifecycle-locked and only execute once during the
+  /// initial creation of the element.
+  ///
+  /// If an inherited value changes later, the framework will correctly trigger
+  /// the [State.build] method to run again, but it cannot re-run the
+  /// constructor or [State.initState]. Consequently, if any internal variables,
+  /// controllers, or side effects were initialized using a "snapshot" of the
+  /// inherited value in those one-time methods, they will retain their original,
+  /// now-obsolete values. This leads to a state desynchronization where the
+  /// widget's [State.build] method might be using updated data while its
+  /// internal logic remains bound to stale data captured during [State.initState].
+  ///
+  /// To ensure the widget stays in sync, call this (directly or indirectly)
+  /// from build methods, layout and paint callbacks, or from [State.didChangeDependencies].
+  ///
+  /// [State.didChangeDependencies] is called immediately after [State.initState]
+  /// and is re-invoked whenever the inherited widget this context depends on
+  /// changes, until the next time the widget or one of its ancestors is moved
+  /// (for example, because an ancestor is added or removed). This allows the
+  /// [State] to update internal variables or perform initialization logic that
+  /// depends on the inherited value before [State.build] is called.
   ///
   /// This method should not be called from [State.dispose] because the element
   /// tree is no longer stable at that time. To refer to an ancestor from that
@@ -2389,12 +2476,6 @@ abstract class BuildContext {
   /// Calling this method is O(1) with a small constant factor, but will lead to
   /// the widget being rebuilt more often.
   ///
-  /// Once a widget registers a dependency on a particular type by calling this
-  /// method, it will be rebuilt, and [State.didChangeDependencies] will be
-  /// called, whenever changes occur relating to that widget until the next time
-  /// the widget or one of its ancestors is moved (for example, because an
-  /// ancestor is added or removed).
-  ///
   /// The [aspect] parameter is only used when `T` is an
   /// [InheritedWidget] subclasses that supports partial updates, like
   /// [InheritedModel]. It specifies what "aspect" of the inherited
@@ -2405,6 +2486,7 @@ abstract class BuildContext {
   /// Returns the nearest widget of the given [InheritedWidget] subclass `T` or
   /// null if an appropriate ancestor is not found.
   ///
+  /// {@template flutter.widgets.BuildContext.getInheritedWidgetOfExactType}
   /// This method does not introduce a dependency the way that the more typical
   /// [dependOnInheritedWidgetOfExactType] does, so this context will not be
   /// rebuilt if the [InheritedWidget] changes. This function is meant for those
@@ -2421,6 +2503,7 @@ abstract class BuildContext {
   /// that value is not cached and/or reused later.
   ///
   /// Calling this method is O(1) with a small constant factor.
+  /// {@endtemplate}
   T? getInheritedWidgetOfExactType<T extends InheritedWidget>();
 
   /// Obtains the element corresponding to the nearest widget of the given type `T`,
@@ -2707,11 +2790,10 @@ final class BuildScope {
         ErrorDescription('while rebuilding dirty elements'),
         e,
         stack,
-        informationCollector:
-            () => <DiagnosticsNode>[
-              if (kDebugMode) DiagnosticsDebugCreator(DebugCreator(element)),
-              element.describeElement('The element being rebuilt at the time was'),
-            ],
+        informationCollector: () => <DiagnosticsNode>[
+          if (kDebugMode) DiagnosticsDebugCreator(DebugCreator(element)),
+          element.describeElement('The element being rebuilt at the time was'),
+        ],
       );
     }
     if (isTimelineTracked) {
@@ -2755,7 +2837,7 @@ final class BuildScope {
     _dirtyElements.sort(Element._sort);
     _dirtyElementsNeedsResorting = false;
     try {
-      for (int index = 0; index < _dirtyElements.length; index = _dirtyElementIndexAfter(index)) {
+      for (var index = 0; index < _dirtyElements.length; index = _dirtyElementIndexAfter(index)) {
         final Element element = _dirtyElements[index];
         if (identical(element.buildScope, this)) {
           assert(_debugAssertElementInScope(element, debugBuildRoot));
@@ -2909,7 +2991,7 @@ class BuildOwner {
           ErrorHint(
             'If you did not attempt to call scheduleBuildFor() yourself, then this probably '
             'indicates a bug in the widgets framework. Please report it:\n'
-            '  https://github.com/flutter/flutter/issues/new?template=2_bug.yml',
+            '  https://github.com/flutter/flutter/issues/new?template=02_bug.yml',
           ),
         ]);
       }
@@ -2944,7 +3026,7 @@ class BuildOwner {
     buildScope._scheduleBuildFor(element);
     assert(() {
       if (debugPrintScheduleBuildForStacks) {
-        debugPrint("...the build scope's dirty list is now: $buildScope._dirtyElements");
+        debugPrint("...the build scope's dirty list is now: ${buildScope._dirtyElements}");
       }
       return true;
     }());
@@ -3102,21 +3184,21 @@ class BuildOwner {
 
   final Map<GlobalKey, Element> _globalKeyRegistry = <GlobalKey, Element>{};
 
-  // In Profile/Release mode this field is initialized to `null`. The Dart compiler can
-  // eliminate unused fields, but not their initializers.
+  // In Profile/Release mode this field must never be accessed, to allow the
+  // Dart compiler to eliminate the field along with its initializer.
   @_debugOnly
-  final Set<Element>? _debugIllFatedElements = kDebugMode ? HashSet<Element>() : null;
+  late final Set<Element> _debugIllFatedElements = HashSet<Element>();
 
   // This map keeps track which child reserves the global key with the parent.
   // Parent, child -> global key.
   // This provides us a way to remove old reservation while parent rebuilds the
   // child in the same slot.
   //
-  // In Profile/Release mode this field is initialized to `null`. The Dart compiler can
-  // eliminate unused fields, but not their initializers.
+  // In Profile/Release mode this field must never be accessed, to allow the
+  // Dart compiler to eliminate the field along with its initializer.
   @_debugOnly
-  final Map<Element, Map<Element, GlobalKey>>? _debugGlobalKeyReservations =
-      kDebugMode ? <Element, Map<Element, GlobalKey>>{} : null;
+  late final Map<Element, Map<Element, GlobalKey>> _debugGlobalKeyReservations =
+      <Element, Map<Element, GlobalKey>>{};
 
   /// The number of [GlobalKey] instances that are currently associated with
   /// [Element]s that have been built by this build owner.
@@ -3124,7 +3206,7 @@ class BuildOwner {
 
   void _debugRemoveGlobalKeyReservationFor(Element parent, Element child) {
     assert(() {
-      _debugGlobalKeyReservations?[parent]?.remove(child);
+      _debugGlobalKeyReservations[parent]?.remove(child);
       return true;
     }());
   }
@@ -3134,7 +3216,7 @@ class BuildOwner {
       if (_globalKeyRegistry.containsKey(key)) {
         final Element oldElement = _globalKeyRegistry[key]!;
         assert(element.widget.runtimeType != oldElement.widget.runtimeType);
-        _debugIllFatedElements?.add(oldElement);
+        _debugIllFatedElements.add(oldElement);
       }
       return true;
     }());
@@ -3156,16 +3238,17 @@ class BuildOwner {
 
   void _debugReserveGlobalKeyFor(Element parent, Element child, GlobalKey key) {
     assert(() {
-      _debugGlobalKeyReservations?[parent] ??= <Element, GlobalKey>{};
-      _debugGlobalKeyReservations?[parent]![child] = key;
+      final Map<Element, GlobalKey> childToKey = _debugGlobalKeyReservations[parent] ??=
+          <Element, GlobalKey>{};
+      childToKey[child] = key;
       return true;
     }());
   }
 
   void _debugVerifyGlobalKeyReservation() {
     assert(() {
-      final Map<GlobalKey, Element> keyToParent = <GlobalKey, Element>{};
-      _debugGlobalKeyReservations?.forEach((Element parent, Map<Element, GlobalKey> childToKey) {
+      final keyToParent = <GlobalKey, Element>{};
+      _debugGlobalKeyReservations.forEach((Element parent, Map<Element, GlobalKey> childToKey) {
         // We ignore parent that are unmounted or detached.
         if (parent._lifecycleState == _ElementLifecycle.defunct ||
             parent.renderObject?.attached == false) {
@@ -3186,7 +3269,7 @@ class BuildOwner {
           if (keyToParent.containsKey(key) && keyToParent[key] != parent) {
             // We have duplication reservations for the same global key.
             final Element older = keyToParent[key]!;
-            final Element newer = parent;
+            final newer = parent;
             final FlutterError error;
             if (older.toString() != newer.toString()) {
               error = FlutterError.fromParts(<DiagnosticsNode>[
@@ -3233,7 +3316,7 @@ class BuildOwner {
           }
         });
       });
-      _debugGlobalKeyReservations?.clear();
+      _debugGlobalKeyReservations.clear();
       return true;
     }());
   }
@@ -3241,10 +3324,10 @@ class BuildOwner {
   void _debugVerifyIllFatedPopulation() {
     assert(() {
       Map<GlobalKey, Set<Element>>? duplicates;
-      for (final Element element in _debugIllFatedElements ?? const <Element>{}) {
+      for (final Element element in _debugIllFatedElements) {
         if (element._lifecycleState != _ElementLifecycle.defunct) {
           assert(element.widget.key != null);
-          final GlobalKey key = element.widget.key! as GlobalKey;
+          final key = element.widget.key! as GlobalKey;
           assert(_globalKeyRegistry.containsKey(key));
           duplicates ??= <GlobalKey, Set<Element>>{};
           // Uses ordered set to produce consistent error message.
@@ -3253,9 +3336,9 @@ class BuildOwner {
           elements.add(_globalKeyRegistry[key]!);
         }
       }
-      _debugIllFatedElements?.clear();
+      _debugIllFatedElements.clear();
       if (duplicates != null) {
-        final List<DiagnosticsNode> information = <DiagnosticsNode>[];
+        final information = <DiagnosticsNode>[];
         information.add(ErrorSummary('Multiple widgets used the same GlobalKey.'));
         for (final GlobalKey key in duplicates.keys) {
           final Set<Element> elements = duplicates[key]!;
@@ -3319,7 +3402,7 @@ class BuildOwner {
                   keyStringCount[key] = 1;
                 }
               }
-              final List<String> keyLabels = <String>[
+              final keyLabels = <String>[
                 for (final MapEntry<String, int>(:String key, value: int count)
                     in keyStringCount.entries)
                   if (count == 1)
@@ -3339,7 +3422,7 @@ class BuildOwner {
                   elementStringCount[element] = 1;
                 }
               }
-              final List<String> elementLabels = <String>[
+              final elementLabels = <String>[
                 for (final MapEntry<String, int>(key: String element, value: int count)
                     in elementStringCount.entries)
                   if (count == 1)
@@ -3348,17 +3431,17 @@ class BuildOwner {
                     '$element ($count different affected elements had this toString representation)',
               ];
               assert(keyLabels.isNotEmpty);
-              final String the = keys.length == 1 ? ' the' : '';
-              final String s = keys.length == 1 ? '' : 's';
-              final String were = keys.length == 1 ? 'was' : 'were';
-              final String their = keys.length == 1 ? 'its' : 'their';
-              final String respective = elementLabels.length == 1 ? '' : ' respective';
-              final String those = keys.length == 1 ? 'that' : 'those';
-              final String s2 = elementLabels.length == 1 ? '' : 's';
-              final String those2 = elementLabels.length == 1 ? 'that' : 'those';
-              final String they = elementLabels.length == 1 ? 'it' : 'they';
-              final String think = elementLabels.length == 1 ? 'thinks' : 'think';
-              final String are = elementLabels.length == 1 ? 'is' : 'are';
+              final the = keys.length == 1 ? ' the' : '';
+              final s = keys.length == 1 ? '' : 's';
+              final were = keys.length == 1 ? 'was' : 'were';
+              final their = keys.length == 1 ? 'its' : 'their';
+              final respective = elementLabels.length == 1 ? '' : ' respective';
+              final those = keys.length == 1 ? 'that' : 'those';
+              final s2 = elementLabels.length == 1 ? '' : 's';
+              final those2 = elementLabels.length == 1 ? 'that' : 'those';
+              final they = elementLabels.length == 1 ? 'it' : 'they';
+              final think = elementLabels.length == 1 ? 'thinks' : 'think';
+              final are = elementLabels.length == 1 ? 'is' : 'are';
               // TODO(jacobr): make this error more structured to better expose which widgets had problems.
               throw FlutterError.fromParts(<DiagnosticsNode>[
                 ErrorSummary('Duplicate GlobalKey$s detected in widget tree.'),
@@ -3513,13 +3596,7 @@ abstract class Element extends DiagnosticableTree implements BuildContext {
   ///
   /// Typically called by an override of [Widget.createElement].
   Element(Widget widget) : _widget = widget {
-    if (kFlutterMemoryAllocationsEnabled) {
-      FlutterMemoryAllocations.instance.dispatchObjectCreated(
-        library: _flutterWidgetsLibrary,
-        className: '$Element',
-        object: this,
-      );
-    }
+    assert(debugMaybeDispatchCreated('widgets', 'Element', this));
   }
 
   Element? _parent;
@@ -3621,7 +3698,7 @@ abstract class Element extends DiagnosticableTree implements BuildContext {
   /// This getter always returns false in profile and release builds.
   /// See the lifecycle documentation for [Element] for additional information.
   bool get debugIsDefunct {
-    bool isDefunct = false;
+    var isDefunct = false;
     assert(() {
       isDefunct = _lifecycleState == _ElementLifecycle.defunct;
       return true;
@@ -3634,7 +3711,7 @@ abstract class Element extends DiagnosticableTree implements BuildContext {
   /// This getter always returns false in profile and release builds.
   /// See the lifecycle documentation for [Element] for additional information.
   bool get debugIsActive {
-    bool isActive = false;
+    var isActive = false;
     assert(() {
       isActive = _lifecycleState == _ElementLifecycle.active;
       return true;
@@ -3773,8 +3850,8 @@ abstract class Element extends DiagnosticableTree implements BuildContext {
 
   @override
   List<DiagnosticsNode> describeMissingAncestor({required Type expectedAncestorType}) {
-    final List<DiagnosticsNode> information = <DiagnosticsNode>[];
-    final List<Element> ancestors = <Element>[];
+    final information = <DiagnosticsNode>[];
+    final ancestors = <Element>[];
     visitAncestorElements((Element element) {
       ancestors.add(element);
       return true;
@@ -3805,10 +3882,9 @@ abstract class Element extends DiagnosticableTree implements BuildContext {
   static DiagnosticsNode describeElements(String name, Iterable<Element> elements) {
     return DiagnosticsBlock(
       name: name,
-      children:
-          elements
-              .map<DiagnosticsNode>((Element element) => DiagnosticsProperty<Element>('', element))
-              .toList(),
+      children: elements
+          .map<DiagnosticsNode>((Element element) => DiagnosticsProperty<Element>('', element))
+          .toList(),
       allowTruncate: true,
     );
   }
@@ -3950,7 +4026,7 @@ abstract class Element extends DiagnosticableTree implements BuildContext {
 
     final Element newChild;
     if (child != null) {
-      bool hasSameSuperclass = true;
+      var hasSameSuperclass = true;
       // When the type of a widget is changed between Stateful and Stateless via
       // hot reload, the element tree will end up in a partially invalid state.
       // That is, if the widget was a StatefulWidget and is now a StatelessWidget,
@@ -4132,15 +4208,12 @@ abstract class Element extends DiagnosticableTree implements BuildContext {
     // 6. Sync null with any items in the list of keys that are still
     //    mounted.
 
-    int newChildrenTop = 0;
-    int oldChildrenTop = 0;
+    var newChildrenTop = 0;
+    var oldChildrenTop = 0;
     int newChildrenBottom = newWidgets.length - 1;
     int oldChildrenBottom = oldChildren.length - 1;
 
-    final List<Element> newChildren = List<Element>.filled(
-      newWidgets.length,
-      _NullElement.instance,
-    );
+    final newChildren = List<Element>.filled(newWidgets.length, _NullElement.instance);
 
     Element? previousChild;
 
@@ -4152,8 +4225,11 @@ abstract class Element extends DiagnosticableTree implements BuildContext {
       if (oldChild == null || !Widget.canUpdate(oldChild.widget, newWidget)) {
         break;
       }
-      final Element newChild =
-          updateChild(oldChild, newWidget, slotFor(newChildrenTop, previousChild))!;
+      final Element newChild = updateChild(
+        oldChild,
+        newWidget,
+        slotFor(newChildrenTop, previousChild),
+      )!;
       assert(newChild._lifecycleState == _ElementLifecycle.active);
       newChildren[newChildrenTop] = newChild;
       previousChild = newChild;
@@ -4213,8 +4289,11 @@ abstract class Element extends DiagnosticableTree implements BuildContext {
         }
       }
       assert(oldChild == null || Widget.canUpdate(oldChild.widget, newWidget));
-      final Element newChild =
-          updateChild(oldChild, newWidget, slotFor(newChildrenTop, previousChild))!;
+      final Element newChild = updateChild(
+        oldChild,
+        newWidget,
+        slotFor(newChildrenTop, previousChild),
+      )!;
       assert(newChild._lifecycleState == _ElementLifecycle.active);
       assert(
         oldChild == newChild ||
@@ -4240,8 +4319,11 @@ abstract class Element extends DiagnosticableTree implements BuildContext {
       assert(oldChild._lifecycleState == _ElementLifecycle.active);
       final Widget newWidget = newWidgets[newChildrenTop];
       assert(Widget.canUpdate(oldChild.widget, newWidget));
-      final Element newChild =
-          updateChild(oldChild, newWidget, slotFor(newChildrenTop, previousChild))!;
+      final Element newChild = updateChild(
+        oldChild,
+        newWidget,
+        slotFor(newChildrenTop, previousChild),
+      )!;
       assert(newChild._lifecycleState == _ElementLifecycle.active);
       assert(oldChild == newChild || oldChild._lifecycleState != _ElementLifecycle.active);
       newChildren[newChildrenTop] = newChild;
@@ -4341,8 +4423,8 @@ abstract class Element extends DiagnosticableTree implements BuildContext {
     // never updates (the forgotten children are not removed from the tree
     // until the call to update happens)
     assert(() {
-      _debugForgottenChildrenWithGlobalKey?.forEach(_debugRemoveGlobalKeyReservation);
-      _debugForgottenChildrenWithGlobalKey?.clear();
+      _debugForgottenChildrenWithGlobalKey.forEach(_debugRemoveGlobalKeyReservation);
+      _debugForgottenChildrenWithGlobalKey.clear();
       return true;
     }());
     _widget = newWidget;
@@ -4523,39 +4605,32 @@ abstract class Element extends DiagnosticableTree implements BuildContext {
 
     try {
       final Key? key = newWidget.key;
-      if (key is GlobalKey) {
-        final Element? newChild = _retakeInactiveElement(key, newWidget);
-        if (newChild != null) {
-          assert(newChild._parent == null);
-          assert(() {
-            _debugCheckForCycles(newChild);
-            return true;
-          }());
-          try {
-            newChild._activateWithParent(this, newSlot);
-          } catch (_) {
-            // Attempt to do some clean-up if activation fails to leave tree in a reasonable state.
-            try {
-              deactivateChild(newChild);
-            } catch (_) {
-              // Clean-up failed. Only surface original exception.
-            }
-            rethrow;
-          }
-          final Element? updatedChild = updateChild(newChild, newWidget, newSlot);
-          assert(newChild == updatedChild);
-          return updatedChild!;
-        }
-      }
-      final Element newChild = newWidget.createElement();
+      final Element? inactiveChild = key is GlobalKey
+          ? _retakeInactiveElement(key, newWidget)
+          : null;
+      final Element newChild = inactiveChild ?? newWidget.createElement();
       assert(() {
         _debugCheckForCycles(newChild);
         return true;
       }());
-      newChild.mount(this, newSlot);
-      assert(newChild._lifecycleState == _ElementLifecycle.active);
-
-      return newChild;
+      try {
+        if (inactiveChild != null) {
+          assert(inactiveChild._parent == null);
+          inactiveChild._activateWithParent(this, newSlot);
+          final Element? updatedChild = updateChild(inactiveChild, newWidget, newSlot);
+          assert(inactiveChild == updatedChild);
+          return updatedChild!;
+        } else {
+          newChild.mount(this, newSlot);
+          assert(newChild._lifecycleState == _ElementLifecycle.active);
+          return newChild;
+        }
+      } catch (_) {
+        // Attempt to do some clean-up if activation or mount fails
+        // to leave tree in a reasonable state.
+        _deactivateFailedChildSilently(newChild);
+        rethrow;
+      }
     } finally {
       if (isTimelineTracked) {
         FlutterTimeline.finishSync();
@@ -4566,7 +4641,7 @@ abstract class Element extends DiagnosticableTree implements BuildContext {
   void _debugCheckForCycles(Element newChild) {
     assert(newChild._parent == null);
     assert(() {
-      Element node = this;
+      var node = this;
       while (node._parent != null) {
         node = node._parent!;
       }
@@ -4590,6 +4665,7 @@ abstract class Element extends DiagnosticableTree implements BuildContext {
   /// parent proactively calls the old parent's [deactivateChild], first using
   /// [forgetChild] to cause the old parent to update its child model.
   @protected
+  @mustCallSuper
   void deactivateChild(Element child) {
     assert(child._parent == this);
     child._parent = null;
@@ -4605,13 +4681,45 @@ abstract class Element extends DiagnosticableTree implements BuildContext {
     }());
   }
 
+  void _deactivateFailedChildSilently(Element child) {
+    try {
+      child._parent = null;
+      child.detachRenderObject();
+      _deactivateFailedSubtreeRecursively(child);
+    } catch (_) {
+      // Do not rethrow:
+      // The subtree has already thrown a different error and the framework is
+      // cleaning up on a best-effort basis.
+    }
+  }
+
+  // This method calls _ensureDeactivated for the subtree rooted at `element`,
+  // supressing all exceptions thrown.
+  //
+  // This method will attempt to keep doing treewalk even one of the nodes
+  // failed to deactivate.
+  //
+  // The subtree has already thrown a different error and the framework is
+  // cleaning up on a best-effort basis.
+  static void _deactivateFailedSubtreeRecursively(Element element) {
+    try {
+      element.deactivate();
+    } catch (_) {
+      element._ensureDeactivated();
+    }
+    element._lifecycleState = _ElementLifecycle.failed;
+    try {
+      element.visitChildren(_deactivateFailedSubtreeRecursively);
+    } catch (_) {}
+  }
+
   // The children that have been forgotten by forgetChild. This will be used in
   // [update] to remove the global key reservations of forgotten children.
   //
-  // In Profile/Release mode this field is initialized to `null`. The Dart compiler can
-  // eliminate unused fields, but not their initializers.
+  // In Profile/Release mode this field must never be accessed, to allow the
+  // Dart compiler to eliminate the field along with its initializer.
   @_debugOnly
-  final Set<Element>? _debugForgottenChildrenWithGlobalKey = kDebugMode ? HashSet<Element>() : null;
+  late final Set<Element> _debugForgottenChildrenWithGlobalKey = HashSet<Element>();
 
   /// Remove the given child from the element's child list, in preparation for
   /// the child being reused elsewhere in the element tree.
@@ -4637,7 +4745,7 @@ abstract class Element extends DiagnosticableTree implements BuildContext {
     // key duplication that we need to catch.
     assert(() {
       if (child.widget.key is GlobalKey) {
-        _debugForgottenChildrenWithGlobalKey?.add(child);
+        _debugForgottenChildrenWithGlobalKey.add(child);
       }
       return true;
     }());
@@ -4679,6 +4787,7 @@ abstract class Element extends DiagnosticableTree implements BuildContext {
   /// Implementations of this method should start with a call to the inherited
   /// method, as in `super.activate()`.
   @mustCallSuper
+  @visibleForOverriding
   void activate() {
     assert(_lifecycleState == _ElementLifecycle.inactive);
     assert(owner != null);
@@ -4708,18 +4817,34 @@ abstract class Element extends DiagnosticableTree implements BuildContext {
   /// animation frame, if the element has not be reactivated, the framework will
   /// unmount the element.
   ///
-  /// This is (indirectly) called by [deactivateChild].
+  /// In case of an uncaught exception when rebuild a widget subtree, the
+  /// framework also calls this method on the failing subtree to make sure the
+  /// widget tree is in a relatively consistent state. The deactivation of such
+  /// subtrees are performed only on a best-effort basis, and the errors thrown
+  /// during deactivation will not be rethrown.
+  ///
+  /// This is indirectly called by [deactivateChild].
   ///
   /// See the lifecycle documentation for [Element] for additional information.
   ///
   /// Implementations of this method should end with a call to the inherited
   /// method, as in `super.deactivate()`.
   @mustCallSuper
+  @visibleForOverriding
   void deactivate() {
     assert(_lifecycleState == _ElementLifecycle.active);
     assert(_widget != null); // Use the private property to avoid a CastError during hot reload.
-    if (_dependencies?.isNotEmpty ?? false) {
-      for (final InheritedElement dependency in _dependencies!) {
+    _ensureDeactivated();
+  }
+
+  /// Removes dependencies and sets the lifecycle state of this [Element] to
+  /// inactive.
+  ///
+  /// This method is immediately called after [Element.deactivate], even if that
+  /// call throws an exception.
+  void _ensureDeactivated() {
+    if (_dependencies case final Set<InheritedElement> dependencies? when dependencies.isNotEmpty) {
+      for (final dependency in dependencies) {
         dependency.removeDependent(this);
       }
       // For expediency, we don't actually clear the list here, even though it's
@@ -4764,9 +4889,7 @@ abstract class Element extends DiagnosticableTree implements BuildContext {
     assert(_lifecycleState == _ElementLifecycle.inactive);
     assert(_widget != null); // Use the private property to avoid a CastError during hot reload.
     assert(owner != null);
-    if (kFlutterMemoryAllocationsEnabled) {
-      FlutterMemoryAllocations.instance.dispatchObjectDisposed(object: this);
-    }
+    assert(debugMaybeDispatchDisposed(this));
     // Use the private property to avoid a CastError during hot reload.
     final Key? key = _widget?.key;
     if (key is GlobalKey) {
@@ -4986,8 +5109,7 @@ abstract class Element extends DiagnosticableTree implements BuildContext {
 
   @override
   InheritedWidget dependOnInheritedElement(InheritedElement ancestor, {Object? aspect}) {
-    _dependencies ??= HashSet<InheritedElement>();
-    _dependencies!.add(ancestor);
+    (_dependencies ??= HashSet<InheritedElement>()).add(ancestor);
     ancestor.updateDependencies(this, aspect);
     return ancestor.widget as InheritedWidget;
   }
@@ -5053,7 +5175,7 @@ abstract class Element extends DiagnosticableTree implements BuildContext {
       }
       ancestor = ancestor._parent;
     }
-    final StatefulElement? statefulAncestor = ancestor as StatefulElement?;
+    final statefulAncestor = ancestor as StatefulElement?;
     return statefulAncestor?.state as T?;
   }
 
@@ -5136,7 +5258,7 @@ abstract class Element extends DiagnosticableTree implements BuildContext {
   ///
   /// Useful for debugging the source of an element.
   String debugGetCreatorChain(int limit) {
-    final List<String> chain = <String>[];
+    final chain = <String>[];
     Element? node = this;
     while (chain.length < limit && node != null) {
       chain.add(node.toStringShort());
@@ -5153,7 +5275,7 @@ abstract class Element extends DiagnosticableTree implements BuildContext {
   /// Useful for debug display of a tree of Elements with only nodes in the path
   /// from the root to this Element expanded.
   List<Element> debugGetDiagnosticChain() {
-    final List<Element> chain = <Element>[this];
+    final chain = <Element>[this];
     Element? node = _parent;
     while (node != null) {
       chain.add(node);
@@ -5197,18 +5319,17 @@ abstract class Element extends DiagnosticableTree implements BuildContext {
     properties.add(FlagProperty('dirty', value: dirty, ifTrue: 'dirty'));
     final Set<InheritedElement>? deps = _dependencies;
     if (deps != null && deps.isNotEmpty) {
-      final List<InheritedElement> sortedDependencies =
-          deps.toList()..sort(
-            (InheritedElement a, InheritedElement b) =>
-                a.toStringShort().compareTo(b.toStringShort()),
-          );
-      final List<DiagnosticsNode> diagnosticsDependencies =
-          sortedDependencies
-              .map(
-                (InheritedElement element) =>
-                    element.widget.toDiagnosticsNode(style: DiagnosticsTreeStyle.sparse),
-              )
-              .toList();
+      final List<InheritedElement> sortedDependencies = deps.toList()
+        ..sort(
+          (InheritedElement a, InheritedElement b) =>
+              a.toStringShort().compareTo(b.toStringShort()),
+        );
+      final List<DiagnosticsNode> diagnosticsDependencies = sortedDependencies
+          .map(
+            (InheritedElement element) =>
+                element.widget.toDiagnosticsNode(style: DiagnosticsTreeStyle.sparse),
+          )
+          .toList();
       properties.add(
         DiagnosticsProperty<Set<InheritedElement>>(
           'dependencies',
@@ -5221,7 +5342,7 @@ abstract class Element extends DiagnosticableTree implements BuildContext {
 
   @override
   List<DiagnosticsNode> debugDescribeChildren() {
-    final List<DiagnosticsNode> children = <DiagnosticsNode>[];
+    final children = <DiagnosticsNode>[];
     visitChildren((Element child) {
       children.add(child.toDiagnosticsNode());
     });
@@ -5266,7 +5387,7 @@ abstract class Element extends DiagnosticableTree implements BuildContext {
         if (_debugIsDescendantOf(owner!._debugCurrentBuildTarget!)) {
           return true;
         }
-        final List<DiagnosticsNode> information = <DiagnosticsNode>[
+        final information = <DiagnosticsNode>[
           ErrorSummary('setState() or markNeedsBuild() called during build.'),
           ErrorDescription(
             'This ${widget.runtimeType} widget cannot be marked as needing to build because the framework '
@@ -5479,7 +5600,7 @@ class _ElementDiagnosticableTreeNode extends DiagnosticableTreeNode {
   @override
   Map<String, Object?> toJsonMap(DiagnosticsSerializationDelegate delegate) {
     final Map<String, Object?> json = super.toJsonMap(delegate);
-    final Element element = value as Element;
+    final element = value as Element;
     if (!element.debugIsDefunct) {
       json['widgetRuntimeType'] = element.widget.runtimeType.toString();
     }
@@ -5581,7 +5702,7 @@ class ErrorWidget extends LeafRenderObjectWidget {
   static ErrorWidgetBuilder builder = _defaultErrorWidgetBuilder;
 
   static Widget _defaultErrorWidgetBuilder(FlutterErrorDetails details) {
-    String message = '';
+    var message = '';
     assert(() {
       message =
           '${_stringify(details.exception)}\nSee also: https://docs.flutter.dev/testing/errors';
@@ -5724,7 +5845,7 @@ abstract class ComponentElement extends Element {
   @override
   @pragma('vm:notify-debugger-on-exception')
   void performRebuild() {
-    Widget? built;
+    Widget built;
     try {
       assert(() {
         _debugDoingBuild = true;
@@ -5743,8 +5864,9 @@ abstract class ComponentElement extends Element {
           ErrorDescription('building $this'),
           e,
           stack,
-          informationCollector:
-              () => <DiagnosticsNode>[if (kDebugMode) DiagnosticsDebugCreator(DebugCreator(this))],
+          informationCollector: () => <DiagnosticsNode>[
+            if (kDebugMode) DiagnosticsDebugCreator(DebugCreator(this)),
+          ],
         ),
       );
     } finally {
@@ -5761,10 +5883,15 @@ abstract class ComponentElement extends Element {
           ErrorDescription('building $this'),
           e,
           stack,
-          informationCollector:
-              () => <DiagnosticsNode>[if (kDebugMode) DiagnosticsDebugCreator(DebugCreator(this))],
+          informationCollector: () => <DiagnosticsNode>[
+            if (kDebugMode) DiagnosticsDebugCreator(DebugCreator(this)),
+          ],
         ),
       );
+      // _Make sure the old child subtree are deactivated and disposed.
+      try {
+        _child?.deactivate();
+      } catch (_) {}
       _child = updateChild(null, built, slot);
     }
   }
@@ -5937,7 +6064,7 @@ class StatefulElement extends ComponentElement {
   @override
   void unmount() {
     super.unmount();
-    state.dispose();
+    final debugCheckForReturnedFuture = state.dispose() as Object?;
     assert(() {
       if (state._debugLifecycleState == _StateLifecycle.defunct) {
         return true;
@@ -5948,6 +6075,13 @@ class StatefulElement extends ComponentElement {
           'dispose() implementations must always call their superclass dispose() method, to ensure '
           'that all the resources used by the widget are fully released.',
         ),
+        if (debugCheckForReturnedFuture is Future)
+          ErrorHint(
+            '${state.runtimeType}.dispose() returned a Future, but the framework does not await '
+            'dispose(), so super.dispose() must be called synchronously, not after an await. '
+            'Consider making dispose() synchronous and starting any asynchronous cleanup '
+            'without awaiting it.',
+          ),
       ]);
     }());
     state._element = null;
@@ -5967,10 +6101,10 @@ class StatefulElement extends ComponentElement {
           ),
           ErrorDescription(
             'When an inherited widget changes, for example if the value of Theme.of() changes, '
-            "its dependent widgets are rebuilt. If the dependent widget's reference to "
-            'the inherited widget is in a constructor or an initState() method, '
-            'then the rebuilt dependent widget will not reflect the changes in the '
-            'inherited widget.',
+            'its dependent widgets are rebuilt. The framework calls initState() only once for '
+            'each State object and does not call it again for those rebuilds, so a value that '
+            'initState() reads from an inherited widget is never updated when that inherited '
+            'widget changes.',
           ),
           ErrorHint(
             'Typically references to inherited widgets should occur in widget build() methods. Alternatively, '
@@ -6051,7 +6185,7 @@ abstract class ProxyElement extends ComponentElement {
 
   @override
   void update(ProxyWidget newWidget) {
-    final ProxyWidget oldWidget = widget as ProxyWidget;
+    final oldWidget = widget as ProxyWidget;
     assert(widget != newWidget);
     super.update(newWidget);
     assert(widget == newWidget);
@@ -6175,10 +6309,7 @@ class InheritedElement extends ProxyElement {
 
   @override
   void debugDeactivated() {
-    assert(() {
-      assert(_dependents.isEmpty);
-      return true;
-    }());
+    assert(_dependents.isEmpty);
     super.debugDeactivated();
   }
 
@@ -6222,6 +6353,12 @@ class InheritedElement extends ProxyElement {
   /// so that they can selectively rebuild dependents in [notifyDependent].
   ///
   /// This method is typically only called in overrides of [updateDependencies].
+  /// For example, [InheritedModelElement.updateDependencies] calls this method
+  /// to register the initial dependency value for a [dependent], or to replace
+  /// it with an unconditional dependency, and otherwise mutates the existing
+  /// [Set] returned by [getDependencies] in-place without calling this method
+  /// again if the same [dependent] has already been registered by a previous
+  /// call to [updateDependencies].
   ///
   /// See also:
   ///
@@ -6640,10 +6777,10 @@ abstract class RenderObjectElement extends Element {
 
   List<ParentDataElement<ParentData>> _findAncestorParentDataElements() {
     Element? ancestor = _parent;
-    final List<ParentDataElement<ParentData>> result = <ParentDataElement<ParentData>>[];
-    final Set<Type> debugAncestorTypes = <Type>{};
-    final Set<Type> debugParentDataTypes = <Type>{};
-    final List<Type> debugAncestorCulprits = <Type>[];
+    final result = <ParentDataElement<ParentData>>[];
+    final debugAncestorTypes = <Type>{};
+    final debugParentDataTypes = <Type>{};
+    final debugAncestorCulprits = <Type>[];
 
     // More than one ParentDataWidget can contribute ParentData, but there are
     // some constraints.
@@ -6756,6 +6893,7 @@ abstract class RenderObjectElement extends Element {
   }
 
   @override
+  @visibleForOverriding
   void deactivate() {
     super.deactivate();
     assert(
@@ -6766,13 +6904,14 @@ abstract class RenderObjectElement extends Element {
   }
 
   @override
+  @visibleForOverriding
   void unmount() {
     assert(
       !renderObject.debugDisposed!,
       'A RenderObject was disposed prior to its owning element being unmounted: '
       '$renderObject',
     );
-    final RenderObjectWidget oldWidget = widget as RenderObjectWidget;
+    final oldWidget = widget as RenderObjectWidget;
     super.unmount();
     assert(
       !renderObject.attached,
@@ -6785,7 +6924,7 @@ abstract class RenderObjectElement extends Element {
   }
 
   void _updateParentData(ParentDataWidget<ParentData> parentDataWidget) {
-    bool applyParentData = true;
+    var applyParentData = true;
     assert(() {
       try {
         if (!parentDataWidget.debugIsValidRenderObject(renderObject)) {
@@ -6852,7 +6991,7 @@ abstract class RenderObjectElement extends Element {
     _ancestorRenderObjectElement?.insertRenderObjectChild(renderObject, newSlot);
     final List<ParentDataElement<ParentData>> parentDataElements =
         _findAncestorParentDataElements();
-    for (final ParentDataElement<ParentData> parentDataElement in parentDataElements) {
+    for (final parentDataElement in parentDataElements) {
       _updateParentData(parentDataElement.widget as ParentDataWidget<ParentData>);
     }
   }
@@ -6947,7 +7086,6 @@ mixin RootElementMixin on Element {
   /// to [runApp]. The binding is responsible for driving the build pipeline by
   /// calling the build owner's [BuildOwner.buildScope] method. See
   /// [WidgetsBinding.drawFrame].
-  // ignore: use_setters_to_change_properties, (API predates enforcing the lint)
   void assignOwner(BuildOwner owner) {
     _owner = owner;
     _parentBuildScope = BuildScope();
@@ -7031,13 +7169,12 @@ class SingleChildRenderObjectElement extends RenderObjectElement {
   void update(SingleChildRenderObjectWidget newWidget) {
     super.update(newWidget);
     assert(widget == newWidget);
-    _child = updateChild(_child, (widget as SingleChildRenderObjectWidget).child, null);
+    _child = updateChild(_child, newWidget.child, null);
   }
 
   @override
   void insertRenderObjectChild(RenderObject child, Object? slot) {
-    final RenderObjectWithChildMixin<RenderObject> renderObject =
-        this.renderObject as RenderObjectWithChildMixin<RenderObject>;
+    final renderObject = this.renderObject as RenderObjectWithChildMixin<RenderObject>;
     assert(slot == null);
     assert(renderObject.debugValidateChild(child));
     renderObject.child = child;
@@ -7051,8 +7188,7 @@ class SingleChildRenderObjectElement extends RenderObjectElement {
 
   @override
   void removeRenderObjectChild(RenderObject child, Object? slot) {
-    final RenderObjectWithChildMixin<RenderObject> renderObject =
-        this.renderObject as RenderObjectWithChildMixin<RenderObject>;
+    final renderObject = this.renderObject as RenderObjectWithChildMixin<RenderObject>;
     assert(slot == null);
     assert(renderObject.child == child);
     renderObject.child = null;
@@ -7183,14 +7319,13 @@ class MultiChildRenderObjectElement extends RenderObjectElement {
   @override
   void mount(Element? parent, Object? newSlot) {
     super.mount(parent, newSlot);
-    final MultiChildRenderObjectWidget multiChildRenderObjectWidget =
-        widget as MultiChildRenderObjectWidget;
-    final List<Element> children = List<Element>.filled(
+    final multiChildRenderObjectWidget = widget as MultiChildRenderObjectWidget;
+    final children = List<Element>.filled(
       multiChildRenderObjectWidget.children.length,
       _NullElement.instance,
     );
     Element? previousChild;
-    for (int i = 0; i < children.length; i += 1) {
+    for (var i = 0; i < children.length; i += 1) {
       final Element newChild = inflateWidget(
         multiChildRenderObjectWidget.children[i],
         IndexedSlot<Element?>(i, previousChild),
@@ -7204,13 +7339,11 @@ class MultiChildRenderObjectElement extends RenderObjectElement {
   @override
   void update(MultiChildRenderObjectWidget newWidget) {
     super.update(newWidget);
-    final MultiChildRenderObjectWidget multiChildRenderObjectWidget =
-        widget as MultiChildRenderObjectWidget;
     assert(widget == newWidget);
-    assert(!debugChildrenHaveDuplicateKeys(widget, multiChildRenderObjectWidget.children));
+    assert(!debugChildrenHaveDuplicateKeys(widget, newWidget.children));
     _children = updateChildren(
       _children,
-      multiChildRenderObjectWidget.children,
+      newWidget.children,
       forgottenChildren: _forgottenChildren,
     );
     _forgottenChildren.clear();
@@ -7304,7 +7437,7 @@ FlutterErrorDetails _reportException(
   StackTrace? stack, {
   InformationCollector? informationCollector,
 }) {
-  final FlutterErrorDetails details = FlutterErrorDetails(
+  final details = FlutterErrorDetails(
     exception: exception,
     stack: stack,
     library: 'widgets library',

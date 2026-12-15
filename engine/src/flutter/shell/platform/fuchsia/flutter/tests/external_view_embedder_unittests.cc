@@ -27,13 +27,18 @@
 #include "third_party/skia/include/core/SkSize.h"
 #include "third_party/skia/include/core/SkSurface.h"
 
-#include "fakes/scenic/fake_flatland.h"
-#include "fakes/scenic/fake_flatland_types.h"
 #include "flutter/shell/platform/fuchsia/flutter/surface_producer.h"
+#include "flutter/shell/platform/fuchsia/flutter/tests/fakes/scenic/fake_flatland.h"
+#include "flutter/shell/platform/fuchsia/flutter/tests/fakes/scenic/fake_flatland_types.h"
 
 #include "gmock/gmock.h"  // For EXPECT_THAT and matchers
 #include "gtest/gtest.h"
 
+using flutter::DlColor;
+using flutter::DlISize;
+using flutter::DlMatrix;
+using flutter::DlRect;
+using flutter::DlSize;
 using fuchsia::scenic::scheduling::FramePresentedInfo;
 using fuchsia::scenic::scheduling::FuturePresentationTimes;
 using fuchsia::scenic::scheduling::PresentReceivedInfo;
@@ -63,7 +68,7 @@ constexpr static int64_t kImplicitViewId = 0;
 class FakeSurfaceProducerSurface : public SurfaceProducerSurface {
  public:
   explicit FakeSurfaceProducerSurface(
-      fidl::InterfaceRequest<fuchsia::sysmem::BufferCollectionToken>
+      fidl::InterfaceRequest<fuchsia::sysmem2::BufferCollectionToken>
           sysmem_token_request,
       fuchsia::ui::composition::BufferCollectionImportToken buffer_import_token,
       const SkISize& size)
@@ -120,7 +125,7 @@ class FakeSurfaceProducerSurface : public SurfaceProducerSurface {
       const std::function<void(void)>& on_writes_committed) override {}
 
  private:
-  fidl::InterfaceRequest<fuchsia::sysmem::BufferCollectionToken>
+  fidl::InterfaceRequest<fuchsia::sysmem2::BufferCollectionToken>
       sysmem_token_request_;
   fuchsia::ui::composition::BufferCollectionImportToken buffer_import_token_;
   zx::event acquire_fence_;
@@ -151,13 +156,14 @@ class FakeSurfaceProducer : public SurfaceProducer {
       const SkISize& size) override {
     auto [buffer_export_token, buffer_import_token] =
         BufferCollectionTokenPair::New();
-    fuchsia::sysmem::BufferCollectionTokenHandle sysmem_token;
+    fuchsia::sysmem2::BufferCollectionTokenHandle sysmem_token;
     auto sysmem_token_request = sysmem_token.NewRequest();
 
     fuchsia::ui::composition::RegisterBufferCollectionArgs
         buffer_collection_args;
     buffer_collection_args.set_export_token(std::move(buffer_export_token));
-    buffer_collection_args.set_buffer_collection_token(std::move(sysmem_token));
+    buffer_collection_args.set_buffer_collection_token2(
+        std::move(sysmem_token));
     buffer_collection_args.set_usage(
         fuchsia::ui::composition::RegisterBufferCollectionUsage::DEFAULT);
     flatland_allocator_->RegisterBufferCollection(
@@ -324,7 +330,7 @@ fuchsia::ui::composition::OnNextFrameBeginValues WithPresentCredits(
 }
 
 void DrawSimpleFrame(ExternalViewEmbedder& external_view_embedder,
-                     SkISize frame_size,
+                     DlISize frame_size,
                      float frame_dpr,
                      std::function<void(flutter::DlCanvas*)> draw_callback) {
   external_view_embedder.BeginFrame(nullptr, nullptr);
@@ -349,7 +355,7 @@ void DrawSimpleFrame(ExternalViewEmbedder& external_view_embedder,
 
 void DrawFrameWithView(
     ExternalViewEmbedder& external_view_embedder,
-    SkISize frame_size,
+    DlISize frame_size,
     float frame_dpr,
     int view_id,
     flutter::EmbeddedViewParams& view_params,
@@ -522,24 +528,19 @@ TEST_F(ExternalViewEmbedderTest, SimpleScene) {
                              view_ref_clone));
 
   // Draw the scene.  The scene graph shouldn't change yet.
-  const SkISize frame_size_signed = SkISize::Make(512, 512);
+  const DlISize frame_size_signed = DlISize(512, 512);
   const fuchsia::math::SizeU frame_size{
-      static_cast<uint32_t>(frame_size_signed.width()),
-      static_cast<uint32_t>(frame_size_signed.height())};
-  DrawSimpleFrame(external_view_embedder, frame_size_signed, 1.f,
-                  [](flutter::DlCanvas* canvas) {
-                    const SkISize layer_size = canvas->GetBaseLayerSize();
-                    const SkSize canvas_size =
-                        SkSize::Make(layer_size.width(), layer_size.height());
-                    flutter::DlPaint rect_paint;
-                    rect_paint.setColor(flutter::DlColor::kGreen());
-                    canvas->Translate(canvas_size.width() / 4.f,
-                                      canvas_size.height() / 2.f);
-                    canvas->DrawRect(
-                        SkRect::MakeWH(canvas_size.width() / 32.f,
-                                       canvas_size.height() / 32.f),
-                        rect_paint);
-                  });
+      static_cast<uint32_t>(frame_size_signed.width),
+      static_cast<uint32_t>(frame_size_signed.height)};
+  DrawSimpleFrame(
+      external_view_embedder, frame_size_signed, 1.f,
+      [](flutter::DlCanvas* canvas) {
+        const DlSize canvas_size(canvas->GetBaseLayerDimensions());
+        flutter::DlPaint rect_paint;
+        rect_paint.setColor(flutter::DlColor::kGreen());
+        canvas->Translate(canvas_size.width / 4.f, canvas_size.height / 2.f);
+        canvas->DrawRect(DlRect::MakeSize(canvas_size / 32.f), rect_paint);
+      });
   EXPECT_THAT(fake_flatland().graph(),
               IsFlutterGraph(parent_viewport_watcher, viewport_creation_token,
                              view_ref_clone));
@@ -603,20 +604,18 @@ TEST_F(ExternalViewEmbedderTest, SceneWithOneView) {
                              view_ref_clone));
 
   // Create the view before drawing the scene.
-  const SkSize child_view_size_signed = SkSize::Make(256.f, 512.f);
+  const DlSize child_view_size_signed = DlSize(256.f, 512.f);
   const fuchsia::math::SizeU child_view_size{
-      static_cast<uint32_t>(child_view_size_signed.width()),
-      static_cast<uint32_t>(child_view_size_signed.height())};
+      static_cast<uint32_t>(child_view_size_signed.width),
+      static_cast<uint32_t>(child_view_size_signed.height)};
   auto [child_view_token, child_viewport_token] = ViewTokenPair::New();
   const uint32_t child_view_id = child_viewport_token.value.get();
 
-  const int kOpacity = 200;
-  const float kOpacityFloat = 200 / 255.0f;
+  const uint8_t kOpacity = 200u;
+  const float kOpacityFloat = DlColor::toOpacity(kOpacity);
   const fuchsia::math::VecF kScale{3.0f, 4.0f};
 
-  auto matrix = SkMatrix::I();
-  matrix.setScaleX(kScale.x);
-  matrix.setScaleY(kScale.y);
+  DlMatrix matrix = DlMatrix::MakeScale({kScale.x, kScale.y, 1});
 
   auto mutators_stack = flutter::MutatorsStack();
   mutators_stack.PushOpacity(kOpacity);
@@ -643,36 +642,27 @@ TEST_F(ExternalViewEmbedderTest, SceneWithOneView) {
   const float kInvDPR = 1.f / kDPR;
 
   // Draw the scene. The scene graph shouldn't change yet.
-  const SkISize frame_size_signed = SkISize::Make(512, 512);
+  const DlISize frame_size_signed = DlISize(512, 512);
   const fuchsia::math::SizeU frame_size{
-      static_cast<uint32_t>(frame_size_signed.width()),
-      static_cast<uint32_t>(frame_size_signed.height())};
+      static_cast<uint32_t>(frame_size_signed.width),
+      static_cast<uint32_t>(frame_size_signed.height)};
   DrawFrameWithView(
       external_view_embedder, frame_size_signed, kDPR, child_view_id,
       child_view_params,
       [](flutter::DlCanvas* canvas) {
-        const SkISize layer_size = canvas->GetBaseLayerSize();
-        const SkSize canvas_size =
-            SkSize::Make(layer_size.width(), layer_size.height());
+        const DlSize canvas_size(canvas->GetBaseLayerDimensions());
         flutter::DlPaint rect_paint;
         rect_paint.setColor(flutter::DlColor::kGreen());
-        canvas->Translate(canvas_size.width() / 4.f,
-                          canvas_size.height() / 2.f);
-        canvas->DrawRect(SkRect::MakeWH(canvas_size.width() / 32.f,
-                                        canvas_size.height() / 32.f),
-                         rect_paint);
+        canvas->Translate(canvas_size.width / 4.f, canvas_size.height / 2.f);
+        canvas->DrawRect(DlRect::MakeSize(canvas_size / 32.f), rect_paint);
       },
       [](flutter::DlCanvas* canvas) {
-        const SkISize layer_size = canvas->GetBaseLayerSize();
-        const SkSize canvas_size =
-            SkSize::Make(layer_size.width(), layer_size.height());
+        const DlSize canvas_size(canvas->GetBaseLayerDimensions());
         flutter::DlPaint rect_paint;
         rect_paint.setColor(flutter::DlColor::kRed());
-        canvas->Translate(canvas_size.width() * 3.f / 4.f,
-                          canvas_size.height() / 2.f);
-        canvas->DrawRect(SkRect::MakeWH(canvas_size.width() / 32.f,
-                                        canvas_size.height() / 32.f),
-                         rect_paint);
+        canvas->Translate(canvas_size.width * 3.f / 4.f,
+                          canvas_size.height / 2.f);
+        canvas->DrawRect(DlRect::MakeSize(canvas_size / 32.f), rect_paint);
       });
   EXPECT_THAT(fake_flatland().graph(),
               IsFlutterGraph(parent_viewport_watcher, viewport_creation_token,
@@ -741,20 +731,15 @@ TEST_F(ExternalViewEmbedderTest, SceneWithOneView) {
           {kInvDPR, kInvDPR}));
 
   // Draw another frame without the view.  The scene graph shouldn't change yet.
-  DrawSimpleFrame(external_view_embedder, frame_size_signed, 1.f,
-                  [](flutter::DlCanvas* canvas) {
-                    const SkISize layer_size = canvas->GetBaseLayerSize();
-                    const SkSize canvas_size =
-                        SkSize::Make(layer_size.width(), layer_size.height());
-                    flutter::DlPaint rect_paint;
-                    rect_paint.setColor(flutter::DlColor::kGreen());
-                    canvas->Translate(canvas_size.width() / 4.f,
-                                      canvas_size.height() / 2.f);
-                    canvas->DrawRect(
-                        SkRect::MakeWH(canvas_size.width() / 32.f,
-                                       canvas_size.height() / 32.f),
-                        rect_paint);
-                  });
+  DrawSimpleFrame(
+      external_view_embedder, frame_size_signed, 1.f,
+      [](flutter::DlCanvas* canvas) {
+        const DlSize canvas_size(canvas->GetBaseLayerDimensions());
+        flutter::DlPaint rect_paint;
+        rect_paint.setColor(flutter::DlColor::kGreen());
+        canvas->Translate(canvas_size.width / 4.f, canvas_size.height / 2.f);
+        canvas->DrawRect(DlRect::MakeSize(canvas_size / 32.f), rect_paint);
+      });
   EXPECT_THAT(
       fake_flatland().graph(),
       IsFlutterGraph(
@@ -840,32 +825,29 @@ TEST_F(ExternalViewEmbedderTest, SceneWithOneClippedView) {
                              view_ref_clone));
 
   // Create the view before drawing the scene.
-  const SkSize child_view_size_signed = SkSize::Make(256.f, 512.f);
+  const DlSize child_view_size_signed = DlSize(256.f, 512.f);
   const fuchsia::math::SizeU child_view_size{
-      static_cast<uint32_t>(child_view_size_signed.width()),
-      static_cast<uint32_t>(child_view_size_signed.height())};
+      static_cast<uint32_t>(child_view_size_signed.width),
+      static_cast<uint32_t>(child_view_size_signed.height)};
   auto [child_view_token, child_viewport_token] = ViewTokenPair::New();
   const uint32_t child_view_id = child_viewport_token.value.get();
 
-  const int kOpacity = 200;
-  const float kOpacityFloat = 200 / 255.0f;
+  const uint8_t kOpacity = 200u;
+  const float kOpacityFloat = DlColor::toOpacity(kOpacity);
   const fuchsia::math::VecF kScale{3.0f, 4.0f};
   const int kTranslateX = 10;
   const int kTranslateY = 20;
 
-  auto matrix = SkMatrix::I();
-  matrix.setScaleX(kScale.x);
-  matrix.setScaleY(kScale.y);
-  matrix.setTranslateX(kTranslateX);
-  matrix.setTranslateY(kTranslateY);
+  DlMatrix matrix = DlMatrix::MakeTranslation({kTranslateX, kTranslateY}) *
+                    DlMatrix::MakeScale({kScale.x, kScale.y, 1});
 
-  SkRect kClipRect =
-      SkRect::MakeXYWH(30, 40, child_view_size_signed.width() - 50,
-                       child_view_size_signed.height() - 60);
+  DlRect kClipRect = DlRect::MakeXYWH(30, 40, child_view_size_signed.width - 50,
+                                      child_view_size_signed.height - 60);
   fuchsia::math::Rect kClipInMathRect = {
-      static_cast<int32_t>(kClipRect.x()), static_cast<int32_t>(kClipRect.y()),
-      static_cast<int32_t>(kClipRect.width()),
-      static_cast<int32_t>(kClipRect.height())};
+      static_cast<int32_t>(kClipRect.GetX()),
+      static_cast<int32_t>(kClipRect.GetY()),
+      static_cast<int32_t>(kClipRect.GetWidth()),
+      static_cast<int32_t>(kClipRect.GetHeight())};
 
   auto mutators_stack = flutter::MutatorsStack();
   mutators_stack.PushOpacity(kOpacity);
@@ -893,36 +875,27 @@ TEST_F(ExternalViewEmbedderTest, SceneWithOneClippedView) {
   const float kInvDPR = 1.f / kDPR;
 
   // Draw the scene. The scene graph shouldn't change yet.
-  const SkISize frame_size_signed = SkISize::Make(512, 512);
+  const DlISize frame_size_signed = DlISize(512, 512);
   const fuchsia::math::SizeU frame_size{
-      static_cast<uint32_t>(frame_size_signed.width()),
-      static_cast<uint32_t>(frame_size_signed.height())};
+      static_cast<uint32_t>(frame_size_signed.width),
+      static_cast<uint32_t>(frame_size_signed.height)};
   DrawFrameWithView(
       external_view_embedder, frame_size_signed, kDPR, child_view_id,
       child_view_params,
       [](flutter::DlCanvas* canvas) {
-        const SkISize layer_size = canvas->GetBaseLayerSize();
-        const SkSize canvas_size =
-            SkSize::Make(layer_size.width(), layer_size.height());
+        const DlSize canvas_size(canvas->GetBaseLayerDimensions());
         flutter::DlPaint rect_paint;
         rect_paint.setColor(flutter::DlColor::kGreen());
-        canvas->Translate(canvas_size.width() / 4.f,
-                          canvas_size.height() / 2.f);
-        canvas->DrawRect(SkRect::MakeWH(canvas_size.width() / 32.f,
-                                        canvas_size.height() / 32.f),
-                         rect_paint);
+        canvas->Translate(canvas_size.width / 4.f, canvas_size.height / 2.f);
+        canvas->DrawRect(DlRect::MakeSize(canvas_size / 32.f), rect_paint);
       },
       [](flutter::DlCanvas* canvas) {
-        const SkISize layer_size = canvas->GetBaseLayerSize();
-        const SkSize canvas_size =
-            SkSize::Make(layer_size.width(), layer_size.height());
+        const DlSize canvas_size(canvas->GetBaseLayerDimensions());
         flutter::DlPaint rect_paint;
         rect_paint.setColor(flutter::DlColor::kRed());
-        canvas->Translate(canvas_size.width() * 3.f / 4.f,
-                          canvas_size.height() / 2.f);
-        canvas->DrawRect(SkRect::MakeWH(canvas_size.width() / 32.f,
-                                        canvas_size.height() / 32.f),
-                         rect_paint);
+        canvas->Translate(canvas_size.width * 3.f / 4.f,
+                          canvas_size.height / 2.f);
+        canvas->DrawRect(DlRect::MakeSize(canvas_size / 32.f), rect_paint);
       });
   EXPECT_THAT(fake_flatland().graph(),
               IsFlutterGraph(parent_viewport_watcher, viewport_creation_token,
@@ -965,9 +938,7 @@ TEST_F(ExternalViewEmbedderTest, SceneWithOneClippedView) {
 
   // Draw another frame with view, but get rid of the clips this time. This
   // should remove all ClipTransformLayer instances.
-  auto new_matrix = SkMatrix::I();
-  new_matrix.setScaleX(kScale.x);
-  new_matrix.setScaleY(kScale.y);
+  DlMatrix new_matrix = DlMatrix::MakeScale({kScale.x, kScale.y, 1});
   auto new_mutators_stack = flutter::MutatorsStack();
   new_mutators_stack.PushOpacity(kOpacity);
   new_mutators_stack.PushTransform(new_matrix);
@@ -977,28 +948,19 @@ TEST_F(ExternalViewEmbedderTest, SceneWithOneClippedView) {
       external_view_embedder, frame_size_signed, kDPR, child_view_id,
       new_child_view_params,
       [](flutter::DlCanvas* canvas) {
-        const SkISize layer_size = canvas->GetBaseLayerSize();
-        const SkSize canvas_size =
-            SkSize::Make(layer_size.width(), layer_size.height());
+        const DlSize canvas_size(canvas->GetBaseLayerDimensions());
         flutter::DlPaint rect_paint;
         rect_paint.setColor(flutter::DlColor::kGreen());
-        canvas->Translate(canvas_size.width() / 4.f,
-                          canvas_size.height() / 2.f);
-        canvas->DrawRect(SkRect::MakeWH(canvas_size.width() / 32.f,
-                                        canvas_size.height() / 32.f),
-                         rect_paint);
+        canvas->Translate(canvas_size.width / 4.f, canvas_size.height / 2.f);
+        canvas->DrawRect(DlRect::MakeSize(canvas_size / 32.f), rect_paint);
       },
       [](flutter::DlCanvas* canvas) {
-        const SkISize layer_size = canvas->GetBaseLayerSize();
-        const SkSize canvas_size =
-            SkSize::Make(layer_size.width(), layer_size.height());
+        const DlSize canvas_size(canvas->GetBaseLayerDimensions());
         flutter::DlPaint rect_paint;
         rect_paint.setColor(flutter::DlColor::kRed());
-        canvas->Translate(canvas_size.width() * 3.f / 4.f,
-                          canvas_size.height() / 2.f);
-        canvas->DrawRect(SkRect::MakeWH(canvas_size.width() / 32.f,
-                                        canvas_size.height() / 32.f),
-                         rect_paint);
+        canvas->Translate(canvas_size.width * 3.f / 4.f,
+                          canvas_size.height / 2.f);
+        canvas->DrawRect(DlRect::MakeSize(canvas_size / 32.f), rect_paint);
       });
   loop().RunUntilIdle();
   fake_flatland().FireOnNextFrameBeginEvent(WithPresentCredits(1u));
@@ -1033,20 +995,15 @@ TEST_F(ExternalViewEmbedderTest, SceneWithOneClippedView) {
   // Destroy the view and draw another frame without the view.
   external_view_embedder.DestroyView(
       child_view_id, [](fuchsia::ui::composition::ContentId) {});
-  DrawSimpleFrame(external_view_embedder, frame_size_signed, 1.f,
-                  [](flutter::DlCanvas* canvas) {
-                    const SkISize layer_size = canvas->GetBaseLayerSize();
-                    const SkSize canvas_size =
-                        SkSize::Make(layer_size.width(), layer_size.height());
-                    flutter::DlPaint rect_paint;
-                    rect_paint.setColor(flutter::DlColor::kGreen());
-                    canvas->Translate(canvas_size.width() / 4.f,
-                                      canvas_size.height() / 2.f);
-                    canvas->DrawRect(
-                        SkRect::MakeWH(canvas_size.width() / 32.f,
-                                       canvas_size.height() / 32.f),
-                        rect_paint);
-                  });
+  DrawSimpleFrame(
+      external_view_embedder, frame_size_signed, 1.f,
+      [](flutter::DlCanvas* canvas) {
+        const DlSize canvas_size(canvas->GetBaseLayerDimensions());
+        flutter::DlPaint rect_paint;
+        rect_paint.setColor(flutter::DlColor::kGreen());
+        canvas->Translate(canvas_size.width / 4.f, canvas_size.height / 2.f);
+        canvas->DrawRect(DlRect::MakeSize(canvas_size / 32.f), rect_paint);
+      });
   loop().RunUntilIdle();
   EXPECT_THAT(
       fake_flatland().graph(),
@@ -1104,20 +1061,18 @@ TEST_F(ExternalViewEmbedderTest, SceneWithOneView_NoOverlay) {
                              view_ref_clone));
 
   // Create the view before drawing the scene.
-  const SkSize child_view_size_signed = SkSize::Make(256.f, 512.f);
+  const DlSize child_view_size_signed = DlSize(256.f, 512.f);
   const fuchsia::math::SizeU child_view_size{
-      static_cast<uint32_t>(child_view_size_signed.width()),
-      static_cast<uint32_t>(child_view_size_signed.height())};
+      static_cast<uint32_t>(child_view_size_signed.width),
+      static_cast<uint32_t>(child_view_size_signed.height)};
   auto [child_view_token, child_viewport_token] = ViewTokenPair::New();
   const uint32_t child_view_id = child_viewport_token.value.get();
 
-  const int kOpacity = 125;
-  const float kOpacityFloat = 125 / 255.0f;
+  const uint8_t kOpacity = 125u;
+  const float kOpacityFloat = DlColor::toOpacity(kOpacity);
   const fuchsia::math::VecF kScale{2.f, 3.0f};
 
-  auto matrix = SkMatrix::I();
-  matrix.setScaleX(kScale.x);
-  matrix.setScaleY(kScale.y);
+  DlMatrix matrix = DlMatrix::MakeScale({kScale.x, kScale.y, 1});
 
   auto mutators_stack = flutter::MutatorsStack();
   mutators_stack.PushOpacity(kOpacity);
@@ -1131,24 +1086,19 @@ TEST_F(ExternalViewEmbedderTest, SceneWithOneView_NoOverlay) {
          fuchsia::ui::composition::ChildViewWatcherHandle) {});
 
   // Draw the scene.  The scene graph shouldn't change yet.
-  const SkISize frame_size_signed = SkISize::Make(512, 512);
+  const DlISize frame_size_signed = DlISize(512, 512);
   const fuchsia::math::SizeU frame_size{
-      static_cast<uint32_t>(frame_size_signed.width()),
-      static_cast<uint32_t>(frame_size_signed.height())};
+      static_cast<uint32_t>(frame_size_signed.width),
+      static_cast<uint32_t>(frame_size_signed.height)};
   DrawFrameWithView(
       external_view_embedder, frame_size_signed, 1.f, child_view_id,
       child_view_params,
       [](flutter::DlCanvas* canvas) {
-        const SkISize layer_size = canvas->GetBaseLayerSize();
-        const SkSize canvas_size =
-            SkSize::Make(layer_size.width(), layer_size.height());
+        const DlSize canvas_size(canvas->GetBaseLayerDimensions());
         flutter::DlPaint rect_paint;
         rect_paint.setColor(flutter::DlColor::kGreen());
-        canvas->Translate(canvas_size.width() / 4.f,
-                          canvas_size.height() / 2.f);
-        canvas->DrawRect(SkRect::MakeWH(canvas_size.width() / 32.f,
-                                        canvas_size.height() / 32.f),
-                         rect_paint);
+        canvas->Translate(canvas_size.width / 4.f, canvas_size.height / 2.f);
+        canvas->DrawRect(DlRect::MakeSize(canvas_size / 32.f), rect_paint);
       },
       [](flutter::DlCanvas* canvas) {});
   EXPECT_THAT(fake_flatland().graph(),
@@ -1199,20 +1149,15 @@ TEST_F(ExternalViewEmbedderTest, SceneWithOneView_NoOverlay) {
                            kOpacityFloat)}));
 
   // Draw another frame without the view.  The scene graph shouldn't change yet.
-  DrawSimpleFrame(external_view_embedder, frame_size_signed, 1.f,
-                  [](flutter::DlCanvas* canvas) {
-                    const SkISize layer_size = canvas->GetBaseLayerSize();
-                    const SkSize canvas_size =
-                        SkSize::Make(layer_size.width(), layer_size.height());
-                    flutter::DlPaint rect_paint;
-                    rect_paint.setColor(flutter::DlColor::kGreen());
-                    canvas->Translate(canvas_size.width() / 4.f,
-                                      canvas_size.height() / 2.f);
-                    canvas->DrawRect(
-                        SkRect::MakeWH(canvas_size.width() / 32.f,
-                                       canvas_size.height() / 32.f),
-                        rect_paint);
-                  });
+  DrawSimpleFrame(
+      external_view_embedder, frame_size_signed, 1.f,
+      [](flutter::DlCanvas* canvas) {
+        const DlSize canvas_size(canvas->GetBaseLayerDimensions());
+        flutter::DlPaint rect_paint;
+        rect_paint.setColor(flutter::DlColor::kGreen());
+        canvas->Translate(canvas_size.width / 4.f, canvas_size.height / 2.f);
+        canvas->DrawRect(DlRect::MakeSize(canvas_size / 32.f), rect_paint);
+      });
 
   EXPECT_THAT(
       fake_flatland().graph(),
@@ -1298,24 +1243,19 @@ TEST_F(ExternalViewEmbedderTest, SceneWithOneView_DestroyBeforeDrawing) {
          fuchsia::ui::composition::ChildViewWatcherHandle) {});
 
   // Draw the scene without the view. The scene graph shouldn't change yet.
-  const SkISize frame_size_signed = SkISize::Make(512, 512);
+  const DlISize frame_size_signed = DlISize(512, 512);
   const fuchsia::math::SizeU frame_size{
-      static_cast<uint32_t>(frame_size_signed.width()),
-      static_cast<uint32_t>(frame_size_signed.height())};
-  DrawSimpleFrame(external_view_embedder, frame_size_signed, 1.f,
-                  [](flutter::DlCanvas* canvas) {
-                    const SkISize layer_size = canvas->GetBaseLayerSize();
-                    const SkSize canvas_size =
-                        SkSize::Make(layer_size.width(), layer_size.height());
-                    flutter::DlPaint rect_paint;
-                    rect_paint.setColor(flutter::DlColor().kGreen());
-                    canvas->Translate(canvas_size.width() / 4.f,
-                                      canvas_size.height() / 2.f);
-                    canvas->DrawRect(
-                        SkRect::MakeWH(canvas_size.width() / 32.f,
-                                       canvas_size.height() / 32.f),
-                        rect_paint);
-                  });
+      static_cast<uint32_t>(frame_size_signed.width),
+      static_cast<uint32_t>(frame_size_signed.height)};
+  DrawSimpleFrame(
+      external_view_embedder, frame_size_signed, 1.f,
+      [](flutter::DlCanvas* canvas) {
+        const DlSize canvas_size(canvas->GetBaseLayerDimensions());
+        flutter::DlPaint rect_paint;
+        rect_paint.setColor(flutter::DlColor().kGreen());
+        canvas->Translate(canvas_size.width / 4.f, canvas_size.height / 2.f);
+        canvas->DrawRect(DlRect::MakeSize(canvas_size / 32.f), rect_paint);
+      });
 
   // Pump the message loop. The scene updates should propagate to flatland.
   loop().RunUntilIdle();
@@ -1356,24 +1296,19 @@ TEST_F(ExternalViewEmbedderTest, SceneWithOneView_DestroyBeforeDrawing) {
 
   // Draw another frame without the view and change the size. The scene graph
   // shouldn't change yet.
-  const SkISize new_frame_size_signed = SkISize::Make(256, 256);
+  const DlISize new_frame_size_signed = DlISize(256, 256);
   const fuchsia::math::SizeU new_frame_size{
-      static_cast<uint32_t>(new_frame_size_signed.width()),
-      static_cast<uint32_t>(new_frame_size_signed.height())};
-  DrawSimpleFrame(external_view_embedder, new_frame_size_signed, 1.f,
-                  [](flutter::DlCanvas* canvas) {
-                    const SkISize layer_size = canvas->GetBaseLayerSize();
-                    const SkSize canvas_size =
-                        SkSize::Make(layer_size.width(), layer_size.height());
-                    flutter::DlPaint rect_paint;
-                    rect_paint.setColor(flutter::DlColor::kGreen());
-                    canvas->Translate(canvas_size.width() / 4.f,
-                                      canvas_size.height() / 2.f);
-                    canvas->DrawRect(
-                        SkRect::MakeWH(canvas_size.width() / 32.f,
-                                       canvas_size.height() / 32.f),
-                        rect_paint);
-                  });
+      static_cast<uint32_t>(new_frame_size_signed.width),
+      static_cast<uint32_t>(new_frame_size_signed.height)};
+  DrawSimpleFrame(
+      external_view_embedder, new_frame_size_signed, 1.f,
+      [](flutter::DlCanvas* canvas) {
+        const DlSize canvas_size(canvas->GetBaseLayerDimensions());
+        flutter::DlPaint rect_paint;
+        rect_paint.setColor(flutter::DlColor::kGreen());
+        canvas->Translate(canvas_size.width / 4.f, canvas_size.height / 2.f);
+        canvas->DrawRect(DlRect::MakeSize(canvas_size / 32.f), rect_paint);
+      });
   EXPECT_THAT(
       fake_flatland().graph(),
       IsFlutterGraph(
@@ -1450,34 +1385,31 @@ TEST_F(ExternalViewEmbedderTest, SimpleScene_DisjointHitRegions) {
                              view_ref_clone));
 
   // Draw the scene.  The scene graph shouldn't change yet.
-  const SkISize frame_size_signed = SkISize::Make(512, 512);
+  const DlISize frame_size_signed = DlISize(512, 512);
   const fuchsia::math::SizeU frame_size{
-      static_cast<uint32_t>(frame_size_signed.width()),
-      static_cast<uint32_t>(frame_size_signed.height())};
-  DrawSimpleFrame(
-      external_view_embedder, frame_size_signed, 1.f,
-      [](flutter::DlCanvas* canvas) {
-        const SkISize layer_size = canvas->GetBaseLayerSize();
-        const SkSize canvas_size =
-            SkSize::Make(layer_size.width(), layer_size.height());
+      static_cast<uint32_t>(frame_size_signed.width),
+      static_cast<uint32_t>(frame_size_signed.height)};
+  DrawSimpleFrame(external_view_embedder, frame_size_signed, 1.f,
+                  [](flutter::DlCanvas* canvas) {
+                    const DlSize canvas_size(canvas->GetBaseLayerDimensions());
 
-        SkRect paint_region_1, paint_region_2;
+                    DlRect paint_region_1, paint_region_2;
 
-        paint_region_1 = SkRect::MakeXYWH(
-            canvas_size.width() / 4.f, canvas_size.height() / 2.f,
-            canvas_size.width() / 32.f, canvas_size.height() / 32.f);
+                    paint_region_1 = DlRect::MakeXYWH(
+                        canvas_size.width / 4.f, canvas_size.height / 2.f,
+                        canvas_size.width / 32.f, canvas_size.height / 32.f);
 
-        flutter::DlPaint rect_paint;
-        rect_paint.setColor(flutter::DlColor::kGreen());
-        canvas->DrawRect(paint_region_1, rect_paint);
+                    flutter::DlPaint rect_paint;
+                    rect_paint.setColor(flutter::DlColor::kGreen());
+                    canvas->DrawRect(paint_region_1, rect_paint);
 
-        paint_region_2 = SkRect::MakeXYWH(
-            canvas_size.width() * 3.f / 4.f, canvas_size.height() / 2.f,
-            canvas_size.width() / 32.f, canvas_size.height() / 32.f);
+                    paint_region_2 = DlRect::MakeXYWH(
+                        canvas_size.width * 3.f / 4.f, canvas_size.height / 2.f,
+                        canvas_size.width / 32.f, canvas_size.height / 32.f);
 
-        rect_paint.setColor(flutter::DlColor::kRed());
-        canvas->DrawRect(paint_region_2, rect_paint);
-      });
+                    rect_paint.setColor(flutter::DlColor::kRed());
+                    canvas->DrawRect(paint_region_2, rect_paint);
+                  });
   EXPECT_THAT(fake_flatland().graph(),
               IsFlutterGraph(parent_viewport_watcher, viewport_creation_token,
                              view_ref_clone));
@@ -1552,30 +1484,28 @@ TEST_F(ExternalViewEmbedderTest, SimpleScene_OverlappingHitRegions) {
                              view_ref_clone));
 
   // Draw the scene.  The scene graph shouldn't change yet.
-  const SkISize frame_size_signed = SkISize::Make(512, 512);
+  const DlISize frame_size_signed = DlISize(512, 512);
   const fuchsia::math::SizeU frame_size{
-      static_cast<uint32_t>(frame_size_signed.width()),
-      static_cast<uint32_t>(frame_size_signed.height())};
+      static_cast<uint32_t>(frame_size_signed.width),
+      static_cast<uint32_t>(frame_size_signed.height)};
   DrawSimpleFrame(
       external_view_embedder, frame_size_signed, 1.f,
       [](flutter::DlCanvas* canvas) {
-        const SkISize layer_size = canvas->GetBaseLayerSize();
-        const SkSize canvas_size =
-            SkSize::Make(layer_size.width(), layer_size.height());
+        const DlSize canvas_size(canvas->GetBaseLayerDimensions());
 
-        SkRect paint_region_1, paint_region_2;
+        DlRect paint_region_1, paint_region_2;
 
-        paint_region_1 = SkRect::MakeXYWH(
-            canvas_size.width() / 4.f, canvas_size.height() / 2.f,
-            3.f * canvas_size.width() / 8.f, canvas_size.height() / 4.f);
+        paint_region_1 = DlRect::MakeXYWH(
+            canvas_size.width / 4.f, canvas_size.height / 2.f,
+            3.f * canvas_size.width / 8.f, canvas_size.height / 4.f);
 
         flutter::DlPaint rect_paint;
         rect_paint.setColor(flutter::DlColor::kGreen());
         canvas->DrawRect(paint_region_1, rect_paint);
 
-        paint_region_2 = SkRect::MakeXYWH(
-            canvas_size.width() * 3.f / 8.f, canvas_size.height() / 2.f,
-            3.f * canvas_size.width() / 8.f, canvas_size.height() / 4.f);
+        paint_region_2 = DlRect::MakeXYWH(
+            canvas_size.width * 3.f / 8.f, canvas_size.height / 2.f,
+            3.f * canvas_size.width / 8.f, canvas_size.height / 4.f);
 
         rect_paint.setColor(flutter::DlColor::kRed());
         canvas->DrawRect(paint_region_2, rect_paint);
@@ -1645,20 +1575,18 @@ TEST_F(ExternalViewEmbedderTest, ViewportCoveredWithInputInterceptor) {
                              view_ref_clone, {IsInputShield()}));
 
   // Create the view before drawing the scene.
-  const SkSize child_view_size_signed = SkSize::Make(256.f, 512.f);
+  const DlSize child_view_size_signed = DlSize(256.f, 512.f);
   const fuchsia::math::SizeU child_view_size{
-      static_cast<uint32_t>(child_view_size_signed.width()),
-      static_cast<uint32_t>(child_view_size_signed.height())};
+      static_cast<uint32_t>(child_view_size_signed.width),
+      static_cast<uint32_t>(child_view_size_signed.height)};
   auto [child_view_token, child_viewport_token] = ViewTokenPair::New();
   const uint32_t child_view_id = child_viewport_token.value.get();
 
-  const int kOpacity = 200;
-  const float kOpacityFloat = 200 / 255.0f;
+  const uint8_t kOpacity = 200u;
+  const float kOpacityFloat = DlColor::toOpacity(kOpacity);
   const fuchsia::math::VecF kScale{3.0f, 4.0f};
 
-  auto matrix = SkMatrix::I();
-  matrix.setScaleX(kScale.x);
-  matrix.setScaleY(kScale.y);
+  DlMatrix matrix = DlMatrix::MakeScale({kScale.x, kScale.y, 1});
 
   auto mutators_stack = flutter::MutatorsStack();
   mutators_stack.PushOpacity(kOpacity);
@@ -1685,37 +1613,27 @@ TEST_F(ExternalViewEmbedderTest, ViewportCoveredWithInputInterceptor) {
   const float kInvDPR = 1.f / kDPR;
 
   // Draw the scene. The scene graph shouldn't change yet.
-  const SkISize frame_size_signed = SkISize::Make(512, 512);
+  const DlISize frame_size_signed = DlISize(512, 512);
   const fuchsia::math::SizeU frame_size{
-      static_cast<uint32_t>(frame_size_signed.width()),
-      static_cast<uint32_t>(frame_size_signed.height())};
-  DrawFrameWithView(
-      external_view_embedder, frame_size_signed, kDPR, child_view_id,
-      child_view_params,
-      [](flutter::DlCanvas* canvas) {
-        const SkISize layer_size = canvas->GetBaseLayerSize();
-        const SkSize canvas_size =
-            SkSize::Make(layer_size.width(), layer_size.height());
-        flutter::DlPaint rect_paint;
-        rect_paint.setColor(flutter::DlColor::kGreen());
-        canvas->Translate(canvas_size.width() / 4.f,
-                          canvas_size.height() / 2.f);
-        canvas->DrawRect(SkRect::MakeWH(canvas_size.width() / 32.f,
-                                        canvas_size.height() / 32.f),
-                         rect_paint);
-      },
-      [](flutter::DlCanvas* canvas) {
-        const SkISize layer_size = canvas->GetBaseLayerSize();
-        const SkSize canvas_size =
-            SkSize::Make(layer_size.width(), layer_size.height());
-        flutter::DlPaint rect_paint;
-        rect_paint.setColor(flutter::DlColor::kRed());
-        canvas->Translate(canvas_size.width() * 3.f / 4.f,
-                          canvas_size.height() / 2.f);
-        canvas->DrawRect(SkRect::MakeWH(canvas_size.width() / 32.f,
-                                        canvas_size.height() / 32.f),
-                         rect_paint);
-      });
+      static_cast<uint32_t>(frame_size_signed.width),
+      static_cast<uint32_t>(frame_size_signed.height)};
+  auto background_draw_callback = [](flutter::DlCanvas* canvas) {
+    const DlSize canvas_size(canvas->GetBaseLayerDimensions());
+    flutter::DlPaint rect_paint;
+    rect_paint.setColor(flutter::DlColor::kGreen());
+    canvas->Translate(canvas_size.width / 4.f, canvas_size.height / 2.f);
+    canvas->DrawRect(DlRect::MakeSize(canvas_size / 32.f), rect_paint);
+  };
+  auto overlay_draw_callback = [](flutter::DlCanvas* canvas) {
+    const DlSize canvas_size(canvas->GetBaseLayerDimensions());
+    flutter::DlPaint rect_paint;
+    rect_paint.setColor(flutter::DlColor::kRed());
+    canvas->Translate(canvas_size.width * 3.f / 4.f, canvas_size.height / 2.f);
+    canvas->DrawRect(DlRect::MakeSize(canvas_size / 32.f), rect_paint);
+  };
+  DrawFrameWithView(external_view_embedder, frame_size_signed, kDPR,
+                    child_view_id, child_view_params, background_draw_callback,
+                    overlay_draw_callback);
   EXPECT_THAT(fake_flatland().graph(),
               IsFlutterGraph(parent_viewport_watcher, viewport_creation_token,
                              view_ref_clone, {IsInputShield()}));
@@ -1752,6 +1670,82 @@ TEST_F(ExternalViewEmbedderTest, ViewportCoveredWithInputInterceptor) {
                    fuchsia::ui::composition::HitTestInteraction::DEFAULT)}),
            IsInputShield()},
           {kInvDPR, kInvDPR}));
+}
+
+TEST_F(ExternalViewEmbedderTest, ViewportWithoutInputInterceptorWhenFlagFalse) {
+  fuchsia::ui::composition::ParentViewportWatcherPtr parent_viewport_watcher;
+  fuchsia::ui::views::ViewportCreationToken viewport_creation_token;
+  fuchsia::ui::views::ViewCreationToken view_creation_token;
+  fuchsia::ui::views::ViewRef view_ref_clone;
+  auto view_creation_token_status = zx::channel::create(
+      0u, &viewport_creation_token.value, &view_creation_token.value);
+  ASSERT_EQ(view_creation_token_status, ZX_OK);
+
+  fuchsia::ui::views::ViewRefControl view_ref_control;
+  fuchsia::ui::views::ViewRef view_ref;
+  auto status = zx::eventpair::create(
+      /*options*/ 0u, &view_ref_control.reference, &view_ref.reference);
+  ASSERT_EQ(status, ZX_OK);
+  view_ref_control.reference.replace(
+      ZX_DEFAULT_EVENTPAIR_RIGHTS & (~ZX_RIGHT_DUPLICATE),
+      &view_ref_control.reference);
+  view_ref.reference.replace(ZX_RIGHTS_BASIC, &view_ref.reference);
+  view_ref.Clone(&view_ref_clone);
+
+  // Create the `ExternalViewEmbedder` with `intercept_all_input = false` and
+  // verify that SetInfiniteHitRegion (IsInputShield) is NOT installed.
+  ExternalViewEmbedder external_view_embedder(
+      std::move(view_creation_token),
+      fuchsia::ui::views::ViewIdentityOnCreation{
+          .view_ref = std::move(view_ref),
+          .view_ref_control = std::move(view_ref_control),
+      },
+      fuchsia::ui::composition::ViewBoundProtocols{},
+      parent_viewport_watcher.NewRequest(), flatland_connection(),
+      fake_surface_producer(),
+      /*intercept_all_input=*/false);
+  flatland_connection()->Present();
+  loop().RunUntilIdle();
+  fake_flatland().FireOnNextFrameBeginEvent(WithPresentCredits(1u));
+  loop().RunUntilIdle();
+
+  // Root transform should have no children (no input shield).
+  EXPECT_THAT(fake_flatland().graph(),
+              IsFlutterGraph(parent_viewport_watcher, viewport_creation_token,
+                             view_ref_clone, /*layers=*/{}));
+
+  const DlISize frame_size_signed = DlISize(512, 512);
+  const fuchsia::math::SizeU frame_size{
+      static_cast<uint32_t>(frame_size_signed.width),
+      static_cast<uint32_t>(frame_size_signed.height)};
+  DrawSimpleFrame(
+      external_view_embedder, frame_size_signed, 1.f,
+      [](flutter::DlCanvas* canvas) {
+        const DlSize canvas_size(canvas->GetBaseLayerDimensions());
+        flutter::DlPaint rect_paint;
+        rect_paint.setColor(flutter::DlColor::kGreen());
+        canvas->Translate(canvas_size.width / 4.f, canvas_size.height / 2.f);
+        canvas->DrawRect(DlRect::MakeSize(canvas_size / 32.f), rect_paint);
+      });
+  loop().RunUntilIdle();
+  fake_flatland().FireOnNextFrameBeginEvent(WithPresentCredits(1u));
+  loop().RunUntilIdle();
+
+  // Only the painted image layer should be in the scene graph; no input shield.
+  EXPECT_THAT(
+      fake_flatland().graph(),
+      IsFlutterGraph(
+          parent_viewport_watcher, viewport_creation_token, view_ref_clone,
+          /*layers*/
+          {IsImageLayer(
+              frame_size, kFirstLayerBlendMode,
+              {IsHitRegion(
+                  /* x */ 128.f,
+                  /* y */ 256.f,
+                  /* width */ 16.f,
+                  /* height */ 16.f,
+                  /* hit_test */
+                  fuchsia::ui::composition::HitTestInteraction::DEFAULT)})}));
 }
 
 }  // namespace flutter_runner::testing

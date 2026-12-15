@@ -6,16 +6,19 @@
 library js_loader;
 
 import 'dart:js_interop';
+import 'dart:js_interop_unsafe';
 
-import 'package:js/js_util.dart' as js_util;
 import 'package:ui/src/engine.dart';
 
-@JS()
-@staticInterop
-class FlutterJS {}
+extension type JSBuildConfig._(JSObject _) implements JSObject {
+  external JSString? get assetManifest;
+  external JSString? get fontManifest;
+  external JSObject? get extraAssets;
+}
 
-extension FlutterJSExtension on FlutterJS {
+extension type FlutterJS._(JSObject _) implements JSObject {
   external FlutterLoader? get loader;
+  external JSBuildConfig? get buildConfig;
 }
 
 // Both `flutter`, `loader`(_flutter.loader), must be checked for null before
@@ -23,17 +26,13 @@ extension FlutterJSExtension on FlutterJS {
 @JS('_flutter')
 external FlutterJS? get flutter;
 
-@JS()
-@staticInterop
-class FlutterLoader {}
-
-extension FlutterLoaderExtension on FlutterLoader {
+extension type FlutterLoader._(JSObject _) implements JSObject {
   external void didCreateEngineInitializer(FlutterEngineInitializer initializer);
-  bool get isAutoStart => !js_util.hasProperty(this, 'didCreateEngineInitializer');
+  bool get isAutoStart => !has('didCreateEngineInitializer');
 }
 
 /// Typedef for the function that initializes the flutter engine.
-/// ///
+///
 /// [JsFlutterConfiguration] comes from `../configuration.dart`. It is the same
 /// object that can be used to configure flutter "inline", through the
 /// (to be deprecated) `window.flutterConfiguration` object.
@@ -49,50 +48,52 @@ typedef ImmediateRunAppFn = Future<FlutterApp> Function();
 ///
 /// As a convenience method, [autoStart] allows the user to immediately initialize
 /// and run a Flutter Web app, from JavaScript.
-@JS()
-@anonymous
-@staticInterop
-abstract class FlutterEngineInitializer {
+extension type FlutterEngineInitializer._primary(JSObject _) implements JSObject {
   factory FlutterEngineInitializer({
     required InitializeEngineFn initializeEngine,
     required ImmediateRunAppFn autoStart,
   }) => FlutterEngineInitializer._(
-    initializeEngine:
-        (([JsFlutterConfiguration? config]) =>
-                (initializeEngine(config) as Future<JSObject>).toPromise)
-            .toJS,
+    initializeEngine: (([
+      JsFlutterConfiguration? config,
+    ]) => (initializeEngine(config) as Future<JSObject>).toPromise).toJS,
     autoStart: (() => (autoStart() as Future<JSObject>).toPromise).toJS,
   );
   external factory FlutterEngineInitializer._({
     required JSFunction initializeEngine,
     required JSFunction autoStart,
   });
+
+  @JS('initializeEngine')
+  external JSPromise<FlutterAppRunner> _initializeEngine([JsFlutterConfiguration? config]);
+  Future<FlutterAppRunner> initializeEngine([JsFlutterConfiguration? config]) =>
+      _initializeEngine(config).toDart;
+
+  @JS('autoStart')
+  external JSPromise<FlutterApp> _autoStart();
+  Future<FlutterApp> autoStart() => _autoStart().toDart;
 }
 
 // FlutterAppRunner
 
 /// A class that exposes a function that runs the Flutter app,
 /// and returns a promise of a FlutterAppCleaner.
-@JS()
-@anonymous
-@staticInterop
-abstract class FlutterAppRunner {
-  factory FlutterAppRunner({required RunAppFn runApp}) => FlutterAppRunner._(
-    runApp: (([RunAppFnParameters? args]) => (runApp(args) as Future<JSObject>).toPromise).toJS,
-  );
+extension type FlutterAppRunner._primary(JSObject _) implements JSObject {
+  factory FlutterAppRunner({required RunAppFn runApp}) =>
+      FlutterAppRunner._(runApp: (([RunAppFnParameters? args]) => runApp(args).toPromise).toJS);
 
   /// Runs a flutter app
   external factory FlutterAppRunner._({
     required JSFunction runApp, // Returns an App
   });
+
+  @JS('runApp')
+  external JSPromise<FlutterApp> _runApp([RunAppFnParameters? args]);
+  Future<FlutterApp> runApp([RunAppFnParameters? args]) => _runApp(args).toDart;
 }
 
 /// The shape of the object that can be passed as parameter to the
 /// runApp function of the FlutterAppRunner object (from JS).
-@JS()
-@anonymous
-@staticInterop
-abstract class RunAppFnParameters {}
+extension type RunAppFnParameters._(JSObject _) implements JSObject {}
 
 /// Typedef for the function that runs the flutter app main entrypoint.
 typedef RunAppFn = Future<FlutterApp> Function([RunAppFnParameters?]);

@@ -4,20 +4,19 @@
 
 import 'package:args/command_runner.dart';
 import 'package:file/memory.dart';
+import 'package:file_testing/file_testing.dart';
 import 'package:flutter_tools/src/android/android_sdk.dart';
-import 'package:flutter_tools/src/artifacts.dart';
 import 'package:flutter_tools/src/base/common.dart';
+import 'package:flutter_tools/src/base/error_handling_io.dart';
 import 'package:flutter_tools/src/base/file_system.dart';
 import 'package:flutter_tools/src/base/logger.dart';
 import 'package:flutter_tools/src/base/os.dart';
 import 'package:flutter_tools/src/base/platform.dart';
-import 'package:flutter_tools/src/base/process.dart';
-import 'package:flutter_tools/src/build_info.dart';
+import 'package:flutter_tools/src/base/terminal.dart';
 import 'package:flutter_tools/src/build_system/build_system.dart';
 import 'package:flutter_tools/src/cache.dart';
 import 'package:flutter_tools/src/commands/build.dart';
 import 'package:flutter_tools/src/commands/build_ios.dart';
-import 'package:flutter_tools/src/dart/pub.dart';
 import 'package:flutter_tools/src/ios/code_signing.dart';
 import 'package:flutter_tools/src/ios/mac.dart';
 import 'package:flutter_tools/src/ios/plist_parser.dart';
@@ -28,9 +27,11 @@ import 'package:unified_analytics/unified_analytics.dart';
 
 import '../../general.shard/ios/xcresult_test_data.dart';
 import '../../src/common.dart';
-import '../../src/context.dart';
-import '../../src/fake_pub_deps.dart';
+import '../../src/contexts.dart';
+import '../../src/fake_build_command.dart';
+import '../../src/fake_process_manager.dart';
 import '../../src/fakes.dart';
+import '../../src/package_config.dart';
 import '../../src/test_build_system.dart';
 import '../../src/test_flutter_command_runner.dart';
 
@@ -38,26 +39,30 @@ class FakeXcodeProjectInterpreterWithBuildSettings extends FakeXcodeProjectInter
   FakeXcodeProjectInterpreterWithBuildSettings({
     this.productBundleIdentifier,
     this.developmentTeam = 'abc',
+    this.returnsEmptyBuildSettings = false,
   });
+
+  final String? productBundleIdentifier;
+  final String? developmentTeam;
+  final bool returnsEmptyBuildSettings;
 
   @override
   Future<Map<String, String>> getBuildSettings(
-    String projectPath, {
-    XcodeProjectBuildContext? buildContext,
+    XcodeBasedProject xcodeProject, {
+    required XcodeProjectBuildContext buildContext,
     Duration timeout = const Duration(minutes: 1),
   }) async {
+    if (returnsEmptyBuildSettings) {
+      return <String, String>{};
+    }
+
     return <String, String>{
       'PRODUCT_BUNDLE_IDENTIFIER': productBundleIdentifier ?? 'io.flutter.someProject',
       'TARGET_BUILD_DIR': 'build/ios/Release-iphoneos',
       'WRAPPER_NAME': 'Runner.app',
-      if (developmentTeam != null) 'DEVELOPMENT_TEAM': developmentTeam!,
+      'DEVELOPMENT_TEAM': ?developmentTeam,
     };
   }
-
-  /// The value of 'PRODUCT_BUNDLE_IDENTIFIER'.
-  final String? productBundleIdentifier;
-
-  final String? developmentTeam;
 }
 
 final Platform macosPlatform = FakePlatform(
@@ -71,8 +76,8 @@ void main() {
   late FakeAnalytics fakeAnalytics;
   late BufferLogger logger;
   late FakeProcessManager processManager;
-  late ProcessUtils processUtils;
-  late Artifacts artifacts;
+  late FakePlistParser testPlistUtils;
+  late OutputPreferences outputPreferences;
 
   setUpAll(() {
     Cache.disableLocking();
@@ -80,56 +85,66 @@ void main() {
 
   setUp(() {
     fileSystem = MemoryFileSystem.test();
-    artifacts = Artifacts.test(fileSystem: fileSystem);
     fakeAnalytics = getInitializedFakeAnalyticsInstance(
       fs: fileSystem,
       fakeFlutterVersion: FakeFlutterVersion(),
     );
-    logger = BufferLogger.test();
+    outputPreferences = OutputPreferences.test();
+    logger = BufferLogger.test(outputPreferences: outputPreferences);
     processManager = FakeProcessManager.empty();
-    processUtils = ProcessUtils(logger: logger, processManager: processManager);
+    testPlistUtils = FakePlistParser();
   });
 
   // Sets up the minimal mock project files necessary to look like a Flutter project.
   void createCoreMockProjectFiles() {
-    fileSystem.file('pubspec.yaml').createSync();
-    fileSystem.directory('.dart_tool').childFile('package_config.json').createSync(recursive: true);
+    fileSystem.file('pubspec.yaml').writeAsStringSync('name: my_app');
+    writePackageConfigFiles(directory: fileSystem.currentDirectory, mainLibName: 'my_app');
     fileSystem.file(fileSystem.path.join('lib', 'main.dart')).createSync(recursive: true);
   }
 
   // Sets up the minimal mock project files necessary for iOS builds to succeed.
-  void createMinimalMockProjectFiles() {
+  void createMinimalMockProjectFiles({bool createWorkspace = true}) {
     fileSystem
         .directory(fileSystem.path.join('ios', 'Runner.xcodeproj'))
         .createSync(recursive: true);
-    fileSystem
-        .directory(fileSystem.path.join('ios', 'Runner.xcworkspace'))
-        .createSync(recursive: true);
+    if (createWorkspace) {
+      fileSystem
+          .directory(fileSystem.path.join('ios', 'Runner.xcworkspace'))
+          .createSync(recursive: true);
+    }
     fileSystem
         .file(fileSystem.path.join('ios', 'Runner.xcodeproj', 'project.pbxproj'))
         .createSync();
     createCoreMockProjectFiles();
   }
 
-  const FakeCommand xattrCommand = FakeCommand(
-    command: <String>['xattr', '-r', '-d', 'com.apple.FinderInfo', '/'],
-  );
-
-  FakeCommand setUpRsyncCommand({void Function(List<String> command)? onRun}) {
-    return FakeCommand(
-      command: const <String>[
-        'rsync',
-        '-8',
-        '-av',
-        '--delete',
-        'build/ios/Release-iphoneos/Runner.app',
-        'build/ios/iphoneos',
-      ],
-      onRun: onRun,
-    );
+  List<FakeCommand> postBuildCommands({void Function(List<String> command)? onRun}) {
+    return [
+      const FakeCommand(
+        command: <String>[
+          'xattr',
+          '-w',
+          'com.apple.xcode.CreatedByBuildSystem',
+          'true',
+          'build/ios/Release-iphoneos',
+        ],
+      ),
+      FakeCommand(
+        command: const <String>[
+          'rsync',
+          '-8',
+          '-av',
+          '--delete',
+          'build/ios/Release-iphoneos/Runner.app',
+          'build/ios/iphoneos',
+        ],
+        onRun: onRun,
+      ),
+    ];
   }
 
-  FakeCommand setUpXCResultCommand({
+  // Sets up xcresulttool command for Xcode versions below 16.
+  FakeCommand setUpLegacyXCResultCommand({
     String stdout = '',
     void Function(List<String> command)? onRun,
   }) {
@@ -148,14 +163,51 @@ void main() {
     );
   }
 
+  CommandRunner<void> createBuildRunner({
+    FileSystem? fs,
+    OperatingSystemUtils? osUtils,
+    Platform? platform,
+    PlistParser? plistParser,
+    ProcessManager? pm,
+    Logger? testLogger,
+    XcodeProjectInterpreter? xcodeProjectInterpreter,
+  }) {
+    final FileSystem targetFileSystem = fs ?? fileSystem;
+    final Platform targetPlatform = platform ?? macosPlatform;
+    final BuildCommand command = createFakeBuildCommand(
+      analytics: fakeAnalytics,
+      androidSdk: FakeAndroidSdk(),
+      artifacts: FakeArtifacts(),
+      buildSystem: TestBuildSystem.all(BuildResult(success: true)),
+      cache: FakeCache(),
+      config: FakeConfig(),
+      fileSystem: targetFileSystem,
+      fileSystemUtils: FileSystemUtils(fileSystem: targetFileSystem, platform: targetPlatform),
+      flutterVersion: FakeFlutterVersion(),
+      logger: testLogger ?? logger,
+      osUtils: osUtils ?? FakeOperatingSystemUtils(),
+      platform: targetPlatform,
+      plistParser: plistParser ?? testPlistUtils,
+      processManager: pm ?? processManager,
+      templateRenderer: FakeTemplateRenderer(),
+      terminal: FakeTerminal(),
+      xcode: FakeXcode(),
+      xcodeProjectInterpreter:
+          xcodeProjectInterpreter ?? FakeXcodeProjectInterpreterWithBuildSettings(),
+    );
+    return createTestCommandRunner(command, fakeAnalytics);
+  }
+
   // Creates a FakeCommand for the xcodebuild call to build the app
   // in the given configuration.
   FakeCommand setUpFakeXcodeBuildHandler({
     bool verbose = false,
     bool simulator = false,
     bool customNaming = false,
+    bool hasWorkspace = true,
     bool disablePortPublication = false,
     String? deviceId,
+    String? scriptOutputStreamFile,
     int exitCode = 0,
     String? stdout,
     void Function(List<String> command)? onRun,
@@ -169,13 +221,16 @@ void main() {
         if (verbose) 'VERBOSE_SCRIPT_LOGGING=YES' else '-quiet',
         '-allowProvisioningUpdates',
         '-allowProvisioningDeviceRegistration',
-        '-workspace',
-        if (customNaming) 'RenamedWorkspace.xcworkspace' else 'Runner.xcworkspace',
+        if (hasWorkspace) ...<String>[
+          '-workspace',
+          if (customNaming) 'RenamedWorkspace.xcworkspace' else 'Runner.xcworkspace',
+        ] else ...<String>[
+          '-project',
+          if (customNaming) 'RenamedProj.xcodeproj' else 'Runner.xcodeproj',
+        ],
         '-scheme',
         'Runner',
         'BUILD_DIR=/build/ios',
-        '-sdk',
-        if (simulator) ...<String>['iphonesimulator'] else ...<String>['iphoneos'],
         if (deviceId != null) ...<String>[
           '-destination',
           'id=$deviceId',
@@ -183,6 +238,7 @@ void main() {
           '-destination',
           'generic/platform=iOS Simulator',
         ] else ...<String>['-destination', 'generic/platform=iOS'],
+        if (scriptOutputStreamFile != null) 'SCRIPT_OUTPUT_STREAM_FILE=$scriptOutputStreamFile',
         '-resultBundlePath',
         _xcBundleDirectoryPath,
         '-resultBundleVersion',
@@ -191,7 +247,8 @@ void main() {
         'FLUTTER_SUPPRESS_ANALYTICS=true',
         'COMPILER_INDEX_STORE_ENABLE=NO',
       ],
-      stdout: '''
+      stdout:
+          '''
       TARGET_BUILD_DIR=build/ios/Release-iphoneos
       WRAPPER_NAME=Runner.app
       $stdout
@@ -201,152 +258,81 @@ void main() {
     );
   }
 
-  testUsingContext(
-    'ios build fails when there is no ios project',
-    () async {
-      final BuildCommand command = BuildCommand(
-        artifacts: artifacts,
-        androidSdk: FakeAndroidSdk(),
-        buildSystem: TestBuildSystem.all(BuildResult(success: true)),
-        fileSystem: fileSystem,
-        logger: logger,
-        processUtils: processUtils,
-        osUtils: FakeOperatingSystemUtils(),
-      );
-      createCoreMockProjectFiles();
+  test('ios build fails when there is no ios project', () async {
+    createCoreMockProjectFiles();
 
-      expect(
-        createTestCommandRunner(command).run(const <String>['build', 'ios', '--no-pub']),
-        throwsToolExit(message: 'Application not configured for iOS'),
-      );
-    },
-    overrides: <Type, Generator>{
-      Platform: () => macosPlatform,
-      FileSystem: () => fileSystem,
-      ProcessManager: () => processManager,
-      XcodeProjectInterpreter: () => FakeXcodeProjectInterpreterWithBuildSettings(),
-    },
-  );
+    await expectLater(
+      createBuildRunner().run(const <String>['build', 'ios', '--no-pub']),
+      throwsToolExit(message: 'Application not configured for iOS'),
+    );
+  });
 
-  testUsingContext(
-    'ios build fails in debug with code analysis',
-    () async {
-      final BuildCommand command = BuildCommand(
-        artifacts: artifacts,
-        androidSdk: FakeAndroidSdk(),
-        buildSystem: TestBuildSystem.all(BuildResult(success: true)),
-        fileSystem: fileSystem,
-        logger: logger,
-        processUtils: processUtils,
-        osUtils: FakeOperatingSystemUtils(),
-      );
-      createCoreMockProjectFiles();
+  test('ios build fails in debug with code analysis', () async {
+    createCoreMockProjectFiles();
 
-      expect(
-        createTestCommandRunner(
-          command,
-        ).run(const <String>['build', 'ios', '--no-pub', '--debug', '--analyze-size']),
-        throwsToolExit(message: '--analyze-size" can only be used on release builds'),
-      );
-    },
-    overrides: <Type, Generator>{
-      Platform: () => macosPlatform,
-      FileSystem: () => fileSystem,
-      ProcessManager: () => processManager,
-      XcodeProjectInterpreter: () => FakeXcodeProjectInterpreterWithBuildSettings(),
-    },
-  );
+    await expectLater(
+      createBuildRunner().run(const <String>[
+        'build',
+        'ios',
+        '--no-pub',
+        '--debug',
+        '--analyze-size',
+      ]),
+      throwsToolExit(message: '--analyze-size" can only be used on release builds'),
+    );
+  });
 
-  testUsingContext(
-    'ios build fails on non-macOS platform',
-    () async {
-      final BuildCommand command = BuildCommand(
-        artifacts: artifacts,
-        androidSdk: FakeAndroidSdk(),
-        buildSystem: TestBuildSystem.all(BuildResult(success: true)),
-        fileSystem: fileSystem,
-        logger: logger,
-        processUtils: processUtils,
-        osUtils: FakeOperatingSystemUtils(),
-      );
-      fileSystem.file('pubspec.yaml').createSync();
-      fileSystem
-          .directory('.dart_tool')
-          .childFile('package_config.json')
-          .createSync(recursive: true);
-      fileSystem.file(fileSystem.path.join('lib', 'main.dart')).createSync(recursive: true);
+  test('ios build fails on non-macOS platform', () async {
+    fileSystem.file('pubspec.yaml').createSync();
+    writePackageConfigFiles(directory: fileSystem.currentDirectory, mainLibName: 'my_app');
+    fileSystem.file(fileSystem.path.join('lib', 'main.dart')).createSync(recursive: true);
 
-      final bool supported =
-          BuildIOSCommand(logger: BufferLogger.test(), verboseHelp: false).supported;
-      expect(
-        createTestCommandRunner(command).run(const <String>['build', 'ios', '--no-pub']),
-        supported ? throwsToolExit() : throwsA(isA<UsageException>()),
-      );
-    },
-    overrides: <Type, Generator>{
-      Platform: () => notMacosPlatform,
-      FileSystem: () => fileSystem,
-      ProcessManager: () => processManager,
-      XcodeProjectInterpreter: () => FakeXcodeProjectInterpreterWithBuildSettings(),
-    },
-  );
+    final bool supported = BuildIOSCommand(
+      context: TestBuildCommandContext(
+        appleContext: FakeAppleContext(),
+        buildSystem: FakeBuildSystem(),
+        templateRenderer: FakeTemplateRenderer(),
+        toolContext: FakeToolContext(logger: BufferLogger.test()),
+      ),
+      verboseHelp: false,
+    ).supported;
+    await expectLater(
+      createBuildRunner(platform: notMacosPlatform).run(const <String>['build', 'ios', '--no-pub']),
+      supported ? throwsToolExit() : throwsA(isA<UsageException>()),
+    );
+  });
 
-  testUsingContext(
-    'ios build outputs path and size when successful',
-    () async {
-      final BuildCommand command = BuildCommand(
-        artifacts: artifacts,
-        androidSdk: FakeAndroidSdk(),
-        buildSystem: TestBuildSystem.all(BuildResult(success: true)),
-        fileSystem: MemoryFileSystem.test(),
-        logger: BufferLogger.test(),
-        processUtils: processUtils,
-        osUtils: FakeOperatingSystemUtils(),
-      );
-      createMinimalMockProjectFiles();
+  test('ios build fails eagerly if the Xcode build settings retrieval fails', () async {
+    createMinimalMockProjectFiles();
 
-      await createTestCommandRunner(command).run(const <String>['build', 'ios', '--no-pub']);
-      expect(
-        testLogger.statusText,
-        contains(RegExp(r'✓ Built build/ios/iphoneos/Runner\.app \(\d+\.\d+MB\)')),
-      );
-    },
-    overrides: <Type, Generator>{
-      FileSystem: () => fileSystem,
-      Pub: FakePubWithPrimedDeps.new,
-      ProcessManager:
-          () => FakeProcessManager.list(<FakeCommand>[
-            xattrCommand,
-            setUpFakeXcodeBuildHandler(
-              onRun: (_) {
-                fileSystem
-                    .directory('build/ios/Release-iphoneos/Runner.app')
-                    .createSync(recursive: true);
-              },
-            ),
-            setUpRsyncCommand(),
-          ]),
-      Platform: () => macosPlatform,
-      XcodeProjectInterpreter: () => FakeXcodeProjectInterpreterWithBuildSettings(),
-    },
-  );
+    // Init dummy plist with basic values to detect valid folder
+    testPlistUtils.setProperty('CFBundleIdentifier', 'io.flutter.someProject');
+    fileSystem
+        .file(fileSystem.path.join('ios', 'Runner', 'Info.plist'))
+        .createSync(recursive: true);
 
-  testUsingContext(
-    'ios build invokes xcode build',
-    () async {
-      final BuildCommand command = BuildCommand(
-        artifacts: artifacts,
-        androidSdk: FakeAndroidSdk(),
-        buildSystem: TestBuildSystem.all(BuildResult(success: true)),
-        fileSystem: fileSystem,
-        logger: logger,
-        processUtils: processUtils,
-        osUtils: FakeOperatingSystemUtils(),
-      );
-      createMinimalMockProjectFiles();
+    await expectLater(
+      createBuildRunner(
+        pm: FakeProcessManager.list(<FakeCommand>[setUpFakeXcodeBuildHandler()]),
+        xcodeProjectInterpreter: FakeXcodeProjectInterpreterWithBuildSettings(
+          returnsEmptyBuildSettings: true,
+        ),
+      ).run(const <String>['build', 'ios', '--no-pub']),
+      throwsToolExit(message: 'Encountered error while building for device.'),
+    );
 
-      processManager.addCommands(<FakeCommand>[
-        xattrCommand,
+    // Eager failure message if something went wrong obtaining the xcode build settings
+    expect(
+      logger.errorText,
+      contains('No Xcode build settings have been found. Please check possible errors above'),
+    );
+  });
+
+  test('ios build outputs path and size when successful', () async {
+    createMinimalMockProjectFiles();
+
+    await createBuildRunner(
+      pm: FakeProcessManager.list(<FakeCommand>[
         setUpFakeXcodeBuildHandler(
           onRun: (_) {
             fileSystem
@@ -354,287 +340,272 @@ void main() {
                 .createSync(recursive: true);
           },
         ),
-        setUpRsyncCommand(),
-      ]);
+        ...postBuildCommands(),
+      ]),
+    ).run(const <String>['build', 'ios', '--no-pub']);
+    expect(
+      logger.statusText,
+      contains(RegExp(r'✓ Built build/ios/iphoneos/Runner\.app \(\d+\.\d+MB\)')),
+    );
+  });
 
-      await createTestCommandRunner(command).run(const <String>['build', 'ios', '--no-pub']);
-      expect(testLogger.statusText, contains('build/ios/iphoneos/Runner.app'));
-    },
-    overrides: <Type, Generator>{
-      FileSystem: () => fileSystem,
-      ProcessManager: () => processManager,
-      Pub: FakePubWithPrimedDeps.new,
-      Platform: () => macosPlatform,
-      XcodeProjectInterpreter: () => FakeXcodeProjectInterpreterWithBuildSettings(),
-    },
-  );
+  test('ios build invokes xcode build', () async {
+    createMinimalMockProjectFiles();
 
-  testUsingContext(
-    'ios build invokes xcode build with disable port publication setting',
-    () async {
-      final BuildCommand command = BuildCommand(
-        artifacts: artifacts,
-        androidSdk: FakeAndroidSdk(),
-        buildSystem: TestBuildSystem.all(BuildResult(success: true)),
-        fileSystem: fileSystem,
-        logger: logger,
-        processUtils: processUtils,
-        osUtils: FakeOperatingSystemUtils(),
-      );
-      createMinimalMockProjectFiles();
+    processManager.addCommands(<FakeCommand>[
+      setUpFakeXcodeBuildHandler(
+        onRun: (_) {
+          fileSystem.directory('build/ios/Release-iphoneos/Runner.app').createSync(recursive: true);
+        },
+      ),
+      ...postBuildCommands(),
+    ]);
 
-      await createTestCommandRunner(
-        command,
-      ).run(const <String>['build', 'ios', '--no-pub', '--no-publish-port', '--ci']);
-      expect(testLogger.statusText, contains('build/ios/iphoneos/Runner.app'));
-    },
-    overrides: <Type, Generator>{
-      FileSystem: () => fileSystem,
-      ProcessManager:
-          () => FakeProcessManager.list(<FakeCommand>[
-            xattrCommand,
-            setUpFakeXcodeBuildHandler(
-              disablePortPublication: true,
-              onRun: (_) {
-                fileSystem
-                    .directory('build/ios/Release-iphoneos/Runner.app')
-                    .createSync(recursive: true);
-              },
-            ),
-            setUpRsyncCommand(),
-          ]),
-      Pub: FakePubWithPrimedDeps.new,
-      Platform: () => macosPlatform,
-      XcodeProjectInterpreter: () => FakeXcodeProjectInterpreterWithBuildSettings(),
-    },
-  );
+    await createBuildRunner().run(const <String>['build', 'ios', '--no-pub']);
+    expect(logger.statusText, contains('build/ios/iphoneos/Runner.app'));
+  });
 
-  testUsingContext(
+  test('ios build invokes xcode build with disable port publication setting', () async {
+    createMinimalMockProjectFiles();
+
+    await createBuildRunner(
+      pm: FakeProcessManager.list(<FakeCommand>[
+        setUpFakeXcodeBuildHandler(
+          disablePortPublication: true,
+          onRun: (_) {
+            fileSystem
+                .directory('build/ios/Release-iphoneos/Runner.app')
+                .createSync(recursive: true);
+          },
+        ),
+        ...postBuildCommands(),
+      ]),
+    ).run(const <String>['build', 'ios', '--no-pub', '--no-publish-port', '--ci']);
+    expect(logger.statusText, contains('build/ios/iphoneos/Runner.app'));
+  });
+
+  test(
     'ios build invokes xcode build without disable port publication setting when not in CI',
     () async {
-      final BuildCommand command = BuildCommand(
-        artifacts: artifacts,
-        androidSdk: FakeAndroidSdk(),
-        buildSystem: TestBuildSystem.all(BuildResult(success: true)),
-        fileSystem: fileSystem,
-        logger: logger,
-        processUtils: processUtils,
-        osUtils: FakeOperatingSystemUtils(),
-      );
       createMinimalMockProjectFiles();
 
-      await createTestCommandRunner(
-        command,
+      await createBuildRunner(
+        pm: FakeProcessManager.list(<FakeCommand>[
+          setUpFakeXcodeBuildHandler(
+            onRun: (_) {
+              fileSystem
+                  .directory('build/ios/Release-iphoneos/Runner.app')
+                  .createSync(recursive: true);
+            },
+          ),
+          ...postBuildCommands(),
+        ]),
       ).run(const <String>['build', 'ios', '--no-pub', '--no-publish-port']);
-      expect(testLogger.statusText, contains('build/ios/iphoneos/Runner.app'));
-    },
-    overrides: <Type, Generator>{
-      FileSystem: () => fileSystem,
-      ProcessManager:
-          () => FakeProcessManager.list(<FakeCommand>[
-            xattrCommand,
-            setUpFakeXcodeBuildHandler(
-              onRun: (_) {
-                fileSystem
-                    .directory('build/ios/Release-iphoneos/Runner.app')
-                    .createSync(recursive: true);
-              },
-            ),
-            setUpRsyncCommand(),
-          ]),
-      Pub: FakePubWithPrimedDeps.new,
-      Platform: () => macosPlatform,
-      XcodeProjectInterpreter: () => FakeXcodeProjectInterpreterWithBuildSettings(),
+      expect(logger.statusText, contains('build/ios/iphoneos/Runner.app'));
     },
   );
 
-  testUsingContext(
-    'ios build invokes xcode build with renamed xcodeproj and xcworkspace',
-    () async {
-      final BuildCommand command = BuildCommand(
-        artifacts: artifacts,
-        androidSdk: FakeAndroidSdk(),
-        buildSystem: TestBuildSystem.all(BuildResult(success: true)),
-        osUtils: FakeOperatingSystemUtils(),
-        fileSystem: fileSystem,
-        logger: logger,
-        processUtils: processUtils,
-      );
+  test('ios build invokes xcode build with renamed xcodeproj and xcworkspace', () async {
+    processManager.addCommands(<FakeCommand>[
+      setUpFakeXcodeBuildHandler(
+        customNaming: true,
+        onRun: (_) {
+          fileSystem.directory('build/ios/Release-iphoneos/Runner.app').createSync(recursive: true);
+        },
+      ),
+      ...postBuildCommands(),
+    ]);
 
-      processManager.addCommands(<FakeCommand>[
-        xattrCommand,
-        setUpFakeXcodeBuildHandler(
-          customNaming: true,
-          onRun: (_) {
-            fileSystem
-                .directory('build/ios/Release-iphoneos/Runner.app')
-                .createSync(recursive: true);
-          },
-        ),
-        setUpRsyncCommand(),
-      ]);
+    fileSystem
+        .directory(fileSystem.path.join('ios', 'RenamedProj.xcodeproj'))
+        .createSync(recursive: true);
+    fileSystem
+        .directory(fileSystem.path.join('ios', 'RenamedWorkspace.xcworkspace'))
+        .createSync(recursive: true);
+    fileSystem
+        .file(fileSystem.path.join('ios', 'RenamedProj.xcodeproj', 'project.pbxproj'))
+        .createSync();
+    createCoreMockProjectFiles();
 
-      fileSystem
-          .directory(fileSystem.path.join('ios', 'RenamedProj.xcodeproj'))
-          .createSync(recursive: true);
-      fileSystem
-          .directory(fileSystem.path.join('ios', 'RenamedWorkspace.xcworkspace'))
-          .createSync(recursive: true);
-      fileSystem
-          .file(fileSystem.path.join('ios', 'RenamedProj.xcodeproj', 'project.pbxproj'))
-          .createSync();
-      createCoreMockProjectFiles();
+    await createBuildRunner().run(const <String>['build', 'ios', '--no-pub']);
+    expect(logger.statusText, contains('build/ios/iphoneos/Runner.app'));
+  });
 
-      await createTestCommandRunner(command).run(const <String>['build', 'ios', '--no-pub']);
-      expect(testLogger.statusText, contains('build/ios/iphoneos/Runner.app'));
-    },
-    overrides: <Type, Generator>{
-      FileSystem: () => fileSystem,
-      ProcessManager: () => processManager,
-      Pub: FakePubWithPrimedDeps.new,
-      Platform: () => macosPlatform,
-      XcodeProjectInterpreter: () => FakeXcodeProjectInterpreterWithBuildSettings(),
-    },
-  );
+  test('ios build invokes xcodebuild with -project when there is no .xcworkspace', () async {
+    createMinimalMockProjectFiles(createWorkspace: false);
 
-  testUsingContext(
-    'ios build invokes xcode build with device ID',
-    () async {
-      final BuildCommand command = BuildCommand(
-        artifacts: artifacts,
-        androidSdk: FakeAndroidSdk(),
-        buildSystem: TestBuildSystem.all(BuildResult(success: true)),
-        fileSystem: fileSystem,
-        logger: logger,
-        processUtils: processUtils,
-        osUtils: FakeOperatingSystemUtils(),
-      );
-      processManager.addCommands(<FakeCommand>[
-        xattrCommand,
-        setUpFakeXcodeBuildHandler(
-          deviceId: '1234',
-          onRun: (_) {
-            fileSystem
-                .directory('build/ios/Release-iphoneos/Runner.app')
-                .createSync(recursive: true);
-          },
-        ),
-        setUpRsyncCommand(),
-      ]);
-      createMinimalMockProjectFiles();
+    processManager.addCommands(<FakeCommand>[
+      setUpFakeXcodeBuildHandler(
+        hasWorkspace: false,
+        onRun: (_) {
+          fileSystem.directory('build/ios/Release-iphoneos/Runner.app').createSync(recursive: true);
+        },
+      ),
+      ...postBuildCommands(),
+    ]);
 
-      await createTestCommandRunner(
-        command,
-      ).run(const <String>['build', 'ios', '--no-pub', '--device-id', '1234']);
-      expect(testLogger.statusText, contains('build/ios/iphoneos/Runner.app'));
-    },
-    overrides: <Type, Generator>{
-      FileSystem: () => fileSystem,
-      ProcessManager: () => processManager,
-      Pub: FakePubWithPrimedDeps.new,
-      Platform: () => macosPlatform,
-      XcodeProjectInterpreter: () => FakeXcodeProjectInterpreterWithBuildSettings(),
-    },
-  );
+    await createBuildRunner().run(const <String>['build', 'ios', '--no-pub']);
+    expect(logger.statusText, contains('build/ios/iphoneos/Runner.app'));
+  });
 
-  testUsingContext(
-    'ios simulator build invokes xcode build',
-    () async {
-      final BuildCommand command = BuildCommand(
-        artifacts: artifacts,
-        androidSdk: FakeAndroidSdk(),
-        buildSystem: TestBuildSystem.all(BuildResult(success: true)),
-        fileSystem: fileSystem,
-        logger: logger,
-        processUtils: processUtils,
-        osUtils: FakeOperatingSystemUtils(),
-      );
-      processManager.addCommands(<FakeCommand>[
-        xattrCommand,
-        setUpFakeXcodeBuildHandler(
-          simulator: true,
-          onRun: (_) {
-            fileSystem
-                .directory('build/ios/Debug-iphonesimulator/Runner.app')
-                .createSync(recursive: true);
-          },
-        ),
-        setUpRsyncCommand(),
-      ]);
-      createMinimalMockProjectFiles();
+  test('ios build invokes xcode build with device ID', () async {
+    processManager.addCommands(<FakeCommand>[
+      setUpFakeXcodeBuildHandler(
+        deviceId: '1234',
+        onRun: (_) {
+          fileSystem.directory('build/ios/Release-iphoneos/Runner.app').createSync(recursive: true);
+        },
+      ),
+      ...postBuildCommands(),
+    ]);
+    createMinimalMockProjectFiles();
 
-      await createTestCommandRunner(
-        command,
-      ).run(const <String>['build', 'ios', '--simulator', '--no-pub']);
-    },
-    overrides: <Type, Generator>{
-      FileSystem: () => fileSystem,
-      ProcessManager: () => processManager,
-      Pub: FakePubWithPrimedDeps.new,
-      Platform: () => macosPlatform,
-      XcodeProjectInterpreter: () => FakeXcodeProjectInterpreterWithBuildSettings(),
-    },
-  );
+    await createBuildRunner().run(const <String>[
+      'build',
+      'ios',
+      '--no-pub',
+      '--device-id',
+      '1234',
+    ]);
+    expect(logger.statusText, contains('build/ios/iphoneos/Runner.app'));
+  });
 
-  testUsingContext(
-    'ios build invokes xcode build with verbosity',
-    () async {
-      final BuildCommand command = BuildCommand(
-        artifacts: artifacts,
-        androidSdk: FakeAndroidSdk(),
-        buildSystem: TestBuildSystem.all(BuildResult(success: true)),
-        fileSystem: fileSystem,
-        logger: logger,
-        processUtils: processUtils,
-        osUtils: FakeOperatingSystemUtils(),
-      );
-      createMinimalMockProjectFiles();
-      processManager.addCommands(<FakeCommand>[
-        xattrCommand,
-        setUpFakeXcodeBuildHandler(
-          verbose: true,
-          onRun: (_) {
-            fileSystem
-                .directory('build/ios/Release-iphoneos/Runner.app')
-                .createSync(recursive: true);
-          },
-        ),
-        setUpRsyncCommand(),
-      ]);
+  test('ios simulator build invokes xcode build', () async {
+    processManager.addCommands(<FakeCommand>[
+      setUpFakeXcodeBuildHandler(
+        simulator: true,
+        onRun: (_) {
+          fileSystem
+              .directory('build/ios/Debug-iphonesimulator/Runner.app')
+              .createSync(recursive: true);
+        },
+      ),
+      ...postBuildCommands(),
+    ]);
+    createMinimalMockProjectFiles();
 
-      await createTestCommandRunner(command).run(const <String>['build', 'ios', '--no-pub', '-v']);
-    },
-    overrides: <Type, Generator>{
-      FileSystem: () => fileSystem,
-      ProcessManager: () => processManager,
-      Pub: FakePubWithPrimedDeps.new,
-      Platform: () => macosPlatform,
-      XcodeProjectInterpreter: () => FakeXcodeProjectInterpreterWithBuildSettings(),
-    },
-  );
+    await createBuildRunner().run(const <String>['build', 'ios', '--simulator', '--no-pub']);
+  });
 
-  testUsingContext(
-    'Performs code size analysis and sends analytics',
-    () async {
-      final BuildCommand command = BuildCommand(
-        artifacts: artifacts,
-        androidSdk: FakeAndroidSdk(),
-        buildSystem: TestBuildSystem.all(BuildResult(success: true)),
-        fileSystem: fileSystem,
-        logger: logger,
-        processUtils: processUtils,
-        osUtils: FakeOperatingSystemUtils(),
-      );
-      processManager.addCommands(<FakeCommand>[
-        xattrCommand,
-        setUpFakeXcodeBuildHandler(
-          onRun: (_) {
-            fileSystem
-                .directory('build/ios/Release-iphoneos/Runner.app')
-                .createSync(recursive: true);
-            fileSystem.file('build/flutter_size_01/snapshot.arm64.json')
-              ..createSync(recursive: true)
-              ..writeAsStringSync('''
+  test('ios build config-only writes Generated.xcconfig with local engine options', () async {
+    fileSystem
+        .directory('engine')
+        .childDirectory('src')
+        .childDirectory('out')
+        .childDirectory('ios_debug')
+        .childDirectory('Flutter.xcframework')
+        .childDirectory('ios-arm64')
+        .childDirectory('Flutter.framework')
+        .createSync(recursive: true);
+    fileSystem
+        .directory('engine')
+        .childDirectory('src')
+        .childDirectory('out')
+        .childDirectory('host_debug')
+        .createSync(recursive: true);
+    createMinimalMockProjectFiles();
+
+    await createBuildRunner().run(const <String>[
+      '--local-engine=ios_debug',
+      '--local-engine-host=host_debug',
+      '--local-engine-src-path=engine/src',
+      'build',
+      'ios',
+      '--config-only',
+      '--no-pub',
+    ]);
+
+    final File configFile = fileSystem.file('ios/Flutter/Generated.xcconfig');
+    expect(configFile, exists);
+    final String configContent = configFile.readAsStringSync();
+    expect(configContent, contains('LOCAL_ENGINE=ios_debug'));
+    expect(configContent, contains('LOCAL_ENGINE_HOST=host_debug'));
+    expect(configContent, contains('FLUTTER_ENGINE=engine/src'));
+  });
+
+  test('ios build debug config-only writes TRACK_WIDGET_CREATION=true to Generated.xcconfig by default', () async {
+    createMinimalMockProjectFiles();
+
+    await createBuildRunner().run(const <String>[
+      'build',
+      'ios',
+      '--debug',
+      '--config-only',
+      '--no-pub',
+    ]);
+
+    final File configFile = fileSystem.file('ios/Flutter/Generated.xcconfig');
+    expect(configFile, exists);
+    final String configContent = configFile.readAsStringSync();
+    expect(configContent, contains('TRACK_WIDGET_CREATION=true'));
+  });
+
+  test('ios build debug config-only respects --no-track-widget-creation flag', () async {
+    createMinimalMockProjectFiles();
+
+    await createBuildRunner().run(const <String>[
+      'build',
+      'ios',
+      '--debug',
+      '--config-only',
+      '--no-pub',
+      '--no-track-widget-creation',
+    ]);
+
+    final File configFile = fileSystem.file('ios/Flutter/Generated.xcconfig');
+    expect(configFile, exists);
+    final String configContent = configFile.readAsStringSync();
+    expect(configContent, contains('TRACK_WIDGET_CREATION=false'));
+  });
+
+  test('ios simulator build with device ID does not pass -sdk to xcode build', () async {
+    processManager.addCommands(<FakeCommand>[
+      setUpFakeXcodeBuildHandler(
+        simulator: true,
+        deviceId: '1234',
+        onRun: (_) {
+          fileSystem
+              .directory('build/ios/Debug-iphonesimulator/Runner.app')
+              .createSync(recursive: true);
+        },
+      ),
+      ...postBuildCommands(),
+    ]);
+    createMinimalMockProjectFiles();
+
+    await createBuildRunner().run(const <String>[
+      'build',
+      'ios',
+      '--simulator',
+      '--no-pub',
+      '--device-id',
+      '1234',
+    ]);
+  });
+
+  test('ios build invokes xcode build with verbosity', () async {
+    createMinimalMockProjectFiles();
+    processManager.addCommands(<FakeCommand>[
+      setUpFakeXcodeBuildHandler(
+        verbose: true,
+        onRun: (_) {
+          fileSystem.directory('build/ios/Release-iphoneos/Runner.app').createSync(recursive: true);
+        },
+      ),
+      ...postBuildCommands(),
+    ]);
+
+    await createBuildRunner().run(const <String>['build', 'ios', '--no-pub', '-v']);
+  });
+
+  test('Performs code size analysis and sends analytics', () async {
+    processManager.addCommands(<FakeCommand>[
+      setUpFakeXcodeBuildHandler(
+        onRun: (_) {
+          fileSystem.directory('build/ios/Release-iphoneos/Runner.app').createSync(recursive: true);
+          fileSystem.file('build/flutter_size_01/snapshot.arm64.json')
+            ..createSync(recursive: true)
+            ..writeAsStringSync('''
 [
   {
     "l": "dart:_internal",
@@ -643,43 +614,28 @@ void main() {
     "s": 2400
   }
 ]''');
-            fileSystem.file('build/flutter_size_01/trace.arm64.json')
-              ..createSync(recursive: true)
-              ..writeAsStringSync('{}');
-          },
-        ),
-        setUpRsyncCommand(
-          onRun:
-              (_) =>
-                  fileSystem.file('build/ios/iphoneos/Runner.app/Frameworks/App.framework/App')
-                    ..createSync(recursive: true)
-                    ..writeAsBytesSync(List<int>.generate(10000, (int index) => 0)),
-        ),
-      ]);
-      createMinimalMockProjectFiles();
+          fileSystem.file('build/flutter_size_01/trace.arm64.json')
+            ..createSync(recursive: true)
+            ..writeAsStringSync('{}');
+        },
+      ),
+      ...postBuildCommands(
+        onRun: (_) => fileSystem.file('build/ios/iphoneos/Runner.app/Frameworks/App.framework/App')
+          ..createSync(recursive: true)
+          ..writeAsBytesSync(List<int>.generate(10000, (int index) => 0)),
+      ),
+    ]);
+    createMinimalMockProjectFiles();
 
-      await createTestCommandRunner(
-        command,
-      ).run(const <String>['build', 'ios', '--no-pub', '--analyze-size']);
+    await createBuildRunner().run(const <String>['build', 'ios', '--no-pub', '--analyze-size']);
 
-      expect(logger.statusText, contains('A summary of your iOS bundle analysis can be found at'));
-      expect(logger.statusText, contains('dart devtools --appSizeBase='));
-      expect(fakeAnalytics.sentEvents, contains(Event.codeSizeAnalysis(platform: 'ios')));
-    },
-    overrides: <Type, Generator>{
-      FileSystem: () => fileSystem,
-      Logger: () => logger,
-      ProcessManager: () => processManager,
-      Platform: () => macosPlatform,
-      Pub: FakePubWithPrimedDeps.new,
-      FileSystemUtils: () => FileSystemUtils(fileSystem: fileSystem, platform: macosPlatform),
-      Analytics: () => fakeAnalytics,
-      XcodeProjectInterpreter: () => FakeXcodeProjectInterpreterWithBuildSettings(),
-    },
-  );
+    expect(logger.statusText, contains('A summary of your iOS bundle analysis can be found at'));
+    expect(logger.statusText, contains('dart devtools --appSizeBase='));
+    expect(fakeAnalytics.sentEvents, contains(Event.codeSizeAnalysis(platform: 'ios')));
+  });
 
   group('Analytics for impeller plist setting', () {
-    const String plistContents = '''
+    const plistContents = '''
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -689,546 +645,318 @@ void main() {
 </dict>
 </plist>
 ''';
-    const FakeCommand plutilCommand = FakeCommand(
+    const plutilCommand = FakeCommand(
       command: <String>['/usr/bin/plutil', '-convert', 'xml1', '-o', '-', '/ios/Runner/Info.plist'],
       stdout: plistContents,
     );
 
-    testUsingContext(
-      'Sends an analytics event when Impeller is enabled',
-      () async {
-        final BuildCommand command = BuildCommand(
-          artifacts: artifacts,
-          androidSdk: FakeAndroidSdk(),
-          buildSystem: TestBuildSystem.all(BuildResult(success: true)),
-          fileSystem: MemoryFileSystem.test(),
-          logger: BufferLogger.test(),
-          osUtils: FakeOperatingSystemUtils(),
-          processUtils: processUtils,
-        );
-        createMinimalMockProjectFiles();
+    test('Sends an analytics event when Impeller is enabled', () async {
+      createMinimalMockProjectFiles();
 
-        await createTestCommandRunner(command).run(const <String>['build', 'ios', '--no-pub']);
+      await createBuildRunner(
+        pm: FakeProcessManager.list(<FakeCommand>[
+          setUpFakeXcodeBuildHandler(
+            onRun: (_) {
+              fileSystem
+                  .directory('build/ios/Release-iphoneos/Runner.app')
+                  .createSync(recursive: true);
+            },
+          ),
+          ...postBuildCommands(
+            onRun: (_) =>
+                fileSystem.file('build/ios/iphoneos/Runner.app/Frameworks/App.framework/App')
+                  ..createSync(recursive: true)
+                  ..writeAsBytesSync(List<int>.generate(10000, (int index) => 0)),
+          ),
+        ]),
+      ).run(const <String>['build', 'ios', '--no-pub']);
 
-        expect(
-          fakeAnalytics.sentEvents,
-          contains(Event.flutterBuildInfo(label: 'plist-impeller-enabled', buildType: 'ios')),
-        );
-      },
-      overrides: <Type, Generator>{
-        FileSystem: () => fileSystem,
-        ProcessManager:
-            () => FakeProcessManager.list(<FakeCommand>[
-              xattrCommand,
-              setUpFakeXcodeBuildHandler(
-                onRun: (_) {
-                  fileSystem
-                      .directory('build/ios/Release-iphoneos/Runner.app')
-                      .createSync(recursive: true);
-                },
-              ),
-              setUpRsyncCommand(
-                onRun:
-                    (_) =>
-                        fileSystem.file(
-                            'build/ios/iphoneos/Runner.app/Frameworks/App.framework/App',
-                          )
-                          ..createSync(recursive: true)
-                          ..writeAsBytesSync(List<int>.generate(10000, (int index) => 0)),
-              ),
-            ]),
-        Platform: () => macosPlatform,
-        FileSystemUtils: () => FileSystemUtils(fileSystem: fileSystem, platform: macosPlatform),
-        XcodeProjectInterpreter: () => FakeXcodeProjectInterpreterWithBuildSettings(),
-        Pub: FakePubWithPrimedDeps.new,
-        Analytics: () => fakeAnalytics,
-      },
-    );
+      expect(
+        fakeAnalytics.sentEvents,
+        contains(Event.flutterBuildInfo(label: 'plist-impeller-enabled', buildType: 'ios')),
+      );
+    });
 
-    testUsingContext(
-      'Sends an analytics event when Impeller is disabled',
-      () async {
-        final BuildCommand command = BuildCommand(
-          artifacts: artifacts,
-          androidSdk: FakeAndroidSdk(),
-          buildSystem: TestBuildSystem.all(BuildResult(success: true)),
+    test('Sends an analytics event when Impeller is disabled', () async {
+      createMinimalMockProjectFiles();
+
+      fileSystem.file(fileSystem.path.join('usr', 'bin', 'plutil')).createSync(recursive: true);
+
+      final File infoPlist = fileSystem.file(fileSystem.path.join('ios', 'Runner', 'Info.plist'))
+        ..createSync(recursive: true);
+
+      infoPlist.writeAsStringSync(plistContents);
+
+      await createBuildRunner(
+        plistParser: PlistParser(
           fileSystem: fileSystem,
           logger: BufferLogger.test(),
-          osUtils: FakeOperatingSystemUtils(),
-          processUtils: processUtils,
-        );
-        createMinimalMockProjectFiles();
+          processManager: FakeProcessManager.list(<FakeCommand>[
+            plutilCommand,
+            plutilCommand,
+            plutilCommand,
+            plutilCommand,
+          ]),
+        ),
+        pm: FakeProcessManager.list(<FakeCommand>[
+          setUpFakeXcodeBuildHandler(
+            onRun: (_) {
+              fileSystem
+                  .directory('build/ios/Release-iphoneos/Runner.app')
+                  .createSync(recursive: true);
+            },
+          ),
+          ...postBuildCommands(
+            onRun: (_) =>
+                fileSystem.file('build/ios/iphoneos/Runner.app/Frameworks/App.framework/App')
+                  ..createSync(recursive: true)
+                  ..writeAsBytesSync(List<int>.generate(10000, (int index) => 0)),
+          ),
+        ]),
+      ).run(const <String>['build', 'ios', '--no-pub']);
 
-        fileSystem.file(fileSystem.path.join('usr', 'bin', 'plutil')).createSync(recursive: true);
-
-        final File infoPlist = fileSystem.file(fileSystem.path.join('ios', 'Runner', 'Info.plist'))
-          ..createSync(recursive: true);
-
-        infoPlist.writeAsStringSync(plistContents);
-
-        await createTestCommandRunner(command).run(const <String>['build', 'ios', '--no-pub']);
-
-        expect(
-          fakeAnalytics.sentEvents,
-          contains(Event.flutterBuildInfo(label: 'plist-impeller-disabled', buildType: 'ios')),
-        );
-      },
-      overrides: <Type, Generator>{
-        FileSystem: () => fileSystem,
-        ProcessManager:
-            () => FakeProcessManager.list(<FakeCommand>[
-              xattrCommand,
-              setUpFakeXcodeBuildHandler(
-                onRun: (_) {
-                  fileSystem
-                      .directory('build/ios/Release-iphoneos/Runner.app')
-                      .createSync(recursive: true);
-                },
-              ),
-              setUpRsyncCommand(
-                onRun:
-                    (_) =>
-                        fileSystem.file(
-                            'build/ios/iphoneos/Runner.app/Frameworks/App.framework/App',
-                          )
-                          ..createSync(recursive: true)
-                          ..writeAsBytesSync(List<int>.generate(10000, (int index) => 0)),
-              ),
-            ]),
-        Platform: () => macosPlatform,
-        FileSystemUtils: () => FileSystemUtils(fileSystem: fileSystem, platform: macosPlatform),
-        XcodeProjectInterpreter: () => FakeXcodeProjectInterpreterWithBuildSettings(),
-        FlutterProjectFactory:
-            () => FlutterProjectFactory(fileSystem: fileSystem, logger: BufferLogger.test()),
-        PlistParser:
-            () => PlistParser(
-              fileSystem: fileSystem,
-              logger: BufferLogger.test(),
-              processManager: FakeProcessManager.list(<FakeCommand>[
-                plutilCommand,
-                plutilCommand,
-                plutilCommand,
-              ]),
-            ),
-        Pub: FakePubWithPrimedDeps.new,
-        Analytics: () => fakeAnalytics,
-      },
-    );
+      expect(
+        fakeAnalytics.sentEvents,
+        contains(Event.flutterBuildInfo(label: 'plist-impeller-disabled', buildType: 'ios')),
+      );
+    });
   });
 
   group('xcresults device', () {
-    testUsingContext(
-      'Trace error if xcresult is empty.',
-      () async {
-        final BuildCommand command = BuildCommand(
-          artifacts: artifacts,
-          androidSdk: FakeAndroidSdk(),
-          buildSystem: TestBuildSystem.all(BuildResult(success: true)),
-          fileSystem: fileSystem,
-          logger: logger,
-          processUtils: processUtils,
-          osUtils: FakeOperatingSystemUtils(),
-        );
-        processManager.addCommands(<FakeCommand>[
-          xattrCommand,
-          setUpFakeXcodeBuildHandler(
-            exitCode: 1,
-            onRun: (_) {
-              fileSystem.systemTempDirectory.childDirectory(_xcBundleDirectoryPath).createSync();
-            },
-          ),
-          setUpXCResultCommand(),
-          setUpRsyncCommand(),
-        ]);
+    test('Trace error if xcresult is empty.', () async {
+      processManager.addCommands(<FakeCommand>[
+        setUpFakeXcodeBuildHandler(
+          exitCode: 1,
+          onRun: (_) {
+            fileSystem.systemTempDirectory.childDirectory(_xcBundleDirectoryPath).createSync();
+          },
+        ),
+        setUpLegacyXCResultCommand(),
+        ...postBuildCommands(),
+      ]);
 
-        createMinimalMockProjectFiles();
+      createMinimalMockProjectFiles();
 
-        await expectLater(
-          createTestCommandRunner(command).run(const <String>['build', 'ios', '--no-pub']),
-          throwsToolExit(),
-        );
+      await expectLater(
+        createBuildRunner().run(const <String>['build', 'ios', '--no-pub']),
+        throwsToolExit(),
+      );
 
-        expect(logger.traceText, contains('xcresult parser: Unrecognized top level json format.'));
-      },
-      overrides: <Type, Generator>{
-        FileSystem: () => fileSystem,
-        Logger: () => logger,
-        ProcessManager: () => processManager,
-        Pub: FakePubWithPrimedDeps.new,
-        Platform: () => macosPlatform,
-        XcodeProjectInterpreter: () => FakeXcodeProjectInterpreterWithBuildSettings(),
-      },
-    );
+      expect(logger.traceText, contains('xcresult parser: Unrecognized top level json format.'));
+    });
 
-    testUsingContext(
-      'Display xcresult issues on console if parsed, suppress Xcode output',
-      () async {
-        final BuildCommand command = BuildCommand(
-          artifacts: artifacts,
-          androidSdk: FakeAndroidSdk(),
-          buildSystem: TestBuildSystem.all(BuildResult(success: true)),
-          fileSystem: fileSystem,
-          logger: logger,
-          processUtils: processUtils,
-          osUtils: FakeOperatingSystemUtils(),
-        );
-        processManager.addCommands(<FakeCommand>[
-          xattrCommand,
-          setUpFakeXcodeBuildHandler(
-            exitCode: 1,
-            onRun: (_) {
-              fileSystem.systemTempDirectory.childDirectory(_xcBundleDirectoryPath).createSync();
-            },
-            stdout: 'Lots of spew from Xcode',
-          ),
-          setUpXCResultCommand(stdout: kSampleResultJsonWithIssues),
-          setUpRsyncCommand(),
-        ]);
+    test('Display xcresult issues on console if parsed, suppress Xcode output', () async {
+      processManager.addCommands(<FakeCommand>[
+        setUpFakeXcodeBuildHandler(
+          exitCode: 1,
+          onRun: (_) {
+            fileSystem.systemTempDirectory.childDirectory(_xcBundleDirectoryPath).createSync();
+          },
+          stdout: 'Lots of spew from Xcode',
+        ),
+        setUpLegacyXCResultCommand(stdout: kSampleResultJsonWithIssues),
+        ...postBuildCommands(),
+      ]);
 
-        createMinimalMockProjectFiles();
+      createMinimalMockProjectFiles();
 
-        await expectLater(
-          createTestCommandRunner(command).run(const <String>['build', 'ios', '--no-pub']),
-          throwsToolExit(),
-        );
+      await expectLater(
+        createBuildRunner().run(const <String>['build', 'ios', '--no-pub']),
+        throwsToolExit(),
+      );
 
-        expect(logger.errorText, contains("Use of undeclared identifier 'asdas'"));
-        expect(
-          logger.errorText,
-          contains('/Users/m/Projects/test_create/ios/Runner/AppDelegate.m:7:56'),
-        );
-        expect(logger.statusText, isNot(contains("Xcode's output")));
-        expect(logger.statusText, isNot(contains('Lots of spew from Xcode')));
-      },
-      overrides: <Type, Generator>{
-        FileSystem: () => fileSystem,
-        Logger: () => logger,
-        ProcessManager: () => processManager,
-        Pub: FakePubWithPrimedDeps.new,
-        Platform: () => macosPlatform,
-        XcodeProjectInterpreter: () => FakeXcodeProjectInterpreterWithBuildSettings(),
-      },
-    );
+      expect(logger.errorText, contains("Use of undeclared identifier 'asdas'"));
+      expect(
+        logger.errorText,
+        contains('/Users/m/Projects/test_create/ios/Runner/AppDelegate.m:7:56'),
+      );
+      expect(logger.statusText, isNot(contains("Xcode's output")));
+      expect(logger.statusText, isNot(contains('Lots of spew from Xcode')));
+    });
 
-    testUsingContext(
-      'Do not display xcresult issues that needs to be discarded.',
-      () async {
-        final BuildCommand command = BuildCommand(
-          artifacts: artifacts,
-          androidSdk: FakeAndroidSdk(),
-          buildSystem: TestBuildSystem.all(BuildResult(success: true)),
-          fileSystem: fileSystem,
-          logger: logger,
-          processUtils: processUtils,
-          osUtils: FakeOperatingSystemUtils(),
-        );
-        processManager.addCommands(<FakeCommand>[
-          xattrCommand,
-          setUpFakeXcodeBuildHandler(
-            exitCode: 1,
-            onRun: (_) {
-              fileSystem.systemTempDirectory.childDirectory(_xcBundleDirectoryPath).createSync();
-            },
-          ),
-          setUpXCResultCommand(stdout: kSampleResultJsonWithIssuesToBeDiscarded),
-          setUpRsyncCommand(),
-        ]);
+    test('Do not display xcresult issues that needs to be discarded.', () async {
+      processManager.addCommands(<FakeCommand>[
+        setUpFakeXcodeBuildHandler(
+          exitCode: 1,
+          onRun: (_) {
+            fileSystem.systemTempDirectory.childDirectory(_xcBundleDirectoryPath).createSync();
+          },
+        ),
+        setUpLegacyXCResultCommand(stdout: kSampleResultJsonWithIssuesToBeDiscarded),
+        ...postBuildCommands(),
+      ]);
 
-        createMinimalMockProjectFiles();
+      createMinimalMockProjectFiles();
 
-        await expectLater(
-          createTestCommandRunner(command).run(const <String>['build', 'ios', '--no-pub']),
-          throwsToolExit(),
-        );
+      await expectLater(
+        createBuildRunner().run(const <String>['build', 'ios', '--no-pub']),
+        throwsToolExit(),
+      );
 
-        expect(logger.errorText, contains("Use of undeclared identifier 'asdas'"));
-        expect(
-          logger.errorText,
-          contains('/Users/m/Projects/test_create/ios/Runner/AppDelegate.m:7:56'),
-        );
-        expect(
-          logger.errorText,
-          isNot(contains('Command PhaseScriptExecution failed with a nonzero exit code')),
-        );
-        expect(
-          logger.warningText,
-          isNot(contains('but the range of supported deployment target versions is')),
-        );
-      },
-      overrides: <Type, Generator>{
-        FileSystem: () => fileSystem,
-        Logger: () => logger,
-        ProcessManager: () => processManager,
-        Pub: FakePubWithPrimedDeps.new,
-        Platform: () => macosPlatform,
-        XcodeProjectInterpreter: () => FakeXcodeProjectInterpreterWithBuildSettings(),
-      },
-    );
+      expect(logger.errorText, contains("Use of undeclared identifier 'asdas'"));
+      expect(
+        logger.errorText,
+        contains('/Users/m/Projects/test_create/ios/Runner/AppDelegate.m:7:56'),
+      );
+      expect(
+        logger.errorText,
+        isNot(contains('Command PhaseScriptExecution failed with a nonzero exit code')),
+      );
+      expect(
+        logger.warningText,
+        isNot(contains('but the range of supported deployment target versions is')),
+      );
+    });
 
-    testUsingContext(
-      'Trace if xcresult bundle does not exist.',
-      () async {
-        final BuildCommand command = BuildCommand(
-          artifacts: artifacts,
-          androidSdk: FakeAndroidSdk(),
-          buildSystem: TestBuildSystem.all(BuildResult(success: true)),
-          fileSystem: fileSystem,
-          logger: logger,
-          processUtils: processUtils,
-          osUtils: FakeOperatingSystemUtils(),
-        );
-        processManager.addCommands(<FakeCommand>[
-          xattrCommand,
-          setUpFakeXcodeBuildHandler(exitCode: 1),
-          setUpXCResultCommand(stdout: kSampleResultJsonWithIssues),
-          setUpRsyncCommand(),
-        ]);
+    test('Trace if xcresult bundle does not exist.', () async {
+      processManager.addCommands(<FakeCommand>[
+        setUpFakeXcodeBuildHandler(exitCode: 1),
+        setUpLegacyXCResultCommand(stdout: kSampleResultJsonWithIssues),
+        ...postBuildCommands(),
+      ]);
 
-        createMinimalMockProjectFiles();
+      createMinimalMockProjectFiles();
 
-        await expectLater(
-          createTestCommandRunner(command).run(const <String>['build', 'ios', '--no-pub']),
-          throwsToolExit(),
-        );
+      await expectLater(
+        createBuildRunner().run(const <String>['build', 'ios', '--no-pub']),
+        throwsToolExit(),
+      );
 
-        expect(
-          testLogger.traceText,
-          contains('The xcresult bundle are not generated. Displaying xcresult is disabled.'),
-        );
-      },
-      overrides: <Type, Generator>{
-        FileSystem: () => fileSystem,
-        ProcessManager: () => processManager,
-        Pub: FakePubWithPrimedDeps.new,
-        Platform: () => macosPlatform,
-        XcodeProjectInterpreter: () => FakeXcodeProjectInterpreterWithBuildSettings(),
-      },
-    );
+      expect(
+        logger.traceText,
+        contains('The xcresult bundle are not generated. Displaying xcresult is disabled.'),
+      );
+    });
 
-    testUsingContext(
-      'Extra error message for provision profile issue in xcresult bundle.',
-      () async {
-        final BuildCommand command = BuildCommand(
-          artifacts: artifacts,
-          androidSdk: FakeAndroidSdk(),
-          buildSystem: TestBuildSystem.all(BuildResult(success: true)),
-          fileSystem: fileSystem,
-          logger: logger,
-          processUtils: processUtils,
-          osUtils: FakeOperatingSystemUtils(),
-        );
-        processManager.addCommands(<FakeCommand>[
-          xattrCommand,
-          setUpFakeXcodeBuildHandler(
-            exitCode: 1,
-            onRun: (_) {
-              fileSystem.systemTempDirectory.childDirectory(_xcBundleDirectoryPath).createSync();
-            },
-          ),
-          setUpXCResultCommand(stdout: kSampleResultJsonWithProvisionIssue),
-          setUpRsyncCommand(),
-        ]);
+    test('Extra error message for provision profile issue in xcresult bundle.', () async {
+      processManager.addCommands(<FakeCommand>[
+        setUpFakeXcodeBuildHandler(
+          exitCode: 1,
+          onRun: (_) {
+            fileSystem.systemTempDirectory.childDirectory(_xcBundleDirectoryPath).createSync();
+          },
+        ),
+        setUpLegacyXCResultCommand(stdout: kSampleResultJsonWithProvisionIssue),
+        ...postBuildCommands(),
+      ]);
 
-        createMinimalMockProjectFiles();
+      createMinimalMockProjectFiles();
 
-        await expectLater(
-          createTestCommandRunner(command).run(const <String>['build', 'ios', '--no-pub']),
-          throwsToolExit(),
-        );
+      await expectLater(
+        createBuildRunner().run(const <String>['build', 'ios', '--no-pub']),
+        throwsToolExit(),
+      );
 
-        expect(logger.errorText, contains('Some Provisioning profile issue.'));
-        expect(
-          logger.errorText,
-          contains(
-            'It appears that there was a problem signing your application prior to installation on the device.',
-          ),
-        );
-        expect(
-          logger.errorText,
-          contains('Verify that the Bundle Identifier in your project is your signing id in Xcode'),
-        );
-        expect(logger.errorText, contains('open ios/Runner.xcworkspace'));
-        expect(
-          logger.errorText,
-          contains("Also try selecting 'Product > Build' to fix the problem."),
-        );
-      },
-      overrides: <Type, Generator>{
-        FileSystem: () => fileSystem,
-        Logger: () => logger,
-        ProcessManager: () => processManager,
-        Pub: FakePubWithPrimedDeps.new,
-        Platform: () => macosPlatform,
-        XcodeProjectInterpreter: () => FakeXcodeProjectInterpreterWithBuildSettings(),
-      },
-    );
+      expect(logger.errorText, contains('Some Provisioning profile issue.'));
+      expect(logger.errorText, contains('Error: could not code sign the application.'));
+      expect(logger.errorText, contains('To resolve this issue, try the following steps:'));
+      expect(logger.errorText, contains('open ios/Runner.xcworkspace'));
+      expect(logger.errorText, contains('In Runner > Signing & Capabilities, verify:'));
+      expect(
+        logger.errorText,
+        contains(
+          'In Xcode Settings > Accounts, verify the correct Apple Developer account is added',
+        ),
+      );
+      expect(
+        logger.errorText,
+        contains('Run Product > Build and fix any code signing issues shown by Xcode.'),
+      );
+    });
 
-    testUsingContext(
-      'Display xcresult issues with no provisioning profile.',
-      () async {
-        final BuildCommand command = BuildCommand(
-          artifacts: artifacts,
-          androidSdk: FakeAndroidSdk(),
-          buildSystem: TestBuildSystem.all(BuildResult(success: true)),
-          fileSystem: fileSystem,
-          logger: logger,
-          processUtils: processUtils,
-          osUtils: FakeOperatingSystemUtils(),
-        );
-        processManager.addCommands(<FakeCommand>[
-          xattrCommand,
-          setUpFakeXcodeBuildHandler(
-            exitCode: 1,
-            onRun: (_) {
-              fileSystem.systemTempDirectory.childDirectory(_xcBundleDirectoryPath).createSync();
-            },
-          ),
-          setUpXCResultCommand(stdout: kSampleResultJsonWithNoProvisioningProfileIssue),
-          setUpRsyncCommand(),
-        ]);
+    test('Display xcresult issues with no provisioning profile.', () async {
+      processManager.addCommands(<FakeCommand>[
+        setUpFakeXcodeBuildHandler(
+          exitCode: 1,
+          onRun: (_) {
+            fileSystem.systemTempDirectory.childDirectory(_xcBundleDirectoryPath).createSync();
+          },
+        ),
+        setUpLegacyXCResultCommand(stdout: kSampleResultJsonWithNoProvisioningProfileIssue),
+        ...postBuildCommands(),
+      ]);
 
-        createMinimalMockProjectFiles();
+      createMinimalMockProjectFiles();
 
-        await expectLater(
-          createTestCommandRunner(command).run(const <String>['build', 'ios', '--no-pub']),
-          throwsToolExit(),
-        );
+      await expectLater(
+        createBuildRunner().run(const <String>['build', 'ios', '--no-pub']),
+        throwsToolExit(),
+      );
 
-        expect(
-          logger.errorText,
-          contains(
-            'Runner requires a provisioning profile. Select a provisioning profile in the Signing & Capabilities editor',
-          ),
-        );
-        expect(logger.errorText, contains(noProvisioningProfileInstruction));
-      },
-      overrides: <Type, Generator>{
-        FileSystem: () => fileSystem,
-        Logger: () => logger,
-        ProcessManager: () => processManager,
-        Pub: FakePubWithPrimedDeps.new,
-        Platform: () => macosPlatform,
-        XcodeProjectInterpreter: () => FakeXcodeProjectInterpreterWithBuildSettings(),
-      },
-    );
+      expect(
+        logger.errorText,
+        contains(
+          'Runner requires a provisioning profile. Select a provisioning profile in the Signing & Capabilities editor',
+        ),
+      );
+      expect(logger.errorText, contains(noProvisioningProfileInstruction));
+    });
 
-    testUsingContext(
-      'Extra error message for missing simulator platform in xcresult bundle.',
-      () async {
-        final BuildCommand command = BuildCommand(
-          artifacts: artifacts,
-          androidSdk: FakeAndroidSdk(),
-          buildSystem: TestBuildSystem.all(BuildResult(success: true)),
-          fileSystem: fileSystem,
-          logger: logger,
-          processUtils: processUtils,
-          osUtils: FakeOperatingSystemUtils(),
-        );
-        processManager.addCommands(<FakeCommand>[
-          xattrCommand,
-          setUpFakeXcodeBuildHandler(
-            exitCode: 1,
-            onRun: (_) {
-              fileSystem.systemTempDirectory.childDirectory(_xcBundleDirectoryPath).createSync();
-            },
-          ),
-          setUpXCResultCommand(stdout: kSampleResultJsonWithActionIssues),
-          setUpRsyncCommand(),
-        ]);
+    test('Extra error message for missing simulator platform in xcresult bundle.', () async {
+      processManager.addCommands(<FakeCommand>[
+        setUpFakeXcodeBuildHandler(
+          exitCode: 1,
+          onRun: (_) {
+            fileSystem.systemTempDirectory.childDirectory(_xcBundleDirectoryPath).createSync();
+          },
+        ),
+        setUpLegacyXCResultCommand(stdout: kSampleResultJsonWithActionIssues),
+        ...postBuildCommands(),
+      ]);
 
-        createMinimalMockProjectFiles();
+      createMinimalMockProjectFiles();
 
-        await expectLater(
-          createTestCommandRunner(command).run(const <String>['build', 'ios', '--no-pub']),
-          throwsToolExit(),
-        );
+      await expectLater(
+        createBuildRunner().run(const <String>['build', 'ios', '--no-pub']),
+        throwsToolExit(),
+      );
 
-        expect(logger.errorText, contains(missingPlatformInstructions('iOS 17.0')));
-      },
-      overrides: <Type, Generator>{
-        FileSystem: () => fileSystem,
-        Logger: () => logger,
-        ProcessManager: () => processManager,
-        Pub: FakePubWithPrimedDeps.new,
-        Platform: () => macosPlatform,
-        XcodeProjectInterpreter: () => FakeXcodeProjectInterpreterWithBuildSettings(),
-      },
-    );
+      expect(logger.errorText, contains(missingPlatformInstructions('iOS 17.0')));
+    });
 
-    testUsingContext(
-      'Delete xcresult bundle before each xcodebuild command.',
-      () async {
-        final BuildCommand command = BuildCommand(
-          artifacts: artifacts,
-          androidSdk: FakeAndroidSdk(),
-          buildSystem: TestBuildSystem.all(BuildResult(success: true)),
-          fileSystem: fileSystem,
-          logger: logger,
-          processUtils: processUtils,
-          osUtils: FakeOperatingSystemUtils(),
-        );
-        processManager.addCommands(<FakeCommand>[
-          xattrCommand,
-          // Intentionally fail the first xcodebuild command with concurrent run failure message.
-          setUpFakeXcodeBuildHandler(
-            exitCode: 1,
-            stdout: '$kConcurrentRunFailureMessage1 $kConcurrentRunFailureMessage2',
-            onRun: (_) {
-              fileSystem.systemTempDirectory
-                  .childDirectory(_xcBundleDirectoryPath)
-                  .childFile('result.xcresult')
-                  .createSync(recursive: true);
-            },
-          ),
-          // The second xcodebuild is triggered due to above concurrent run failure message.
-          setUpFakeXcodeBuildHandler(
-            onRun: (_) {
-              // If the file is not cleaned, throw an error, test failure.
-              if (fileSystem.systemTempDirectory
-                  .childDirectory(_xcBundleDirectoryPath)
-                  .existsSync()) {
-                throwToolExit('xcresult bundle file existed.', exitCode: 2);
-              }
-              fileSystem.systemTempDirectory
-                  .childDirectory(_xcBundleDirectoryPath)
-                  .childFile('result.xcresult')
-                  .createSync(recursive: true);
-            },
-          ),
-          setUpXCResultCommand(stdout: kSampleResultJsonNoIssues),
-          setUpRsyncCommand(),
-        ]);
+    test('Delete xcresult bundle before each xcodebuild command.', () async {
+      processManager.addCommands(<FakeCommand>[
+        // Intentionally fail the first xcodebuild command with concurrent run failure message.
+        setUpFakeXcodeBuildHandler(
+          exitCode: 1,
+          stdout: '$kConcurrentRunFailureMessage1 $kConcurrentRunFailureMessage2',
+          onRun: (_) {
+            fileSystem.systemTempDirectory
+                .childDirectory(_xcBundleDirectoryPath)
+                .childFile('result.xcresult')
+                .createSync(recursive: true);
+          },
+        ),
+        // The second xcodebuild is triggered due to above concurrent run failure message.
+        setUpFakeXcodeBuildHandler(
+          onRun: (_) {
+            // If the file is not cleaned, throw an error, test failure.
+            if (fileSystem.systemTempDirectory
+                .childDirectory(_xcBundleDirectoryPath)
+                .existsSync()) {
+              throwToolExit('xcresult bundle file existed.', exitCode: 2);
+            }
+            fileSystem.systemTempDirectory
+                .childDirectory(_xcBundleDirectoryPath)
+                .childFile('result.xcresult')
+                .createSync(recursive: true);
+          },
+        ),
+        setUpLegacyXCResultCommand(stdout: kSampleResultJsonNoIssues),
+        ...postBuildCommands(),
+      ]);
 
-        createMinimalMockProjectFiles();
+      createMinimalMockProjectFiles();
 
-        await createTestCommandRunner(command).run(const <String>['build', 'ios', '--no-pub']);
+      await createBuildRunner().run(const <String>['build', 'ios', '--no-pub']);
 
-        expect(logger.statusText, contains('Xcode build done.'));
-      },
-      overrides: <Type, Generator>{
-        FileSystem: () => fileSystem,
-        Logger: () => logger,
-        ProcessManager: () => processManager,
-        Pub: FakePubWithPrimedDeps.new,
-        Platform: () => macosPlatform,
-        XcodeProjectInterpreter: () => FakeXcodeProjectInterpreterWithBuildSettings(),
-      },
-    );
+      expect(logger.statusText, contains('Xcode build done.'));
+    });
 
-    testUsingContext(
+    test(
       'Failed to parse xcresult but display missing provisioning profile issue from stdout.',
       () async {
-        final BuildCommand command = BuildCommand(
-          artifacts: artifacts,
-          androidSdk: FakeAndroidSdk(),
-          buildSystem: TestBuildSystem.all(BuildResult(success: true)),
-          fileSystem: fileSystem,
-          logger: logger,
-          processUtils: processUtils,
-          osUtils: FakeOperatingSystemUtils(),
-        );
         processManager.addCommands(<FakeCommand>[
-          xattrCommand,
           setUpFakeXcodeBuildHandler(
             exitCode: 1,
             stdout: '''
@@ -1238,464 +966,388 @@ Runner requires a provisioning profile. Select a provisioning profile in the Sig
               fileSystem.systemTempDirectory.childDirectory(_xcBundleDirectoryPath).createSync();
             },
           ),
-          setUpXCResultCommand(stdout: kSampleResultJsonInvalidIssuesMap),
-          setUpRsyncCommand(),
+          setUpLegacyXCResultCommand(stdout: kSampleResultJsonInvalidIssuesMap),
+          ...postBuildCommands(),
         ]);
 
         createMinimalMockProjectFiles();
 
         await expectLater(
-          createTestCommandRunner(command).run(const <String>['build', 'ios', '--no-pub']),
+          createBuildRunner().run(const <String>['build', 'ios', '--no-pub']),
           throwsToolExit(),
         );
 
         expect(logger.errorText, contains(noProvisioningProfileInstruction));
       },
-      overrides: <Type, Generator>{
-        FileSystem: () => fileSystem,
-        Logger: () => logger,
-        ProcessManager: () => processManager,
-        Pub: FakePubWithPrimedDeps.new,
-        Platform: () => macosPlatform,
-        XcodeProjectInterpreter: () => FakeXcodeProjectInterpreterWithBuildSettings(),
-      },
     );
 
-    testUsingContext(
-      'Failed to parse xcresult but detected no development team issue.',
-      () async {
-        final BuildCommand command = BuildCommand(
-          artifacts: artifacts,
-          androidSdk: FakeAndroidSdk(),
-          buildSystem: TestBuildSystem.all(BuildResult(success: true)),
-          fileSystem: fileSystem,
-          logger: logger,
-          processUtils: processUtils,
-          osUtils: FakeOperatingSystemUtils(),
-        );
-        processManager.addCommands(<FakeCommand>[
-          xattrCommand,
-          setUpFakeXcodeBuildHandler(
-            exitCode: 1,
-            onRun: (_) {
-              fileSystem.systemTempDirectory.childDirectory(_xcBundleDirectoryPath).createSync();
-            },
+    test('Failed to parse xcresult but detected no development team issue.', () async {
+      processManager.addCommands(<FakeCommand>[
+        setUpFakeXcodeBuildHandler(
+          exitCode: 1,
+          onRun: (_) {
+            fileSystem.systemTempDirectory.childDirectory(_xcBundleDirectoryPath).createSync();
+          },
+        ),
+        setUpLegacyXCResultCommand(stdout: kSampleResultJsonInvalidIssuesMap),
+        ...postBuildCommands(),
+      ]);
+
+      createMinimalMockProjectFiles();
+
+      await expectLater(
+        createBuildRunner(
+          xcodeProjectInterpreter: FakeXcodeProjectInterpreterWithBuildSettings(
+            developmentTeam: null,
           ),
-          setUpXCResultCommand(stdout: kSampleResultJsonInvalidIssuesMap),
-          setUpRsyncCommand(),
-        ]);
+        ).run(const <String>['build', 'ios', '--no-pub']),
+        throwsToolExit(),
+      );
 
-        createMinimalMockProjectFiles();
+      expect(logger.errorText, contains(noDevelopmentTeamInstruction));
+    });
 
-        await expectLater(
-          createTestCommandRunner(command).run(const <String>['build', 'ios', '--no-pub']),
-          throwsToolExit(),
-        );
+    test('xcresult did not detect issue but detected by stdout.', () async {
+      createMinimalMockProjectFiles();
 
-        expect(logger.errorText, contains(noDevelopmentTeamInstruction));
-      },
-      overrides: <Type, Generator>{
-        FileSystem: () => fileSystem,
-        Logger: () => logger,
-        ProcessManager: () => processManager,
-        Pub: FakePubWithPrimedDeps.new,
-        Platform: () => macosPlatform,
-        XcodeProjectInterpreter:
-            () => FakeXcodeProjectInterpreterWithBuildSettings(developmentTeam: null),
-      },
-    );
-
-    testUsingContext(
-      'xcresult did not detect issue but detected by stdout.',
-      () async {
-        final BuildCommand command = BuildCommand(
-          artifacts: artifacts,
-          androidSdk: FakeAndroidSdk(),
-          buildSystem: TestBuildSystem.all(BuildResult(success: true)),
-          fileSystem: fileSystem,
-          logger: logger,
-          processUtils: processUtils,
-          osUtils: FakeOperatingSystemUtils(),
-        );
-
-        createMinimalMockProjectFiles();
-
-        await expectLater(
-          createTestCommandRunner(command).run(const <String>['build', 'ios', '--no-pub']),
-          throwsToolExit(),
-        );
-
-        expect(testLogger.errorText, contains(noProvisioningProfileInstruction));
-      },
-      overrides: <Type, Generator>{
-        FileSystem: () => fileSystem,
-        ProcessManager:
-            () => FakeProcessManager.list(<FakeCommand>[
-              xattrCommand,
-              setUpFakeXcodeBuildHandler(
-                exitCode: 1,
-                stdout: '''
+      await expectLater(
+        createBuildRunner(
+          pm: FakeProcessManager.list(<FakeCommand>[
+            setUpFakeXcodeBuildHandler(
+              exitCode: 1,
+              stdout: '''
 Runner requires a provisioning profile. Select a provisioning profile in the Signing & Capabilities editor
 ''',
-                onRun: (_) {
-                  fileSystem.systemTempDirectory
-                      .childDirectory(_xcBundleDirectoryPath)
-                      .createSync();
-                },
-              ),
-              setUpXCResultCommand(stdout: kSampleResultJsonNoIssues),
-              setUpRsyncCommand(),
-            ]),
-        Pub: FakePubWithPrimedDeps.new,
-        EnvironmentType: () => EnvironmentType.physical,
-        Platform: () => macosPlatform,
-        XcodeProjectInterpreter: () => FakeXcodeProjectInterpreterWithBuildSettings(),
-      },
-    );
+              onRun: (_) {
+                fileSystem.systemTempDirectory.childDirectory(_xcBundleDirectoryPath).createSync();
+              },
+            ),
+            setUpLegacyXCResultCommand(stdout: kSampleResultJsonNoIssues),
+            ...postBuildCommands(),
+          ]),
+        ).run(const <String>['build', 'ios', '--no-pub']),
+        throwsToolExit(),
+      );
 
-    testUsingContext(
+      expect(logger.errorText, contains(noProvisioningProfileInstruction));
+    });
+
+    test(
       'xcresult did not detect issue, no development team is detected from build setting.',
       () async {
-        final BuildCommand command = BuildCommand(
-          artifacts: artifacts,
-          androidSdk: FakeAndroidSdk(),
-          buildSystem: TestBuildSystem.all(BuildResult(success: true)),
-          fileSystem: fileSystem,
-          logger: logger,
-          processUtils: processUtils,
-          osUtils: FakeOperatingSystemUtils(),
-        );
         processManager.addCommands(<FakeCommand>[
-          xattrCommand,
           setUpFakeXcodeBuildHandler(
             exitCode: 1,
             onRun: (_) {
               fileSystem.systemTempDirectory.childDirectory(_xcBundleDirectoryPath).createSync();
             },
           ),
-          setUpXCResultCommand(stdout: kSampleResultJsonInvalidIssuesMap),
-          setUpRsyncCommand(),
+          setUpLegacyXCResultCommand(stdout: kSampleResultJsonInvalidIssuesMap),
+          ...postBuildCommands(),
         ]);
 
         createMinimalMockProjectFiles();
 
         await expectLater(
-          createTestCommandRunner(command).run(const <String>['build', 'ios', '--no-pub']),
-          throwsToolExit(),
-        );
-
-        expect(testLogger.errorText, contains(noDevelopmentTeamInstruction));
-      },
-      overrides: <Type, Generator>{
-        FileSystem: () => fileSystem,
-        ProcessManager: () => processManager,
-        Pub: FakePubWithPrimedDeps.new,
-        Platform: () => macosPlatform,
-        XcodeProjectInterpreter:
-            () => FakeXcodeProjectInterpreterWithBuildSettings(developmentTeam: null),
-      },
-    );
-
-    testUsingContext(
-      'No development team issue error message is not displayed if no provisioning profile issue is detected from xcresult first.',
-      () async {
-        final BuildCommand command = BuildCommand(
-          artifacts: artifacts,
-          androidSdk: FakeAndroidSdk(),
-          buildSystem: TestBuildSystem.all(BuildResult(success: true)),
-          fileSystem: fileSystem,
-          logger: logger,
-          processUtils: processUtils,
-          osUtils: FakeOperatingSystemUtils(),
-        );
-        processManager.addCommands(<FakeCommand>[
-          xattrCommand,
-          setUpFakeXcodeBuildHandler(
-            exitCode: 1,
-            onRun: (_) {
-              fileSystem.systemTempDirectory.childDirectory(_xcBundleDirectoryPath).createSync();
-            },
-          ),
-          setUpXCResultCommand(stdout: kSampleResultJsonWithNoProvisioningProfileIssue),
-          setUpRsyncCommand(),
-        ]);
-
-        createMinimalMockProjectFiles();
-
-        await expectLater(
-          createTestCommandRunner(command).run(const <String>['build', 'ios', '--no-pub']),
-          throwsToolExit(),
-        );
-
-        expect(logger.errorText, contains(noProvisioningProfileInstruction));
-        expect(logger.errorText, isNot(contains(noDevelopmentTeamInstruction)));
-      },
-      overrides: <Type, Generator>{
-        FileSystem: () => fileSystem,
-        Logger: () => logger,
-        ProcessManager: () => processManager,
-        Pub: FakePubWithPrimedDeps.new,
-        Platform: () => macosPlatform,
-        XcodeProjectInterpreter:
-            () => FakeXcodeProjectInterpreterWithBuildSettings(developmentTeam: null),
-      },
-    );
-
-    testUsingContext(
-      'General provisioning profile issue error message is not displayed if no development team issue is detected first.',
-      () async {
-        final BuildCommand command = BuildCommand(
-          artifacts: artifacts,
-          androidSdk: FakeAndroidSdk(),
-          buildSystem: TestBuildSystem.all(BuildResult(success: true)),
-          fileSystem: fileSystem,
-          logger: logger,
-          processUtils: processUtils,
-          osUtils: FakeOperatingSystemUtils(),
-        );
-        processManager.addCommands(<FakeCommand>[
-          xattrCommand,
-          setUpFakeXcodeBuildHandler(
-            exitCode: 1,
-            onRun: (_) {
-              fileSystem.systemTempDirectory.childDirectory(_xcBundleDirectoryPath).createSync();
-            },
-          ),
-          setUpXCResultCommand(stdout: kSampleResultJsonWithProvisionIssue),
-          setUpRsyncCommand(),
-        ]);
-
-        createMinimalMockProjectFiles();
-
-        await expectLater(
-          createTestCommandRunner(command).run(const <String>['build', 'ios', '--no-pub']),
+          createBuildRunner(
+            xcodeProjectInterpreter: FakeXcodeProjectInterpreterWithBuildSettings(
+              developmentTeam: null,
+            ),
+          ).run(const <String>['build', 'ios', '--no-pub']),
           throwsToolExit(),
         );
 
         expect(logger.errorText, contains(noDevelopmentTeamInstruction));
-        expect(
-          logger.errorText,
-          isNot(
-            contains(
-              'It appears that there was a problem signing your application prior to installation on the device.',
-            ),
-          ),
-        );
-      },
-      overrides: <Type, Generator>{
-        FileSystem: () => fileSystem,
-        Logger: () => logger,
-        ProcessManager: () => processManager,
-        Pub: FakePubWithPrimedDeps.new,
-        Platform: () => macosPlatform,
-        XcodeProjectInterpreter:
-            () => FakeXcodeProjectInterpreterWithBuildSettings(developmentTeam: null),
       },
     );
+
+    test('No development team issue error message is not displayed if no provisioning profile issue is detected from xcresult first.', () async {
+      processManager.addCommands(<FakeCommand>[
+        setUpFakeXcodeBuildHandler(
+          exitCode: 1,
+          onRun: (_) {
+            fileSystem.systemTempDirectory.childDirectory(_xcBundleDirectoryPath).createSync();
+          },
+        ),
+        setUpLegacyXCResultCommand(stdout: kSampleResultJsonWithNoProvisioningProfileIssue),
+        ...postBuildCommands(),
+      ]);
+
+      createMinimalMockProjectFiles();
+
+      await expectLater(
+        createBuildRunner(
+          xcodeProjectInterpreter: FakeXcodeProjectInterpreterWithBuildSettings(
+            developmentTeam: null,
+          ),
+        ).run(const <String>['build', 'ios', '--no-pub']),
+        throwsToolExit(),
+      );
+
+      expect(logger.errorText, contains(noProvisioningProfileInstruction));
+      expect(logger.errorText, isNot(contains(noDevelopmentTeamInstruction)));
+    });
+
+    test('General provisioning profile issue error message is not displayed if no development team issue is detected first.', () async {
+      processManager.addCommands(<FakeCommand>[
+        setUpFakeXcodeBuildHandler(
+          exitCode: 1,
+          onRun: (_) {
+            fileSystem.systemTempDirectory.childDirectory(_xcBundleDirectoryPath).createSync();
+          },
+        ),
+        setUpLegacyXCResultCommand(stdout: kSampleResultJsonWithProvisionIssue),
+        ...postBuildCommands(),
+      ]);
+
+      createMinimalMockProjectFiles();
+
+      await expectLater(
+        createBuildRunner(
+          xcodeProjectInterpreter: FakeXcodeProjectInterpreterWithBuildSettings(
+            developmentTeam: null,
+          ),
+        ).run(const <String>['build', 'ios', '--no-pub']),
+        throwsToolExit(),
+      );
+
+      expect(logger.errorText, contains(noDevelopmentTeamInstruction));
+      expect(logger.errorText, isNot(contains('Error: could not code sign the application.')));
+    });
   });
 
   group('xcresults simulator', () {
-    testUsingContext(
-      'Trace error if xcresult is empty.',
+    test('Trace error if xcresult is empty.', () async {
+      processManager.addCommands(<FakeCommand>[
+        setUpFakeXcodeBuildHandler(
+          simulator: true,
+          exitCode: 1,
+          onRun: (_) {
+            fileSystem.systemTempDirectory.childDirectory(_xcBundleDirectoryPath).createSync();
+          },
+        ),
+        setUpLegacyXCResultCommand(),
+        ...postBuildCommands(),
+      ]);
+
+      createMinimalMockProjectFiles();
+
+      await expectLater(
+        createBuildRunner().run(const <String>['build', 'ios', '--simulator', '--no-pub']),
+        throwsToolExit(),
+      );
+
+      expect(logger.traceText, contains('xcresult parser: Unrecognized top level json format.'));
+    });
+
+    test('Display xcresult issues on console if parsed.', () async {
+      processManager.addCommands(<FakeCommand>[
+        setUpFakeXcodeBuildHandler(
+          simulator: true,
+          exitCode: 1,
+          onRun: (_) {
+            fileSystem.systemTempDirectory.childDirectory(_xcBundleDirectoryPath).createSync();
+          },
+        ),
+        setUpLegacyXCResultCommand(stdout: kSampleResultJsonWithIssues),
+        ...postBuildCommands(),
+      ]);
+
+      createMinimalMockProjectFiles();
+
+      await expectLater(
+        createBuildRunner().run(const <String>['build', 'ios', '--simulator', '--no-pub']),
+        throwsToolExit(),
+      );
+
+      expect(logger.errorText, contains("Use of undeclared identifier 'asdas'"));
+      expect(
+        logger.errorText,
+        contains('/Users/m/Projects/test_create/ios/Runner/AppDelegate.m:7:56'),
+      );
+    });
+
+    test('Do not display xcresult issues that needs to be discarded.', () async {
+      processManager.addCommands(<FakeCommand>[
+        setUpFakeXcodeBuildHandler(
+          simulator: true,
+          exitCode: 1,
+          onRun: (_) {
+            fileSystem.systemTempDirectory.childDirectory(_xcBundleDirectoryPath).createSync();
+          },
+        ),
+        setUpLegacyXCResultCommand(stdout: kSampleResultJsonWithIssuesToBeDiscarded),
+        ...postBuildCommands(),
+      ]);
+
+      createMinimalMockProjectFiles();
+
+      await expectLater(
+        createBuildRunner().run(const <String>['build', 'ios', '--simulator', '--no-pub']),
+        throwsToolExit(),
+      );
+
+      expect(logger.errorText, contains("Use of undeclared identifier 'asdas'"));
+      expect(
+        logger.errorText,
+        contains('/Users/m/Projects/test_create/ios/Runner/AppDelegate.m:7:56'),
+      );
+      expect(
+        logger.errorText,
+        isNot(contains('Command PhaseScriptExecution failed with a nonzero exit code')),
+      );
+      expect(
+        logger.warningText,
+        isNot(contains('but the range of supported deployment target versions is')),
+      );
+    });
+
+    test('Trace if xcresult bundle does not exist.', () async {
+      processManager.addCommands(<FakeCommand>[
+        setUpFakeXcodeBuildHandler(simulator: true, exitCode: 1),
+        setUpLegacyXCResultCommand(stdout: kSampleResultJsonWithIssues),
+        ...postBuildCommands(),
+      ]);
+
+      createMinimalMockProjectFiles();
+
+      await expectLater(
+        createBuildRunner().run(const <String>['build', 'ios', '--simulator', '--no-pub']),
+        throwsToolExit(),
+      );
+
+      expect(
+        logger.traceText,
+        contains('The xcresult bundle are not generated. Displaying xcresult is disabled.'),
+      );
+    });
+
+    test('Do not crash if temporary build directory is deleted before cleanup.', () async {
+      processManager.addCommands(<FakeCommand>[
+        setUpFakeXcodeBuildHandler(
+          simulator: true,
+          exitCode: 1,
+          onRun: (_) {
+            final Directory tempDir = fileSystem.directory(_xcBundleDirectoryPath).parent;
+            expect(tempDir, exists);
+            tempDir.deleteSync(recursive: true);
+          },
+        ),
+      ]);
+
+      createMinimalMockProjectFiles();
+
+      await expectLater(
+        createBuildRunner().run(const <String>['build', 'ios', '--simulator', '--no-pub']),
+        throwsToolExit(message: 'Encountered error while building for simulator.'),
+      );
+      expect(processManager.hasRemainingExpectations, isFalse);
+    });
+
+    Future<void> runTerminalBuildWithDeletedTempDir({
+      required void Function(Directory tempDir, File pipeFile) onXcodeRun,
+      String initialPipeContents = '',
+    }) async {
+      final errorHandlingFileSystem = ErrorHandlingFileSystem(
+        delegate: fileSystem,
+        platform: macosPlatform,
+      );
+      final CommandRunner<void> runner = createBuildRunner(
+        fs: errorHandlingFileSystem,
+        testLogger: _TerminalBufferLogger(),
+        osUtils: _PipeOperatingSystemUtils(
+          errorHandlingFileSystem,
+          initialContents: initialPipeContents,
+        ),
+      );
+      final Directory tempDir = errorHandlingFileSystem.directory(_xcBundleDirectoryPath).parent;
+      final File pipeFile = tempDir.childFile('pipe_to_stdout');
+      processManager.addCommand(
+        setUpFakeXcodeBuildHandler(
+          simulator: true,
+          exitCode: 1,
+          scriptOutputStreamFile: pipeFile.path,
+          onRun: (_) {
+            expect(pipeFile, exists);
+            onXcodeRun(tempDir, pipeFile);
+          },
+        ),
+      );
+
+      createMinimalMockProjectFiles();
+
+      await expectLater(
+        runner.run(const <String>['build', 'ios', '--simulator', '--no-pub']),
+        throwsToolExit(message: 'Encountered error while building for simulator.'),
+      );
+      expect(tempDir, isNot(exists));
+      expect(pipeFile, isNot(exists));
+      expect(processManager.hasRemainingExpectations, isFalse);
+    }
+
+    test(
+      'Do not crash if temporary build directory is deleted before cleanup in terminal session.',
       () async {
-        final BuildCommand command = BuildCommand(
-          artifacts: artifacts,
-          androidSdk: FakeAndroidSdk(),
-          buildSystem: TestBuildSystem.all(BuildResult(success: true)),
-          fileSystem: fileSystem,
-          logger: logger,
-          processUtils: processUtils,
-          osUtils: FakeOperatingSystemUtils(),
+        await runTerminalBuildWithDeletedTempDir(
+          onXcodeRun: (Directory tempDir, File pipeFile) {
+            tempDir.deleteSync(recursive: true);
+          },
         );
-        processManager.addCommands(<FakeCommand>[
-          xattrCommand,
-          setUpFakeXcodeBuildHandler(
-            simulator: true,
-            exitCode: 1,
-            onRun: (_) {
-              fileSystem.systemTempDirectory.childDirectory(_xcBundleDirectoryPath).createSync();
-            },
-          ),
-          setUpXCResultCommand(),
-          setUpRsyncCommand(),
-        ]);
-
-        createMinimalMockProjectFiles();
-
-        await expectLater(
-          createTestCommandRunner(
-            command,
-          ).run(const <String>['build', 'ios', '--simulator', '--no-pub']),
-          throwsToolExit(),
-        );
-
-        expect(logger.traceText, contains('xcresult parser: Unrecognized top level json format.'));
-      },
-      overrides: <Type, Generator>{
-        FileSystem: () => fileSystem,
-        Logger: () => logger,
-        ProcessManager: () => processManager,
-        Pub: FakePubWithPrimedDeps.new,
-        Platform: () => macosPlatform,
-        XcodeProjectInterpreter: () => FakeXcodeProjectInterpreterWithBuildSettings(),
       },
     );
 
-    testUsingContext(
-      'Display xcresult issues on console if parsed.',
+    test(
+      'Do not crash if temporary build directory is deleted during pipe write in terminal session.',
       () async {
-        final BuildCommand command = BuildCommand(
-          artifacts: artifacts,
-          androidSdk: FakeAndroidSdk(),
-          buildSystem: TestBuildSystem.all(BuildResult(success: true)),
-          fileSystem: fileSystem,
-          logger: logger,
-          processUtils: processUtils,
-          osUtils: FakeOperatingSystemUtils(),
+        // POSIX errno for ENOENT (No such file or directory).
+        const kEnoent = 2;
+        var deleteOnNextPipeWrite = false;
+        fileSystem = MemoryFileSystem.test(
+          opHandle: (String path, FileSystemOp op) {
+            if (deleteOnNextPipeWrite &&
+                op == FileSystemOp.write &&
+                path.endsWith('pipe_to_stdout')) {
+              deleteOnNextPipeWrite = false;
+              fileSystem.directory(_xcBundleDirectoryPath).parent.deleteSync(recursive: true);
+              throw FileSystemException(
+                'Cannot open file',
+                path,
+                const OSError('No such file or directory', kEnoent),
+              );
+            }
+          },
         );
-        processManager.addCommands(<FakeCommand>[
-          xattrCommand,
-          setUpFakeXcodeBuildHandler(
-            simulator: true,
-            exitCode: 1,
-            onRun: (_) {
-              fileSystem.systemTempDirectory.childDirectory(_xcBundleDirectoryPath).createSync();
-            },
-          ),
-          setUpXCResultCommand(stdout: kSampleResultJsonWithIssues),
-          setUpRsyncCommand(),
-        ]);
-
-        createMinimalMockProjectFiles();
-
-        await expectLater(
-          createTestCommandRunner(
-            command,
-          ).run(const <String>['build', 'ios', '--simulator', '--no-pub']),
-          throwsToolExit(),
+        await runTerminalBuildWithDeletedTempDir(
+          initialPipeContents: 'all done\n',
+          onXcodeRun: (Directory tempDir, File pipeFile) {
+            deleteOnNextPipeWrite = true;
+          },
         );
-
-        expect(logger.errorText, contains("Use of undeclared identifier 'asdas'"));
-        expect(
-          logger.errorText,
-          contains('/Users/m/Projects/test_create/ios/Runner/AppDelegate.m:7:56'),
-        );
-      },
-      overrides: <Type, Generator>{
-        FileSystem: () => fileSystem,
-        Logger: () => logger,
-        ProcessManager: () => processManager,
-        Pub: FakePubWithPrimedDeps.new,
-        Platform: () => macosPlatform,
-        XcodeProjectInterpreter: () => FakeXcodeProjectInterpreterWithBuildSettings(),
       },
     );
 
-    testUsingContext(
-      'Do not display xcresult issues that needs to be discarded.',
-      () async {
-        final BuildCommand command = BuildCommand(
-          artifacts: artifacts,
-          androidSdk: FakeAndroidSdk(),
-          buildSystem: TestBuildSystem.all(BuildResult(success: true)),
-          fileSystem: fileSystem,
-          logger: logger,
-          processUtils: processUtils,
-          osUtils: FakeOperatingSystemUtils(),
-        );
-
-        processManager.addCommands(<FakeCommand>[
-          xattrCommand,
-          setUpFakeXcodeBuildHandler(
-            simulator: true,
-            exitCode: 1,
-            onRun: (_) {
-              fileSystem.systemTempDirectory.childDirectory(_xcBundleDirectoryPath).createSync();
-            },
-          ),
-          setUpXCResultCommand(stdout: kSampleResultJsonWithIssuesToBeDiscarded),
-          setUpRsyncCommand(),
-        ]);
-
-        createMinimalMockProjectFiles();
-
-        await expectLater(
-          createTestCommandRunner(
-            command,
-          ).run(const <String>['build', 'ios', '--simulator', '--no-pub']),
-          throwsToolExit(),
-        );
-
-        expect(logger.errorText, contains("Use of undeclared identifier 'asdas'"));
-        expect(
-          logger.errorText,
-          contains('/Users/m/Projects/test_create/ios/Runner/AppDelegate.m:7:56'),
-        );
-        expect(
-          logger.errorText,
-          isNot(contains('Command PhaseScriptExecution failed with a nonzero exit code')),
-        );
-        expect(
-          logger.warningText,
-          isNot(contains('but the range of supported deployment target versions is')),
-        );
-      },
-      overrides: <Type, Generator>{
-        FileSystem: () => fileSystem,
-        Logger: () => logger,
-        ProcessManager: () => processManager,
-        Pub: FakePubWithPrimedDeps.new,
-        Platform: () => macosPlatform,
-        XcodeProjectInterpreter: () => FakeXcodeProjectInterpreterWithBuildSettings(),
-      },
-    );
-
-    testUsingContext(
-      'Trace if xcresult bundle does not exist.',
-      () async {
-        final BuildCommand command = BuildCommand(
-          artifacts: artifacts,
-          androidSdk: FakeAndroidSdk(),
-          buildSystem: TestBuildSystem.all(BuildResult(success: true)),
-          fileSystem: fileSystem,
-          logger: logger,
-          processUtils: processUtils,
-          osUtils: FakeOperatingSystemUtils(),
-        );
-        processManager.addCommands(<FakeCommand>[
-          xattrCommand,
-          setUpFakeXcodeBuildHandler(simulator: true, exitCode: 1),
-          setUpXCResultCommand(stdout: kSampleResultJsonWithIssues),
-          setUpRsyncCommand(),
-        ]);
-
-        createMinimalMockProjectFiles();
-
-        await expectLater(
-          createTestCommandRunner(
-            command,
-          ).run(const <String>['build', 'ios', '--simulator', '--no-pub']),
-          throwsToolExit(),
-        );
-
-        expect(
-          logger.traceText,
-          contains('The xcresult bundle are not generated. Displaying xcresult is disabled.'),
-        );
-      },
-      overrides: <Type, Generator>{
-        FileSystem: () => fileSystem,
-        Logger: () => logger,
-        ProcessManager: () => processManager,
-        Pub: FakePubWithPrimedDeps.new,
-        Platform: () => macosPlatform,
-        XcodeProjectInterpreter: () => FakeXcodeProjectInterpreterWithBuildSettings(),
-      },
-    );
+    test('Do not crash if temporary build directory is deleted between existsSync and reading pipe in terminal session.', () async {
+      var deleteOnNextPipeRead = false;
+      fileSystem = MemoryFileSystem.test(
+        opHandle: (String path, FileSystemOp op) {
+          if (deleteOnNextPipeRead &&
+              (op == FileSystemOp.open || op == FileSystemOp.read) &&
+              path.endsWith('pipe_to_stdout')) {
+            deleteOnNextPipeRead = false;
+            fileSystem.directory(_xcBundleDirectoryPath).parent.deleteSync(recursive: true);
+          }
+        },
+      );
+      await runTerminalBuildWithDeletedTempDir(
+        onXcodeRun: (Directory tempDir, File pipeFile) {
+          deleteOnNextPipeRead = true;
+        },
+      );
+    });
   });
 }
 
-const String _xcBundleDirectoryPath =
+const _xcBundleDirectoryPath =
     '/.tmp_rand0/flutter_ios_build_temp_dirrand0/temporary_xcresult_bundle';
 
 class FakeAndroidSdk extends Fake implements AndroidSdk {
@@ -1714,4 +1366,32 @@ class FakeOperatingSystemUtils extends Fake implements OperatingSystemUtils {
 
   @override
   HostPlatform hostPlatform = HostPlatform.linux_x64;
+
+  @override
+  int? getDirectorySize(Directory directory) => 1024;
+
+  @override
+  void chmod(FileSystemEntity file, String mode) {}
+}
+
+class _TerminalBufferLogger extends BufferLogger {
+  _TerminalBufferLogger() : super.test();
+
+  @override
+  bool get hasTerminal => true;
+}
+
+class _PipeOperatingSystemUtils extends FakeOperatingSystemUtils {
+  _PipeOperatingSystemUtils(this._fileSystem, {this.initialContents = ''});
+
+  final FileSystem _fileSystem;
+
+  /// Defaults to an empty pipe file so the listener keeps re-reading until the
+  /// temporary directory is deleted. Pass 'all done\n' when deletion happens
+  /// after the build so the listener does not spin on microtasks and starve
+  /// FakeProcess timers.
+  final String initialContents;
+
+  @override
+  File makePipe(String path) => _fileSystem.file(path)..writeAsStringSync(initialContents);
 }

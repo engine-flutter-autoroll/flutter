@@ -10,7 +10,7 @@
 #include "flutter/lib/ui/dart_wrapper.h"
 #include "flutter/lib/ui/painting/paint.h"
 #include "flutter/lib/ui/text/paragraph.h"
-#include "flutter/third_party/txt/src/txt/paragraph_builder.h"
+#include "flutter/txt/src/txt/paragraph_builder.h"
 #include "third_party/tonic/typed_data/typed_list.h"
 
 namespace flutter {
@@ -30,7 +30,8 @@ class ParagraphBuilder : public RefCountedDartWrappable<ParagraphBuilder> {
                      double fontSize,
                      double height,
                      const std::u16string& ellipsis,
-                     const std::string& locale);
+                     const std::string& locale,
+                     const std::u16string& softHyphenString);
 
   ~ParagraphBuilder() override;
 
@@ -76,7 +77,8 @@ class ParagraphBuilder : public RefCountedDartWrappable<ParagraphBuilder> {
                             double fontSize,
                             double height,
                             const std::u16string& ellipsis,
-                            const std::string& locale);
+                            const std::string& locale,
+                            const std::u16string& softHyphenString);
 
   std::unique_ptr<txt::ParagraphBuilder> m_paragraph_builder_;
 };

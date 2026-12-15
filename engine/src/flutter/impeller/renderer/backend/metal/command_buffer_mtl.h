@@ -37,6 +37,10 @@ class CommandBufferMTL final : public CommandBuffer {
   bool OnSubmitCommands(CompletionCallback callback) override;
 
   // |CommandBuffer|
+  SubmitResult OnSubmitCommandsWithReceipt(
+      CompletionCallback callback) override;
+
+  // |CommandBuffer|
   void OnWaitUntilCompleted() override;
 
   // |CommandBuffer|
@@ -50,6 +54,9 @@ class CommandBufferMTL final : public CommandBuffer {
 
   // |CommandBuffer|
   std::shared_ptr<ComputePass> OnCreateComputePass() override;
+
+  SubmitResult SubmitCommandsInternal(bool create_scheduling_receipt,
+                                      CompletionCallback callback);
 
   CommandBufferMTL(const CommandBufferMTL&) = delete;
 

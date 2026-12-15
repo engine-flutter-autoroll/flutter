@@ -13,6 +13,7 @@
 #include "flutter/assets/native_assets.h"
 #include "flutter/common/settings.h"
 #include "flutter/fml/trace_event.h"
+#include "flutter/impeller/core/runtime_types.h"
 #include "flutter/lib/ui/text/font_collection.h"
 #include "flutter/shell/common/animator.h"
 #include "rapidjson/document.h"
@@ -34,7 +35,6 @@ fml::MallocMapping MakeMapping(const std::string& str) {
 
 Engine::Engine(
     Delegate& delegate,
-    const PointerDataDispatcherMaker& dispatcher_maker,
     const std::shared_ptr<fml::ConcurrentTaskRunner>& image_decoder_task_runner,
     const TaskRunners& task_runners,
     const Settings& settings,
@@ -54,12 +54,9 @@ Engine::Engine(
                                         io_manager,
                                         gpu_disabled_switch)),
       task_runners_(task_runners),
-      weak_factory_(this) {
-  pointer_data_dispatcher_ = dispatcher_maker(*this);
-}
+      weak_factory_(this) {}
 
 Engine::Engine(Delegate& delegate,
-               const PointerDataDispatcherMaker& dispatcher_maker,
                DartVM& vm,
                fml::RefPtr<const DartSnapshot> isolate_snapshot,
                const TaskRunners& task_runners,
@@ -70,9 +67,9 @@ Engine::Engine(Delegate& delegate,
                const fml::RefPtr<SkiaUnrefQueue>& unref_queue,
                fml::TaskRunnerAffineWeakPtr<SnapshotDelegate> snapshot_delegate,
                const std::shared_ptr<fml::SyncSwitch>& gpu_disabled_switch,
-               impeller::RuntimeStageBackend runtime_stage_type)
+               const std::shared_future<impeller::RuntimeStageBackend>&
+                   runtime_stage_backend)
     : Engine(delegate,
-             dispatcher_maker,
              vm.GetConcurrentWorkerTaskRunner(),
              task_runners,
              settings,
@@ -102,14 +99,14 @@ Engine::Engine(Delegate& delegate,
           settings_
               .skia_deterministic_rendering_on_cpu,  // deterministic rendering
           vm.GetConcurrentWorkerTaskRunner(),        // concurrent task runner
+          runtime_stage_backend,                     // runtime stage
           settings_.enable_impeller,                 // enable impeller
-          runtime_stage_type,                        // runtime stage type
+          settings_.enable_flutter_gpu               // enable impeller
       });
 }
 
 std::unique_ptr<Engine> Engine::Spawn(
     Delegate& delegate,
-    const PointerDataDispatcherMaker& dispatcher_maker,
     const Settings& settings,
     std::unique_ptr<Animator> animator,
     const std::string& initial_route,
@@ -118,7 +115,6 @@ std::unique_ptr<Engine> Engine::Spawn(
     const std::shared_ptr<fml::SyncSwitch>& gpu_disabled_switch) const {
   auto result = std::make_unique<Engine>(
       /*delegate=*/delegate,
-      /*dispatcher_maker=*/dispatcher_maker,
       /*image_decoder_task_runner=*/
       runtime_controller_->GetDartVM()->GetConcurrentWorkerTaskRunner(),
       /*task_runners=*/task_runners_,
@@ -147,7 +143,7 @@ std::unique_ptr<Engine> Engine::Spawn(
 
 Engine::~Engine() = default;
 
-fml::WeakPtr<Engine> Engine::GetWeakPtr() const {
+fml::TaskRunnerAffineWeakPtr<Engine> Engine::GetWeakPtr() const {
   return weak_factory_.GetWeakPtr();
 }
 
@@ -156,15 +152,21 @@ void Engine::SetupDefaultFontManager() {
   font_collection_->SetupDefaultFontManager(settings_.font_initialization_data);
 }
 
+void Engine::DeferDefaultFontManager() {
+  TRACE_EVENT0("flutter", "Engine::DeferDefaultFontManager");
+  font_collection_->DeferDefaultFontManager(settings_.font_initialization_data);
+}
+
 std::shared_ptr<AssetManager> Engine::GetAssetManager() {
   return asset_manager_;
 }
 
-fml::WeakPtr<ImageDecoder> Engine::GetImageDecoderWeakPtr() {
+fml::TaskRunnerAffineWeakPtr<ImageDecoder> Engine::GetImageDecoderWeakPtr() {
   return image_decoder_->GetWeakPtr();
 }
 
-fml::WeakPtr<ImageGeneratorRegistry> Engine::GetImageGeneratorRegistry() {
+fml::TaskRunnerAffineWeakPtr<ImageGeneratorRegistry>
+Engine::GetImageGeneratorRegistry() {
   return image_generator_registry_.GetWeakPtr();
 }
 
@@ -223,6 +225,8 @@ Engine::RunStatus Engine::Run(RunConfiguration configuration) {
   last_entry_point_args_ = configuration.GetEntrypointArgs();
 #endif
 
+  last_engine_id_ = configuration.GetEngineId();
+
   UpdateAssetManager(configuration.GetAssetManager());
 
   if (runtime_controller_->IsRootIsolateRunning()) {
@@ -230,13 +234,27 @@ Engine::RunStatus Engine::Run(RunConfiguration configuration) {
   }
 
   // If the embedding prefetched the default font manager, then set up the
-  // font manager later in the engine launch process.  This makes it less
-  // likely that the setup will need to wait for the prefetch to complete.
+  // font manager later in the engine launch process and defer resolving it
+  // until first font usage. This avoids blocking the UI thread if the
+  // background prefetch is still in flight.
   auto root_isolate_create_callback = [&]() {
     if (settings_.prefetched_default_font_manager) {
-      SetupDefaultFontManager();
+      DeferDefaultFontManager();
     }
   };
+
+  if (settings_.merged_platform_ui_thread ==
+      Settings::MergedPlatformUIThread::kMergeAfterLaunch) {
+    // Queue a task to the UI task runner that sets the owner of the root
+    // isolate.  This task runs after the thread merge and will therefore be
+    // executed on the platform thread.  The task will run before any tasks
+    // queued by LaunchRootIsolate that execute the app's Dart code.
+    task_runners_.GetUITaskRunner()->PostTask([engine = GetWeakPtr()]() {
+      if (engine) {
+        engine->runtime_controller_->SetRootIsolateOwnerToCurrentThread();
+      }
+    });
+  }
 
   if (!runtime_controller_->LaunchRootIsolate(
           settings_,                                 //
@@ -245,8 +263,9 @@ Engine::RunStatus Engine::Run(RunConfiguration configuration) {
           configuration.GetEntrypointLibrary(),      //
           configuration.GetEntrypointArgs(),         //
           configuration.TakeIsolateConfiguration(),  //
-          native_assets_manager_)                    //
-  ) {
+          native_assets_manager_,                    //
+          configuration.GetEngineId()))              //
+  {
     return RunStatus::Failure;
   }
 
@@ -256,6 +275,18 @@ Engine::RunStatus Engine::Run(RunConfiguration configuration) {
         std::make_unique<flutter::PlatformMessage>(
             kIsolateChannel, MakeMapping(service_id.value()), nullptr);
     HandlePlatformMessage(std::move(service_id_message));
+  }
+
+  if (settings_.merged_platform_ui_thread ==
+      Settings::MergedPlatformUIThread::kMergeAfterLaunch) {
+    // Move the UI task runner to the platform thread.
+    bool success = fml::MessageLoopTaskQueues::GetInstance()->Merge(
+        task_runners_.GetPlatformTaskRunner()->GetTaskQueueId(),
+        task_runners_.GetUITaskRunner()->GetTaskQueueId());
+    if (!success) {
+      FML_LOG(ERROR)
+          << "Unable to move the UI task runner to the platform thread";
+    }
   }
 
   return Engine::RunStatus::Success;
@@ -271,11 +302,6 @@ void Engine::ReportTimings(std::vector<int64_t> timings) {
 
 void Engine::NotifyIdle(fml::TimeDelta deadline) {
   runtime_controller_->NotifyIdle(deadline);
-}
-
-void Engine::NotifyDestroyed() {
-  TRACE_EVENT0("flutter", "Engine::NotifyDestroyed");
-  runtime_controller_->NotifyDestroyed();
 }
 
 std::optional<uint32_t> Engine::GetUIIsolateReturnCode() {
@@ -310,6 +336,10 @@ void Engine::AddView(int64_t view_id,
 
 bool Engine::RemoveView(int64_t view_id) {
   return runtime_controller_->RemoveView(view_id);
+}
+
+bool Engine::SendViewFocusEvent(const ViewFocusEvent& event) {
+  return runtime_controller_->SendViewFocusEvent(event);
 }
 
 void Engine::SetViewportMetrics(int64_t view_id,
@@ -373,7 +403,7 @@ bool Engine::HandleNavigationPlatformMessage(
   if (document.HasParseError() || !document.IsObject()) {
     return false;
   }
-  auto root = document.GetObject();
+  auto root = document.GetObj();
   auto method = root.FindMember("method");
   if (method->value != "setInitialRoute") {
     return false;
@@ -392,7 +422,7 @@ bool Engine::HandleLocalizationPlatformMessage(PlatformMessage* message) {
   if (document.HasParseError() || !document.IsObject()) {
     return false;
   }
-  auto root = document.GetObject();
+  auto root = document.GetObj();
   auto method = root.FindMember("method");
   if (method == root.MemberEnd()) {
     return false;
@@ -442,13 +472,27 @@ void Engine::DispatchPointerDataPacket(
                              /*flow_id_count=*/1,
                              /*flow_ids=*/&trace_flow_id);
   TRACE_FLOW_STEP("flutter", "PointerEvent", trace_flow_id);
-  pointer_data_dispatcher_->DispatchPacket(std::move(packet), trace_flow_id);
+  animator_->EnqueueTraceFlowId(trace_flow_id);
+  if (runtime_controller_) {
+    runtime_controller_->DispatchPointerDataPacket(*packet);
+    runtime_controller_->FlushMicrotaskQueue();
+  }
+  animator_->MaybeCleanTraceFlowIds();
 }
 
-void Engine::DispatchSemanticsAction(int node_id,
+HitTestResponse Engine::HitTest(int64_t view_id,
+                                const flutter::PointData offset) {
+  if (runtime_controller_) {
+    return runtime_controller_->HitTest(view_id, offset);
+  }
+  return {.has_platform_view = false};
+}
+
+void Engine::DispatchSemanticsAction(int64_t view_id,
+                                     int node_id,
                                      SemanticsAction action,
                                      fml::MallocMapping args) {
-  runtime_controller_->DispatchSemanticsAction(node_id, action,
+  runtime_controller_->DispatchSemanticsAction(view_id, node_id, action,
                                                std::move(args));
 }
 
@@ -490,9 +534,19 @@ void Engine::Render(int64_t view_id,
   animator_->Render(view_id, std::move(layer_tree), device_pixel_ratio);
 }
 
-void Engine::UpdateSemantics(SemanticsNodeUpdates update,
+void Engine::UpdateSemantics(int64_t view_id,
+                             SemanticsNodeUpdates update,
                              CustomAccessibilityActionUpdates actions) {
-  delegate_.OnEngineUpdateSemantics(std::move(update), std::move(actions));
+  delegate_.OnEngineUpdateSemantics(view_id, std::move(update),
+                                    std::move(actions));
+}
+
+void Engine::SetApplicationLocale(std::string locale) {
+  delegate_.OnEngineSetApplicationLocale(std::move(locale));
+}
+
+void Engine::SetSemanticsTreeEnabled(bool enabled) {
+  delegate_.OnEngineSetSemanticsTreeEnabled(enabled);
 }
 
 void Engine::HandlePlatformMessage(std::unique_ptr<PlatformMessage> message) {
@@ -522,6 +576,10 @@ double Engine::GetScaledFontSize(double unscaled_font_size,
   return delegate_.GetScaledFontSize(unscaled_font_size, configuration_id);
 }
 
+void Engine::RequestViewFocusChange(const ViewFocusChangeRequest& request) {
+  delegate_.RequestViewFocusChange(request);
+}
+
 void Engine::SetNeedsReportTimings(bool needs_reporting) {
   delegate_.SetNeedsReportTimings(needs_reporting);
 }
@@ -530,17 +588,8 @@ FontCollection& Engine::GetFontCollection() {
   return *font_collection_;
 }
 
-void Engine::DoDispatchPacket(std::unique_ptr<PointerDataPacket> packet,
-                              uint64_t trace_flow_id) {
-  animator_->EnqueueTraceFlowId(trace_flow_id);
-  if (runtime_controller_) {
-    runtime_controller_->DispatchPointerDataPacket(*packet);
-  }
-}
-
-void Engine::ScheduleSecondaryVsyncCallback(uintptr_t id,
-                                            const fml::closure& callback) {
-  animator_->ScheduleSecondaryVsyncCallback(id, callback);
+void Engine::ResetInternalState() {
+  delegate_.OnEngineResetInternalState();
 }
 
 void Engine::HandleAssetPlatformMessage(
@@ -575,6 +624,10 @@ const std::string& Engine::GetLastEntrypointLibrary() const {
 
 const std::vector<std::string>& Engine::GetLastEntrypointArgs() const {
   return last_entry_point_args_;
+}
+
+std::optional<int64_t> Engine::GetLastEngineId() const {
+  return last_engine_id_;
 }
 
 // |RuntimeDelegate|
@@ -625,6 +678,10 @@ void Engine::SetDisplays(const std::vector<DisplayData>& displays) {
 
 void Engine::ShutdownPlatformIsolates() {
   runtime_controller_->ShutdownPlatformIsolates();
+}
+
+void Engine::FlushMicrotaskQueue() {
+  runtime_controller_->FlushMicrotaskQueue();
 }
 
 }  // namespace flutter

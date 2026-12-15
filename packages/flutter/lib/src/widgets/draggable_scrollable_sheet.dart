@@ -15,6 +15,7 @@ library;
 
 import 'dart:math' as math;
 
+import 'package:collection/collection.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 
@@ -36,13 +37,19 @@ import 'value_listenable_builder.dart';
 
 /// The signature of a method that provides a [BuildContext] and
 /// [ScrollController] for building a widget that may overflow the draggable
-/// [Axis] of the containing [DraggableScrollableSheet].
+/// [Axis] of the containing area.
 ///
-/// Users should apply the [scrollController] to a [ScrollView] subclass, such
-/// as a [SingleChildScrollView], [ListView] or [GridView], to have the whole
-/// sheet be draggable.
-typedef ScrollableWidgetBuilder =
-    Widget Function(BuildContext context, ScrollController scrollController);
+/// This builder is used when a widget is expected to have a scrollable child
+/// widget, and a vertical gesture needs to trigger scrolling and some other behavior
+/// during that same gesture.
+///
+/// For example, users  of [DraggableScrollableSheet] should apply the [scrollController]
+/// to a [ScrollView] subclass, such as a [SingleChildScrollView], [ListView] or
+/// [GridView], to have the whole sheet be draggable.
+typedef ScrollableWidgetBuilder = Widget Function(
+  BuildContext context,
+  ScrollController scrollController,
+);
 
 /// Controls a [DraggableScrollableSheet].
 ///
@@ -124,11 +131,12 @@ class DraggableScrollableController extends ChangeNotifier {
   /// When calling [animateTo] in widget tests, `await`ing the returned
   /// [Future] may cause the test to hang and timeout. Instead, use
   /// [WidgetTester.pumpAndSettle].
+  @awaitNotRequired
   Future<void> animateTo(double size, {required Duration duration, required Curve curve}) async {
     _assertAttached();
     assert(size >= 0 && size <= 1);
     assert(duration != Duration.zero);
-    final AnimationController animationController = AnimationController.unbounded(
+    final animationController = AnimationController.unbounded(
       vsync: _attachedController!.position.context.vsync,
       value: _attachedController!.extent.currentSize,
     );
@@ -510,15 +518,7 @@ class _DraggableSheetExtent {
        availablePixels = double.infinity,
        hasDragged = hasDragged ?? false,
        hasChanged = hasChanged ?? false {
-    // TODO(polina-c): stop duplicating code across disposables
-    // https://github.com/flutter/flutter/issues/137435
-    if (kFlutterMemoryAllocationsEnabled) {
-      FlutterMemoryAllocations.instance.dispatchObjectCreated(
-        library: 'package:flutter/widgets.dart',
-        className: '$_DraggableSheetExtent',
-        object: this,
-      );
-    }
+    assert(debugMaybeDispatchCreated('widgets', '_DraggableSheetExtent', this));
   }
 
   VoidCallback? _cancelActivity;
@@ -615,9 +615,7 @@ class _DraggableSheetExtent {
   }
 
   void dispose() {
-    if (kFlutterMemoryAllocationsEnabled) {
-      FlutterMemoryAllocations.instance.dispatchObjectDisposed(object: this);
-    }
+    assert(debugMaybeDispatchDisposed(this));
     _currentSize.dispose();
   }
 
@@ -670,7 +668,7 @@ class _DraggableScrollableSheetState extends State<DraggableScrollableSheet> {
   }
 
   List<double> _impliedSnapSizes() {
-    for (int index = 0; index < (widget.snapSizes?.length ?? 0); index += 1) {
+    for (var index = 0; index < (widget.snapSizes?.length ?? 0); index += 1) {
       final double snapSize = widget.snapSizes![index];
       assert(
         snapSize >= widget.minChildSize && snapSize <= widget.maxChildSize,
@@ -714,18 +712,17 @@ class _DraggableScrollableSheetState extends State<DraggableScrollableSheet> {
   Widget build(BuildContext context) {
     return ValueListenableBuilder<double>(
       valueListenable: _extent._currentSize,
-      builder:
-          (BuildContext context, double currentSize, Widget? child) => LayoutBuilder(
-            builder: (BuildContext context, BoxConstraints constraints) {
-              _extent.availablePixels = widget.maxChildSize * constraints.biggest.height;
-              final Widget sheet = FractionallySizedBox(
-                heightFactor: currentSize,
-                alignment: Alignment.bottomCenter,
-                child: child,
-              );
-              return widget.expand ? SizedBox.expand(child: sheet) : sheet;
-            },
-          ),
+      builder: (BuildContext context, double currentSize, Widget? child) => LayoutBuilder(
+        builder: (BuildContext context, BoxConstraints constraints) {
+          _extent.availablePixels = widget.maxChildSize * constraints.biggest.height;
+          final Widget sheet = FractionallySizedBox(
+            heightFactor: currentSize,
+            alignment: Alignment.bottomCenter,
+            child: child,
+          );
+          return widget.expand ? SizedBox.expand(child: sheet) : sheet;
+        },
+      ),
       child: widget.builder(context, _scrollController),
     );
   }
@@ -768,10 +765,10 @@ class _DraggableScrollableSheetState extends State<DraggableScrollableSheet> {
       // this runs-we can't use the previous extent's available pixels as it may
       // have changed when the widget was updated.
       WidgetsBinding.instance.addPostFrameCallback((Duration timeStamp) {
-        for (int index = 0; index < _scrollController.positions.length; index++) {
-          final _DraggableScrollableSheetScrollPosition position =
-              _scrollController.positions.elementAt(index)
-                  as _DraggableScrollableSheetScrollPosition;
+        for (var index = 0; index < _scrollController.positions.length; index++) {
+          final position = _scrollController.positions.elementAt(
+            index,
+          ) as _DraggableScrollableSheetScrollPosition;
           position.goBallistic(0);
         }
       }, debugLabel: 'DraggableScrollableSheet.snap');
@@ -779,14 +776,13 @@ class _DraggableScrollableSheetState extends State<DraggableScrollableSheet> {
   }
 
   String _snapSizeErrorMessage(int invalidIndex) {
-    final List<String> snapSizesWithIndicator =
-        widget.snapSizes!.asMap().keys.map((int index) {
-          final String snapSizeString = widget.snapSizes![index].toString();
-          if (index == invalidIndex) {
-            return '>>> $snapSizeString <<<';
-          }
-          return snapSizeString;
-        }).toList();
+    final List<String> snapSizesWithIndicator = widget.snapSizes!.asMap().keys.map((int index) {
+      final snapSizeString = widget.snapSizes![index].toString();
+      if (index == invalidIndex) {
+        return '>>> $snapSizeString <<<';
+      }
+      return snapSizeString;
+    }).toList();
     return "Invalid snapSize '${widget.snapSizes![invalidIndex]}' at index $invalidIndex of:\n"
         '  $snapSizesWithIndicator';
   }
@@ -876,36 +872,10 @@ class _DraggableScrollableSheetScrollPosition extends ScrollPositionWithSingleCo
     required this.getExtent,
   });
 
-  VoidCallback? _dragCancelCallback;
   final _DraggableSheetExtent Function() getExtent;
-  final Set<AnimationController> _ballisticControllers = <AnimationController>{};
   bool get listShouldScroll => pixels > 0.0;
 
   _DraggableSheetExtent get extent => getExtent();
-
-  @override
-  void absorb(ScrollPosition other) {
-    super.absorb(other);
-    assert(_dragCancelCallback == null);
-
-    if (other is! _DraggableScrollableSheetScrollPosition) {
-      return;
-    }
-
-    if (other._dragCancelCallback != null) {
-      _dragCancelCallback = other._dragCancelCallback;
-      other._dragCancelCallback = null;
-    }
-  }
-
-  @override
-  void beginActivity(ScrollActivity? newActivity) {
-    // Cancel the running ballistic simulations
-    for (final AnimationController ballisticController in _ballisticControllers) {
-      ballisticController.stop();
-    }
-    super.beginActivity(newActivity);
-  }
 
   @override
   void applyUserOffset(double delta) {
@@ -919,35 +889,27 @@ class _DraggableScrollableSheetScrollPosition extends ScrollPositionWithSingleCo
     }
   }
 
-  bool get _isAtSnapSize {
-    return extent.snapSizes.any((double snapSize) {
+  // Checks if the sheet's current size is close to a snap size, returning the
+  // snap size if so; returns null otherwise.
+  double? _getCurrentSnapSize() {
+    return extent.snapSizes.firstWhereOrNull((double snapSize) {
       return (extent.currentSize - snapSize).abs() <=
           extent.pixelsToSize(physics.toleranceFor(this).distance);
     });
   }
 
-  bool get _shouldSnap => extent.snap && extent.hasDragged && !_isAtSnapSize;
+  bool _isAtSnapSize() => _getCurrentSnapSize() != null;
 
-  @override
-  void dispose() {
-    for (final AnimationController ballisticController in _ballisticControllers) {
-      ballisticController.dispose();
-    }
-    _ballisticControllers.clear();
-    super.dispose();
-  }
+  bool _shouldSnap() => extent.snap && extent.hasDragged && !_isAtSnapSize();
 
   @override
   void goBallistic(double velocity) {
-    if ((velocity == 0.0 && !_shouldSnap) ||
+    if ((velocity == 0.0 && !_shouldSnap()) ||
         (velocity < 0.0 && listShouldScroll) ||
         (velocity > 0.0 && extent.isAtMax)) {
       super.goBallistic(velocity);
       return;
     }
-    // Scrollable expects that we will dispose of its current _dragCancelCallback
-    _dragCancelCallback?.call();
-    _dragCancelCallback = null;
 
     late final Simulation simulation;
     if (extent.snap) {
@@ -970,46 +932,125 @@ class _DraggableScrollableSheetScrollPosition extends ScrollPositionWithSingleCo
       );
     }
 
-    final AnimationController ballisticController = AnimationController.unbounded(
-      debugLabel: objectRuntimeType(this, '_DraggableScrollableSheetPosition'),
-      vsync: context.vsync,
+    beginActivity(
+      _DraggableSheetBallisticScrollActivity(
+        this,
+        simulation,
+        context.vsync,
+        shouldIgnorePointer,
+        velocity,
+      ),
     );
-    _ballisticControllers.add(ballisticController);
+  }
 
-    double lastPosition = extent.currentPixels;
-    void tick() {
-      final double delta = ballisticController.value - lastPosition;
-      lastPosition = ballisticController.value;
-      extent.addPixelDelta(delta, context.notificationContext!);
-      if ((velocity > 0 && extent.isAtMax) || (velocity < 0 && extent.isAtMin)) {
-        // Make sure we pass along enough velocity to keep scrolling - otherwise
-        // we just "bounce" off the top making it look like the list doesn't
-        // have more to scroll.
-        velocity =
-            ballisticController.velocity +
-            (physics.toleranceFor(this).velocity * ballisticController.velocity.sign);
-        super.goBallistic(velocity);
-        ballisticController.stop();
-      } else if (ballisticController.isCompleted) {
-        super.goBallistic(0);
-      }
+  void _superGoBallistic(double velocity) {
+    super.goBallistic(velocity);
+  }
+}
+
+class _DraggableSheetBallisticScrollActivity extends ScrollActivity {
+  _DraggableSheetBallisticScrollActivity(
+    _DraggableScrollableSheetScrollPosition super.delegate,
+    Simulation simulation,
+    TickerProvider vsync,
+    this.shouldIgnorePointer,
+    this._initialVelocity,
+  ) {
+    _controller =
+        AnimationController.unbounded(
+            debugLabel: kDebugMode
+                ? objectRuntimeType(this, '_DraggableSheetBallisticScrollActivity')
+                : null,
+            vsync: vsync,
+          )
+          ..addListener(_tick)
+          ..animateWith(simulation).whenComplete(_end);
+  }
+
+  late final AnimationController _controller;
+  final double _initialVelocity;
+
+  late double _lastPosition = _position.extent.currentPixels;
+  bool _isDisposed = false;
+
+  _DraggableScrollableSheetScrollPosition get _position {
+    return delegate as _DraggableScrollableSheetScrollPosition;
+  }
+
+  // Intentionally do not override resetActivity() or applyNewDimensions()
+  // so that layout changes during snapping do not restart the simulation.
+
+  void _tick() {
+    if (delegate is! _DraggableScrollableSheetScrollPosition) {
+      // The scrollable switched to a ScrollController that is not the sheet's
+      // while this activity was running, and its new ScrollPosition absorbed this activity.
+      // The sheet can no longer be moved from here, so let the
+      // new position settle on its own.
+      delegate.goBallistic(0.0);
+      return;
     }
 
-    ballisticController
-      ..addListener(tick)
-      ..animateWith(simulation).whenCompleteOrCancel(() {
-        if (_ballisticControllers.contains(ballisticController)) {
-          _ballisticControllers.remove(ballisticController);
-          ballisticController.dispose();
-        }
-      });
+    final double delta = _controller.value - _lastPosition;
+    _lastPosition = _controller.value;
+    _position.extent.addPixelDelta(delta, _position.context.notificationContext!);
+
+    if ((_initialVelocity > 0 && _controller.velocity > 0 && _position.extent.isAtMax) ||
+        (_initialVelocity < 0 && _controller.velocity < 0 && _position.extent.isAtMin)) {
+      // Make sure we pass along enough velocity to keep scrolling - otherwise
+      // we just "bounce" off the top making it look like the list doesn't
+      // have more to scroll.
+      final double nextVelocity =
+          _controller.velocity +
+          (_position.physics.toleranceFor(_position).velocity * _controller.velocity.sign);
+      _controller.stop();
+      _position._superGoBallistic(nextVelocity);
+    }
+  }
+
+  void _end() {
+    if (_isDisposed) {
+      return;
+    }
+
+    // Update the extent value after the snap animation completes to
+    // avoid rounding errors that could prevent the sheet from closing when
+    // it reaches minSize.
+    final double? snapSize = _position._getCurrentSnapSize();
+    if (snapSize != null) {
+      _position.extent.updateSize(snapSize, _position.context.notificationContext!);
+    }
+    _position._superGoBallistic(0.0);
+  }
+
+  // Whether the scrollable should ignore pointer events while the sheet is
+  // snapping or animating.
+  @override
+  final bool shouldIgnorePointer;
+
+  // The scrollable is actively in motion while the sheet animates, so this
+  // remains true even though the list's scroll velocity is 0.0.
+  @override
+  bool get isScrolling => true;
+
+  // The scroll offset is stationary while the sheet itself animates size, so
+  // the scroll offset velocity is 0.0.
+  @override
+  double get velocity => 0.0;
+
+  @override
+  void dispose() {
+    if (_isDisposed) {
+      return;
+    }
+
+    _isDisposed = true;
+    _controller.dispose();
+    super.dispose();
   }
 
   @override
-  Drag drag(DragStartDetails details, VoidCallback dragCancelCallback) {
-    // Save this so we can call it later if we have to [goBallistic] on our own.
-    _dragCancelCallback = dragCancelCallback;
-    return super.drag(details, dragCancelCallback);
+  String toString() {
+    return '${describeIdentity(this)}($_controller)';
   }
 }
 
@@ -1045,8 +1086,8 @@ class DraggableScrollableActuator extends StatefulWidget {
   /// some [DraggableScrollableSheet] is listening for updates, `false`
   /// otherwise.
   static bool reset(BuildContext context) {
-    final _InheritedResetNotifier? notifier =
-        context.dependOnInheritedWidgetOfExactType<_InheritedResetNotifier>();
+    final _InheritedResetNotifier? notifier = context
+        .dependOnInheritedWidgetOfExactType<_InheritedResetNotifier>();
     return notifier?._sendReset() ?? false;
   }
 
@@ -1108,13 +1149,13 @@ class _InheritedResetNotifier extends InheritedNotifier<_ResetNotifier> {
   ///
   /// Returns true if the notifier requested a reset, false otherwise.
   static bool shouldReset(BuildContext context) {
-    final InheritedWidget? widget =
-        context.dependOnInheritedWidgetOfExactType<_InheritedResetNotifier>();
+    final InheritedWidget? widget = context
+        .dependOnInheritedWidgetOfExactType<_InheritedResetNotifier>();
     if (widget == null) {
       return false;
     }
     assert(widget is _InheritedResetNotifier);
-    final _InheritedResetNotifier inheritedNotifier = widget as _InheritedResetNotifier;
+    final inheritedNotifier = widget as _InheritedResetNotifier;
     final bool wasCalled = inheritedNotifier.notifier!._wasCalled;
     inheritedNotifier.notifier!._wasCalled = false;
     return wasCalled;
@@ -1185,6 +1226,10 @@ class _SnappingSimulation extends Simulation {
       return pixelSnapSizes.first;
     }
     final double nextSize = pixelSnapSizes[indexOfNextSize];
+    // If already snapped - keep this as target size
+    if (nextSize == position) {
+      return nextSize;
+    }
     final double previousSize = pixelSnapSizes[indexOfNextSize - 1];
     if (initialVelocity.abs() <= tolerance.velocity) {
       // If velocity is zero, snap to the nearest snap size with the minimum velocity.

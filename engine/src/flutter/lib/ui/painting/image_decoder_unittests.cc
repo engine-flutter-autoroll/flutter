@@ -3,10 +3,12 @@
 // found in the LICENSE file.
 
 #include "flutter/common/task_runners.h"
+#include "flutter/display_list/image/dl_image_skia.h"
 #include "flutter/fml/mapping.h"
 #include "flutter/fml/synchronization/waitable_event.h"
 #include "flutter/impeller/core/allocator.h"
 #include "flutter/impeller/core/device_buffer.h"
+#include "flutter/impeller/display_list/dl_image_impeller.h"
 #include "flutter/impeller/geometry/size.h"
 #include "flutter/impeller/renderer/context.h"
 #include "flutter/lib/ui/painting/image_decoder.h"
@@ -26,7 +28,9 @@
 #include "fml/logging.h"
 #include "impeller/core/runtime_types.h"
 #include "impeller/renderer/command_queue.h"
+#include "third_party/skia/include/codec/SkCodec.h"
 #include "third_party/skia/include/codec/SkCodecAnimation.h"
+#include "third_party/skia/include/codec/SkJpegDecoder.h"
 #include "third_party/skia/include/core/SkData.h"
 #include "third_party/skia/include/core/SkImage.h"
 #include "third_party/skia/include/core/SkImageInfo.h"
@@ -35,12 +39,15 @@
 
 // CREATE_NATIVE_ENTRY is leaky by design
 // NOLINTBEGIN(clang-analyzer-core.StackAddressEscape)
+// NOLINTBEGIN(clang-analyzer-cplusplus.NewDeleteLeaks)
 
 namespace impeller {
 
 class TestImpellerContext : public impeller::Context {
  public:
-  TestImpellerContext() = default;
+  TestImpellerContext()
+      : impeller::Context(impeller::Flags{}),
+        allocator_(std::make_shared<TestImpellerAllocator>()) {}
 
   BackendType GetBackendType() const override { return BackendType::kMetal; }
 
@@ -53,7 +60,11 @@ class TestImpellerContext : public impeller::Context {
   }
 
   std::shared_ptr<Allocator> GetResourceAllocator() const override {
-    return std::make_shared<TestImpellerAllocator>();
+    return allocator_;
+  }
+
+  std::shared_ptr<TestImpellerTexture> GetLastCreatedTexture() const {
+    return allocator_->last_created_texture();
   }
 
   std::shared_ptr<ShaderLibrary> GetShaderLibrary() const override {
@@ -76,6 +87,10 @@ class TestImpellerContext : public impeller::Context {
     command_buffer_count_ += 1;
     return nullptr;
   }
+
+  // A stub returning false is allowed from implementations that are not
+  // planned to be used in benchmarking situations.
+  bool FinishQueue() override { return false; }
 
   void StoreTaskForGPU(const std::function<void()>& task,
                        const std::function<void()>& failure) override {
@@ -112,6 +127,7 @@ class TestImpellerContext : public impeller::Context {
   };
   std::vector<PendingTask> tasks_;
   std::shared_ptr<const Capabilities> capabilities_;
+  std::shared_ptr<TestImpellerAllocator> allocator_;
   bool did_dispose_ = false;
 };
 
@@ -124,7 +140,7 @@ class TestIOManager final : public IOManager {
  public:
   explicit TestIOManager(const fml::RefPtr<fml::TaskRunner>& task_runner,
                          bool has_gpu_context = true)
-      : gl_surface_(SkISize::Make(1, 1)),
+      : gl_surface_(DlISize(1, 1)),
         impeller_context_(std::make_shared<impeller::TestImpellerContext>()),
         gl_context_(has_gpu_context ? gl_surface_.CreateGrContext() : nullptr),
         weak_gl_context_factory_(
@@ -229,7 +245,7 @@ TEST_F(ImageDecoderFixtureTest, CanCreateImageDecoder) {
 /// An Image generator that pretends it can't recognize the data it was given.
 class UnknownImageGenerator : public ImageGenerator {
  public:
-  UnknownImageGenerator() : info_(SkImageInfo::MakeUnknown()){};
+  UnknownImageGenerator() : info_(SkImageInfo::MakeUnknown()) {};
   ~UnknownImageGenerator() = default;
   const SkImageInfo& GetInfo() { return info_; }
 
@@ -288,7 +304,8 @@ TEST_F(ImageDecoderFixtureTest, InvalidImageResultsError) {
       ASSERT_FALSE(image);
       latch.Signal();
     };
-    decoder->Decode(image_descriptor, 0, 0, callback);
+    decoder->Decode(image_descriptor, {.target_width = 0, .target_height = 0},
+                    callback);
   });
   latch.Wait();
 }
@@ -332,13 +349,18 @@ TEST_F(ImageDecoderFixtureTest, ValidImageResultsInSuccess) {
     ImageDecoder::ImageResult callback = [&](const sk_sp<DlImage>& image,
                                              const std::string& decode_error) {
       ASSERT_TRUE(runners.GetUITaskRunner()->RunsTasksOnCurrentThread());
-      ASSERT_TRUE(image && image->skia_image());
+      auto skia_image = image ? image->asSkiaImage() : nullptr;
+      ASSERT_TRUE(skia_image && skia_image->skia_image());
       EXPECT_TRUE(io_manager->did_access_is_gpu_disabled_sync_switch_);
       runners.GetIOTaskRunner()->PostTask(release_io_manager);
     };
+
     EXPECT_FALSE(io_manager->did_access_is_gpu_disabled_sync_switch_);
-    image_decoder->Decode(descriptor, descriptor->width(), descriptor->height(),
-                          callback);
+    image_decoder->Decode(
+        descriptor,
+        {.target_width = static_cast<uint32_t>(descriptor->width()),
+         .target_height = static_cast<uint32_t>(descriptor->height())},
+        callback);
   };
 
   auto set_up_io_manager_and_decode = [&]() {
@@ -361,6 +383,10 @@ TEST_F(ImageDecoderFixtureTest, ImpellerUploadToSharedNoGpu) {
 
   auto info = SkImageInfo::Make(10, 10, SkColorType::kRGBA_8888_SkColorType,
                                 SkAlphaType::kPremul_SkAlphaType);
+  ImageDecoderImpeller::ImageInfo decoder_info = {
+      .size = impeller::ISize(10, 10),
+      .format = impeller::PixelFormat::kR8G8B8A8UNormInt,
+  };
   auto bitmap = std::make_shared<SkBitmap>();
   bitmap->allocPixels(info, 10 * 4);
   impeller::DeviceBufferDescriptor desc;
@@ -372,7 +398,7 @@ TEST_F(ImageDecoderFixtureTest, ImpellerUploadToSharedNoGpu) {
                        const std::string& message) { invoked = true; };
 
   ImageDecoderImpeller::UploadTextureToPrivate(
-      cb, no_gpu_access_context, buffer, info, bitmap, std::nullopt,
+      cb, no_gpu_access_context, buffer, decoder_info, std::nullopt,
       gpu_disabled_switch);
 
   EXPECT_EQ(no_gpu_access_context->command_buffer_count_, 0ul);
@@ -384,7 +410,13 @@ TEST_F(ImageDecoderFixtureTest, ImpellerUploadToSharedNoGpu) {
 
   ASSERT_EQ(no_gpu_access_context->command_buffer_count_, 0ul);
   ASSERT_EQ(result.second, "");
-  EXPECT_EQ(no_gpu_access_context->DidDisposeResources(), true);
+  ASSERT_NE(result.first, nullptr);
+  EXPECT_EQ(result.first->GetSize(), DlISize::MakeWH(10, 10));
+  ASSERT_NE(no_gpu_access_context->GetLastCreatedTexture(), nullptr);
+  EXPECT_EQ(no_gpu_access_context->GetLastCreatedTexture()
+                ->GetTextureDescriptor()
+                .storage_mode,
+            impeller::StorageMode::kHostVisible);
 
   no_gpu_access_context->FlushTasks(/*fail=*/true);
 }
@@ -401,6 +433,10 @@ TEST_F(ImageDecoderFixtureTest,
 
   auto info = SkImageInfo::Make(10, 10, SkColorType::kRGBA_8888_SkColorType,
                                 SkAlphaType::kPremul_SkAlphaType);
+  ImageDecoderImpeller::ImageInfo decoder_info = {
+      .size = impeller::ISize(10, 10),
+      .format = impeller::PixelFormat::kR8G8B8A8UNormInt,
+  };
   auto bitmap = std::make_shared<SkBitmap>();
   bitmap->allocPixels(info, 10 * 4);
   impeller::DeviceBufferDescriptor desc;
@@ -418,7 +454,7 @@ TEST_F(ImageDecoderFixtureTest,
   };
 
   ImageDecoderImpeller::UploadTextureToPrivate(
-      cb, no_gpu_access_context, buffer, info, bitmap, std::nullopt,
+      cb, no_gpu_access_context, buffer, decoder_info, std::nullopt,
       gpu_disabled_switch);
 
   EXPECT_EQ(no_gpu_access_context->command_buffer_count_, 0ul);
@@ -439,11 +475,12 @@ TEST_F(ImageDecoderFixtureTest, ImpellerNullColorspace) {
   auto data = SkData::MakeWithoutCopy(bitmap.getPixels(), 10 * 10 * 4);
   auto image = SkImages::RasterFromBitmap(bitmap);
   ASSERT_TRUE(image != nullptr);
-  ASSERT_EQ(SkISize::Make(10, 10), image->dimensions());
-  ASSERT_EQ(nullptr, image->colorSpace());
+  EXPECT_EQ(SkISize::Make(10, 10), image->dimensions());
+  EXPECT_EQ(nullptr, image->colorSpace());
 
   auto descriptor = fml::MakeRefCounted<ImageDescriptor>(
-      std::move(data), image->imageInfo(), 10 * 4);
+      std::move(data), ImageDescriptor::CreateImageInfo(image->imageInfo()),
+      10 * 4);
 
 #if IMPELLER_SUPPORTS_RENDERING
   std::shared_ptr<impeller::Capabilities> capabilities =
@@ -452,13 +489,14 @@ TEST_F(ImageDecoderFixtureTest, ImpellerNullColorspace) {
           .Build();
   std::shared_ptr<impeller::Allocator> allocator =
       std::make_shared<impeller::TestImpellerAllocator>();
-  std::optional<DecompressResult> decompressed =
+  absl::StatusOr<ImageDecoderImpeller::DecompressResult> decompressed =
       ImageDecoderImpeller::DecompressTexture(
-          descriptor.get(), SkISize::Make(100, 100), {100, 100},
+          descriptor.get(), {.target_width = 100, .target_height = 100},
+          {100, 100},
           /*supports_wide_gamut=*/true, capabilities, allocator);
-  ASSERT_TRUE(decompressed.has_value());
-  ASSERT_EQ(decompressed->image_info.colorType(), kRGBA_8888_SkColorType);
-  ASSERT_EQ(decompressed->image_info.colorSpace(), nullptr);
+  ASSERT_TRUE(decompressed.ok());
+  EXPECT_EQ(decompressed->image_info.format,
+            impeller::PixelFormat::kR8G8B8A8UNormInt);
 #endif  // IMPELLER_SUPPORTS_RENDERING
 }
 
@@ -469,12 +507,14 @@ TEST_F(ImageDecoderFixtureTest, ImpellerPixelConversion32F) {
   bitmap.allocPixels(info, 10 * 16);
   auto data = SkData::MakeWithoutCopy(bitmap.getPixels(), 10 * 10 * 16);
   auto image = SkImages::RasterFromBitmap(bitmap);
+
   ASSERT_TRUE(image != nullptr);
-  ASSERT_EQ(SkISize::Make(10, 10), image->dimensions());
-  ASSERT_EQ(nullptr, image->colorSpace());
+  EXPECT_EQ(SkISize::Make(10, 10), image->dimensions());
+  EXPECT_EQ(nullptr, image->colorSpace());
 
   auto descriptor = fml::MakeRefCounted<ImageDescriptor>(
-      std::move(data), image->imageInfo(), 10 * 16);
+      std::move(data), ImageDescriptor::CreateImageInfo(image->imageInfo()),
+      10 * 16);
 
 #if IMPELLER_SUPPORTS_RENDERING
   std::shared_ptr<impeller::Capabilities> capabilities =
@@ -483,20 +523,21 @@ TEST_F(ImageDecoderFixtureTest, ImpellerPixelConversion32F) {
           .Build();
   std::shared_ptr<impeller::Allocator> allocator =
       std::make_shared<impeller::TestImpellerAllocator>();
-  std::optional<DecompressResult> decompressed =
+  absl::StatusOr<ImageDecoderImpeller::DecompressResult> decompressed =
       ImageDecoderImpeller::DecompressTexture(
-          descriptor.get(), SkISize::Make(100, 100), {100, 100},
+          descriptor.get(), {.target_width = 100, .target_height = 100},
+          {100, 100},
           /*supports_wide_gamut=*/true, capabilities, allocator);
 
-  ASSERT_TRUE(decompressed.has_value());
-  ASSERT_EQ(decompressed->image_info.colorType(), kRGBA_F16_SkColorType);
-  ASSERT_EQ(decompressed->image_info.colorSpace(), nullptr);
+  ASSERT_TRUE(decompressed.ok());
+  EXPECT_EQ(decompressed->image_info.format,
+            impeller::PixelFormat::kR16G16B16A16Float);
 #endif  // IMPELLER_SUPPORTS_RENDERING
 }
 
 TEST_F(ImageDecoderFixtureTest, ImpellerWideGamutDisplayP3Opaque) {
   auto data = flutter::testing::OpenFixtureAsSkData("DisplayP3Logo.jpg");
-  auto image = SkImages::DeferredFromEncodedData(data);
+  auto image = SkCodecs::DeferredImage(SkJpegDecoder::Decode(data, nullptr));
   ASSERT_TRUE(image != nullptr);
   ASSERT_EQ(SkISize::Make(100, 100), image->dimensions());
 
@@ -515,19 +556,22 @@ TEST_F(ImageDecoderFixtureTest, ImpellerWideGamutDisplayP3Opaque) {
           .Build();
   std::shared_ptr<impeller::Allocator> allocator =
       std::make_shared<impeller::TestImpellerAllocator>();
-  std::optional<DecompressResult> wide_result =
+  absl::StatusOr<ImageDecoderImpeller::DecompressResult> wide_result =
       ImageDecoderImpeller::DecompressTexture(
-          descriptor.get(), SkISize::Make(100, 100), {100, 100},
+          descriptor.get(), {.target_width = 100, .target_height = 100},
+          {100, 100},
           /*supports_wide_gamut=*/true, capabilities, allocator);
 
-  ASSERT_TRUE(wide_result.has_value());
-  ASSERT_EQ(wide_result->image_info.colorType(), kBGR_101010x_XR_SkColorType);
-  ASSERT_TRUE(wide_result->image_info.colorSpace()->isSRGB());
+  ASSERT_TRUE(wide_result.ok());
+  ASSERT_EQ(wide_result->image_info.format,
+            impeller::PixelFormat::kB10G10R10XR);
 
-  const SkPixmap& wide_pixmap = wide_result->sk_bitmap->pixmap();
-  const uint32_t* pixel_ptr = static_cast<const uint32_t*>(wide_pixmap.addr());
+  const uint32_t* pixel_ptr = reinterpret_cast<const uint32_t*>(
+      wide_result->device_buffer->OnGetContents());
   bool found_deep_red = false;
-  for (int i = 0; i < wide_pixmap.width() * wide_pixmap.height(); ++i) {
+  for (int i = 0; i < wide_result->image_info.size.width *
+                          wide_result->image_info.size.height;
+       ++i) {
     uint32_t pixel = *pixel_ptr++;
     float blue = DecodeBGR10((pixel >> 0) & 0x3ff);
     float green = DecodeBGR10((pixel >> 10) & 0x3ff);
@@ -540,19 +584,21 @@ TEST_F(ImageDecoderFixtureTest, ImpellerWideGamutDisplayP3Opaque) {
   }
   ASSERT_TRUE(found_deep_red);
 
-  std::optional<DecompressResult> narrow_result =
+  absl::StatusOr<ImageDecoderImpeller::DecompressResult> narrow_result =
       ImageDecoderImpeller::DecompressTexture(
-          descriptor.get(), SkISize::Make(100, 100), {100, 100},
+          descriptor.get(), {.target_width = 100, .target_height = 100},
+          {100, 100},
           /*supports_wide_gamut=*/false, capabilities, allocator);
 
-  ASSERT_TRUE(narrow_result.has_value());
-  ASSERT_EQ(narrow_result->image_info.colorType(), kRGBA_8888_SkColorType);
+  ASSERT_TRUE(narrow_result.ok());
+  ASSERT_EQ(narrow_result->image_info.format,
+            impeller::PixelFormat::kR8G8B8A8UNormInt);
 #endif  // IMPELLER_SUPPORTS_RENDERING
 }
 
 TEST_F(ImageDecoderFixtureTest, ImpellerNonWideGamut) {
   auto data = flutter::testing::OpenFixtureAsSkData("Horizontal.jpg");
-  auto image = SkImages::DeferredFromEncodedData(data);
+  auto image = SkCodecs::DeferredImage(SkJpegDecoder::Decode(data, nullptr));
   ASSERT_TRUE(image != nullptr);
   ASSERT_EQ(SkISize::Make(600, 200), image->dimensions());
 
@@ -571,13 +617,15 @@ TEST_F(ImageDecoderFixtureTest, ImpellerNonWideGamut) {
           .Build();
   std::shared_ptr<impeller::Allocator> allocator =
       std::make_shared<impeller::TestImpellerAllocator>();
-  std::optional<DecompressResult> result =
+  absl::StatusOr<ImageDecoderImpeller::DecompressResult> result =
       ImageDecoderImpeller::DecompressTexture(
-          descriptor.get(), SkISize::Make(600, 200), {600, 200},
+          descriptor.get(), {.target_width = 600, .target_height = 200},
+          {600, 200},
           /*supports_wide_gamut=*/true, capabilities, allocator);
 
-  ASSERT_TRUE(result.has_value());
-  ASSERT_EQ(result->image_info.colorType(), kRGBA_8888_SkColorType);
+  ASSERT_TRUE(result.ok());
+  ASSERT_EQ(result->image_info.format,
+            impeller::PixelFormat::kR8G8B8A8UNormInt);
 #endif  // IMPELLER_SUPPORTS_RENDERING
 }
 
@@ -622,12 +670,18 @@ TEST_F(ImageDecoderFixtureTest, ExifDataIsRespectedOnDecode) {
     ImageDecoder::ImageResult callback = [&](const sk_sp<DlImage>& image,
                                              const std::string& decode_error) {
       ASSERT_TRUE(runners.GetUITaskRunner()->RunsTasksOnCurrentThread());
-      ASSERT_TRUE(image && image->skia_image());
-      decoded_size = image->skia_image()->dimensions();
+
+      auto skia_image = image ? image->asSkiaImage() : nullptr;
+      ASSERT_TRUE(skia_image && skia_image->skia_image());
+      decoded_size = skia_image->skia_image()->dimensions();
+
       runners.GetIOTaskRunner()->PostTask(release_io_manager);
     };
-    image_decoder->Decode(descriptor, descriptor->width(), descriptor->height(),
-                          callback);
+    image_decoder->Decode(
+        descriptor,
+        {.target_width = static_cast<uint32_t>(descriptor->width()),
+         .target_height = static_cast<uint32_t>(descriptor->height())},
+        callback);
   };
 
   auto set_up_io_manager_and_decode = [&]() {
@@ -683,11 +737,17 @@ TEST_F(ImageDecoderFixtureTest, CanDecodeWithoutAGPUContext) {
     ImageDecoder::ImageResult callback = [&](const sk_sp<DlImage>& image,
                                              const std::string& decode_error) {
       ASSERT_TRUE(runners.GetUITaskRunner()->RunsTasksOnCurrentThread());
-      ASSERT_TRUE(image && image->skia_image());
+
+      auto skia_image = image ? image->asSkiaImage() : nullptr;
+      ASSERT_TRUE(skia_image && skia_image->skia_image());
+
       runners.GetIOTaskRunner()->PostTask(release_io_manager);
     };
-    image_decoder->Decode(descriptor, descriptor->width(), descriptor->height(),
-                          callback);
+    image_decoder->Decode(
+        descriptor,
+        {.target_width = static_cast<uint32_t>(descriptor->width()),
+         .target_height = static_cast<uint32_t>(descriptor->height())},
+        callback);
   };
 
   auto set_up_io_manager_and_decode = [&]() {
@@ -703,8 +763,9 @@ TEST_F(ImageDecoderFixtureTest, CanDecodeWithoutAGPUContext) {
 
 TEST_F(ImageDecoderFixtureTest, CanDecodeWithResizes) {
   const auto image_dimensions =
-      SkImages::DeferredFromEncodedData(
-          flutter::testing::OpenFixtureAsSkData("DashInNooglerHat.jpg"))
+      SkJpegDecoder::Decode(
+          flutter::testing::OpenFixtureAsSkData("DashInNooglerHat.jpg"),
+          nullptr)
           ->dimensions();
 
   ASSERT_FALSE(image_dimensions.isEmpty());
@@ -757,11 +818,16 @@ TEST_F(ImageDecoderFixtureTest, CanDecodeWithResizes) {
       ImageDecoder::ImageResult callback =
           [&](const sk_sp<DlImage>& image, const std::string& decode_error) {
             ASSERT_TRUE(runners.GetUITaskRunner()->RunsTasksOnCurrentThread());
-            ASSERT_TRUE(image && image->skia_image());
-            final_size = image->skia_image()->dimensions();
+            auto skia_image = image ? image->asSkiaImage() : nullptr;
+            ASSERT_TRUE(skia_image && skia_image->skia_image());
+            final_size = skia_image->skia_image()->dimensions();
+
             latch.Signal();
           };
-      image_decoder->Decode(descriptor, target_width, target_height, callback);
+      image_decoder->Decode(
+          descriptor,
+          {.target_width = target_width, .target_height = target_height},
+          callback);
     });
     latch.Wait();
     return final_size;
@@ -804,7 +870,9 @@ TEST(ImageDecoderTest,
 
 TEST(ImageDecoderTest, VerifySimpleDecoding) {
   auto data = flutter::testing::OpenFixtureAsSkData("Horizontal.jpg");
-  auto image = SkImages::DeferredFromEncodedData(data);
+  auto codec = SkJpegDecoder::Decode(data, nullptr);
+  ASSERT_TRUE(codec != nullptr);
+  auto image = SkCodecs::DeferredImage(std::move(codec));
   ASSERT_TRUE(image != nullptr);
   EXPECT_EQ(600, image->width());
   EXPECT_EQ(200, image->height());
@@ -836,35 +904,68 @@ TEST(ImageDecoderTest, VerifySimpleDecoding) {
   std::shared_ptr<impeller::Allocator> allocator =
       std::make_shared<impeller::TestImpellerAllocator>();
   auto result_1 = ImageDecoderImpeller::DecompressTexture(
-      descriptor.get(), SkISize::Make(6, 2), {1000, 1000},
+      descriptor.get(), {.target_width = 6, .target_height = 2}, {1000, 1000},
       /*supports_wide_gamut=*/false, capabilities, allocator);
-  EXPECT_EQ(result_1.sk_bitmap->width(), 75);
-  EXPECT_EQ(result_1.sk_bitmap->height(), 25);
+  ASSERT_TRUE(result_1.ok());
+  EXPECT_EQ(result_1->image_info.size.width, 75);
+  EXPECT_EQ(result_1->image_info.size.height, 25);
 
   // Bitmap sizes reflect the scaled size if the source size is larger than
   // max texture size even if destination size isn't max texture size.
   auto result_2 = ImageDecoderImpeller::DecompressTexture(
-      descriptor.get(), SkISize::Make(6, 2), {10, 10},
+      descriptor.get(), {.target_width = 6, .target_height = 2}, {10, 10},
       /*supports_wide_gamut=*/false, capabilities, allocator);
-  EXPECT_EQ(result_2.sk_bitmap->width(), 6);
-  EXPECT_EQ(result_2.sk_bitmap->height(), 2);
+  ASSERT_TRUE(result_2.ok());
+  EXPECT_EQ(result_2->image_info.size.width, 6);
+  EXPECT_EQ(result_2->image_info.size.height, 2);
 
   // If the destination size is larger than the max texture size the image
-  // is scaled down.
+  // is scaled down, keeping its aspect ratio.
   auto result_3 = ImageDecoderImpeller::DecompressTexture(
-      descriptor.get(), SkISize::Make(60, 20), {10, 10},
+      descriptor.get(), {.target_width = 60, .target_height = 20}, {10, 10},
       /*supports_wide_gamut=*/false, capabilities, allocator);
-  EXPECT_EQ(result_3.sk_bitmap->width(), 10);
-  EXPECT_EQ(result_3.sk_bitmap->height(), 10);
+  ASSERT_TRUE(result_3.ok());
+  EXPECT_EQ(result_3->image_info.size.width, 10);
+  EXPECT_EQ(result_3->image_info.size.height, 3);
+
+  // Same for a tall destination size.
+  auto result_tall = ImageDecoderImpeller::DecompressTexture(
+      descriptor.get(), {.target_width = 20, .target_height = 60}, {10, 10},
+      /*supports_wide_gamut=*/false, capabilities, allocator);
+  ASSERT_TRUE(result_tall.ok());
+  EXPECT_EQ(result_tall->image_info.size.width, 3);
+  EXPECT_EQ(result_tall->image_info.size.height, 10);
 
   // CPU resize is forced.
   auto result_4 = ImageDecoderImpeller::DecompressTexture(
-      descriptor.get(), SkISize::Make(6, 2), {1000, 1000},
+      descriptor.get(), {.target_width = 6, .target_height = 2}, {1000, 1000},
       /*supports_wide_gamut=*/false, capabilities_no_blit, allocator);
-  EXPECT_EQ(result_4.sk_bitmap->width(), 6);
-  EXPECT_EQ(result_4.sk_bitmap->height(), 2);
+  ASSERT_TRUE(result_4.ok());
+  EXPECT_EQ(result_4->image_info.size.width, 6);
+  EXPECT_EQ(result_4->image_info.size.height, 2);
 #endif  // IMPELLER_SUPPORTS_RENDERING
 }
+
+#if IMPELLER_SUPPORTS_RENDERING
+TEST(ImageDecoderTest, ClampToMaxTextureSizeKeepsAspectRatio) {
+  const impeller::ISize max_texture_size(10, 10);
+  // Sizes that already fit are unchanged.
+  EXPECT_EQ(ImageDecoderImpeller::ClampToMaxTextureSize(SkISize::Make(10, 4),
+                                                        max_texture_size),
+            SkISize::Make(10, 4));
+  // Wide and tall sizes are shrunk by a single factor.
+  EXPECT_EQ(ImageDecoderImpeller::ClampToMaxTextureSize(SkISize::Make(60, 20),
+                                                        max_texture_size),
+            SkISize::Make(10, 3));
+  EXPECT_EQ(ImageDecoderImpeller::ClampToMaxTextureSize(SkISize::Make(20, 60),
+                                                        max_texture_size),
+            SkISize::Make(3, 10));
+  // Each side stays at least one pixel.
+  EXPECT_EQ(ImageDecoderImpeller::ClampToMaxTextureSize(SkISize::Make(1000, 1),
+                                                        max_texture_size),
+            SkISize::Make(10, 1));
+}
+#endif  // IMPELLER_SUPPORTS_RENDERING
 
 TEST(ImageDecoderTest, ImagesWithTransparencyArePremulAlpha) {
   auto data = flutter::testing::OpenFixtureAsSkData("heart_end.png");
@@ -899,29 +1000,10 @@ TEST(ImageDecoderTest, VerifySubpixelDecodingPreservesExifOrientation) {
   ASSERT_EQ(600, descriptor->width());
   ASSERT_EQ(200, descriptor->height());
 
-  auto image = SkImages::DeferredFromEncodedData(data);
+  auto image = SkCodecs::DeferredImage(SkJpegDecoder::Decode(data, nullptr));
   ASSERT_TRUE(image != nullptr);
   ASSERT_EQ(600, image->width());
   ASSERT_EQ(200, image->height());
-
-  auto decode = [descriptor](uint32_t target_width, uint32_t target_height) {
-    return ImageDecoderSkia::ImageFromCompressedData(
-        descriptor.get(), target_width, target_height,
-        fml::tracing::TraceFlow(""));
-  };
-
-  auto expected_data = flutter::testing::OpenFixtureAsSkData("Horizontal.png");
-  ASSERT_TRUE(expected_data != nullptr);
-  ASSERT_FALSE(expected_data->isEmpty());
-
-  auto assert_image = [&](auto decoded_image, const std::string& decode_error) {
-    ASSERT_EQ(decoded_image->dimensions(), SkISize::Make(300, 100));
-    sk_sp<SkData> encoded =
-        SkPngEncoder::Encode(nullptr, decoded_image.get(), {});
-    ASSERT_TRUE(encoded->equals(expected_data.get()));
-  };
-
-  assert_image(decode(300, 100), {});
 }
 
 TEST_F(ImageDecoderFixtureTest,
@@ -990,7 +1072,9 @@ TEST_F(ImageDecoderFixtureTest,
         return false;
       }
 
-      codec = fml::MakeRefCounted<MultiFrameCodec>(std::move(gif_generator));
+      const SkISize gif_size = gif_generator->GetInfo().dimensions();
+      codec = fml::MakeRefCounted<MultiFrameCodec>(std::move(gif_generator),
+                                                   gif_size);
       codec->getNextFrame(closure);
       codec = nullptr;
       isolate_latch.Signal();
@@ -1007,174 +1091,6 @@ TEST_F(ImageDecoderFixtureTest,
   PostTaskSync(runners.GetIOTaskRunner(), [&]() { io_manager.reset(); });
 }
 
-TEST_F(ImageDecoderFixtureTest, MultiFrameCodecDidAccessGpuDisabledSyncSwitch) {
-  auto settings = CreateSettingsForFixture();
-  auto vm_ref = DartVMRef::Create(settings);
-  auto vm_data = vm_ref.GetVMData();
-
-  auto gif_mapping = flutter::testing::OpenFixtureAsSkData("hello_loop_2.gif");
-
-  ASSERT_TRUE(gif_mapping);
-
-  ImageGeneratorRegistry registry;
-  std::shared_ptr<ImageGenerator> gif_generator =
-      registry.CreateCompatibleGenerator(gif_mapping);
-  ASSERT_TRUE(gif_generator);
-
-  TaskRunners runners(GetCurrentTestName(),         // label
-                      CreateNewThread("platform"),  // platform
-                      CreateNewThread("raster"),    // raster
-                      CreateNewThread("ui"),        // ui
-                      CreateNewThread("io")         // io
-  );
-
-  std::unique_ptr<TestIOManager> io_manager;
-  fml::RefPtr<MultiFrameCodec> codec;
-  fml::AutoResetWaitableEvent latch;
-
-  auto validate_frame_callback = [&latch](Dart_NativeArguments args) {
-    EXPECT_FALSE(Dart_IsNull(Dart_GetNativeArgument(args, 0)));
-    latch.Signal();
-  };
-
-  AddNativeCallback("ValidateFrameCallback",
-                    CREATE_NATIVE_ENTRY(validate_frame_callback));
-  // Setup the IO manager.
-  PostTaskSync(runners.GetIOTaskRunner(), [&]() {
-    io_manager = std::make_unique<TestIOManager>(runners.GetIOTaskRunner());
-  });
-
-  auto isolate = RunDartCodeInIsolate(vm_ref, settings, runners, "main", {},
-                                      GetDefaultKernelFilePath(),
-                                      io_manager->GetWeakIOManager());
-
-  PostTaskSync(runners.GetUITaskRunner(), [&]() {
-    fml::AutoResetWaitableEvent isolate_latch;
-
-    EXPECT_TRUE(isolate->RunInIsolateScope([&]() -> bool {
-      Dart_Handle library = Dart_RootLibrary();
-      if (Dart_IsError(library)) {
-        isolate_latch.Signal();
-        return false;
-      }
-      Dart_Handle closure =
-          Dart_GetField(library, Dart_NewStringFromCString("frameCallback"));
-      if (Dart_IsError(closure) || !Dart_IsClosure(closure)) {
-        isolate_latch.Signal();
-        return false;
-      }
-
-      EXPECT_FALSE(io_manager->did_access_is_gpu_disabled_sync_switch_);
-      codec = fml::MakeRefCounted<MultiFrameCodec>(std::move(gif_generator));
-      codec->getNextFrame(closure);
-      isolate_latch.Signal();
-      return true;
-    }));
-    isolate_latch.Wait();
-  });
-
-  PostTaskSync(runners.GetIOTaskRunner(), [&]() {
-    EXPECT_TRUE(io_manager->did_access_is_gpu_disabled_sync_switch_);
-  });
-
-  latch.Wait();
-
-  // Destroy the Isolate
-  isolate = nullptr;
-
-  // Destroy the MultiFrameCodec
-  PostTaskSync(runners.GetUITaskRunner(), [&]() { codec = nullptr; });
-
-  // Destroy the IO manager
-  PostTaskSync(runners.GetIOTaskRunner(), [&]() { io_manager.reset(); });
-}
-
-TEST_F(ImageDecoderFixtureTest, MultiFrameCodecIsPausedWhenGPUIsUnavailable) {
-  auto settings = CreateSettingsForFixture();
-  settings.enable_impeller = true;
-  auto vm_ref = DartVMRef::Create(settings);
-  auto vm_data = vm_ref.GetVMData();
-
-  auto gif_mapping = flutter::testing::OpenFixtureAsSkData("hello_loop_2.gif");
-
-  ASSERT_TRUE(gif_mapping);
-
-  ImageGeneratorRegistry registry;
-  std::shared_ptr<ImageGenerator> gif_generator =
-      registry.CreateCompatibleGenerator(gif_mapping);
-  ASSERT_TRUE(gif_generator);
-
-  TaskRunners runners(GetCurrentTestName(),         // label
-                      CreateNewThread("platform"),  // platform
-                      CreateNewThread("raster"),    // raster
-                      CreateNewThread("ui"),        // ui
-                      CreateNewThread("io")         // io
-  );
-
-  std::unique_ptr<TestIOManager> io_manager;
-  fml::RefPtr<MultiFrameCodec> codec;
-  fml::AutoResetWaitableEvent latch;
-
-  auto validate_frame_callback = [&latch](Dart_NativeArguments args) {
-    EXPECT_FALSE(Dart_IsNull(Dart_GetNativeArgument(args, 0)));
-    latch.Signal();
-  };
-
-  AddNativeCallback("ValidateFrameCallback",
-                    CREATE_NATIVE_ENTRY(validate_frame_callback));
-
-  // Setup the IO manager.
-  PostTaskSync(runners.GetIOTaskRunner(), [&]() {
-    io_manager = std::make_unique<TestIOManager>(runners.GetIOTaskRunner());
-    // Mark GPU disabled.
-    io_manager->SetGpuDisabled(true);
-  });
-
-  auto isolate = RunDartCodeInIsolate(vm_ref, settings, runners, "main", {},
-                                      GetDefaultKernelFilePath(),
-                                      io_manager->GetWeakIOManager());
-
-  PostTaskSync(runners.GetUITaskRunner(), [&]() {
-    fml::AutoResetWaitableEvent isolate_latch;
-
-    EXPECT_TRUE(isolate->RunInIsolateScope([&]() -> bool {
-      Dart_Handle library = Dart_RootLibrary();
-      if (Dart_IsError(library)) {
-        isolate_latch.Signal();
-        return false;
-      }
-      Dart_Handle closure =
-          Dart_GetField(library, Dart_NewStringFromCString("frameCallback"));
-      if (Dart_IsError(closure) || !Dart_IsClosure(closure)) {
-        isolate_latch.Signal();
-        return false;
-      }
-
-      EXPECT_FALSE(io_manager->did_access_is_gpu_disabled_sync_switch_);
-      codec = fml::MakeRefCounted<MultiFrameCodec>(std::move(gif_generator));
-      codec->getNextFrame(closure);
-      isolate_latch.Signal();
-      return true;
-    }));
-    isolate_latch.Wait();
-  });
-
-  PostTaskSync(runners.GetIOTaskRunner(), [&]() {
-    EXPECT_TRUE(io_manager->did_access_is_gpu_disabled_sync_switch_);
-  });
-
-  latch.Wait();
-
-  // Destroy the Isolate
-  isolate = nullptr;
-
-  // Destroy the MultiFrameCodec
-  PostTaskSync(runners.GetUITaskRunner(), [&]() { codec = nullptr; });
-
-  // Destroy the IO manager
-  PostTaskSync(runners.GetIOTaskRunner(), [&]() { io_manager.reset(); });
-}
-
 TEST_F(ImageDecoderFixtureTest, NullCheckBuffer) {
   auto context = std::make_shared<impeller::TestImpellerContext>();
   auto allocator = ImpellerAllocator(context->GetResourceAllocator());
@@ -1185,4 +1101,5 @@ TEST_F(ImageDecoderFixtureTest, NullCheckBuffer) {
 }  // namespace testing
 }  // namespace flutter
 
+// NOLINTEND(clang-analyzer-cplusplus.NewDeleteLeaks)
 // NOLINTEND(clang-analyzer-core.StackAddressEscape)

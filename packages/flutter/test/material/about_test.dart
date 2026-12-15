@@ -19,7 +19,6 @@ void main() {
   testWidgets('Material3 has sentence case labels', (WidgetTester tester) async {
     await tester.pumpWidget(
       MaterialApp(
-        theme: ThemeData(useMaterial3: true),
         builder: (BuildContext context, Widget? child) {
           return MediaQuery(
             // Display has a vertical hinge down the middle
@@ -37,13 +36,12 @@ void main() {
           );
         },
         home: Builder(
-          builder:
-              (BuildContext context) => ElevatedButton(
-                onPressed: () {
-                  showAboutDialog(context: context, useRootNavigator: false, applicationName: 'A');
-                },
-                child: const Text('Show About Dialog'),
-              ),
+          builder: (BuildContext context) => ElevatedButton(
+            onPressed: () {
+              showAboutDialog(context: context, useRootNavigator: false, applicationName: 'A');
+            },
+            child: const Text('Show About Dialog'),
+          ),
         ),
       ),
     );
@@ -56,7 +54,7 @@ void main() {
   });
 
   testWidgets('Material2 - AboutListTile control test', (WidgetTester tester) async {
-    const FlutterLogo logo = FlutterLogo();
+    const logo = FlutterLogo();
 
     await tester.pumpWidget(
       MaterialApp(
@@ -123,11 +121,10 @@ void main() {
   });
 
   testWidgets('Material3 - AboutListTile control test', (WidgetTester tester) async {
-    const FlutterLogo logo = FlutterLogo();
+    const logo = FlutterLogo();
 
     await tester.pumpWidget(
       MaterialApp(
-        theme: ThemeData(useMaterial3: true),
         title: 'Pirate app',
         home: Scaffold(
           appBar: AppBar(title: const Text('Home')),
@@ -193,7 +190,10 @@ void main() {
     WidgetTester tester,
   ) async {
     await tester.pumpWidget(
-      const MaterialApp(title: 'flutter_tester', home: Material(child: AboutListTile())),
+      const MaterialApp(
+        title: 'flutter_tester',
+        home: Material(child: AboutListTile()),
+      ),
     );
     expect(find.text('About flutter_tester'), findsOneWidget);
   });
@@ -241,7 +241,7 @@ void main() {
   });
 
   testWidgets('LicensePage control test with all properties', (WidgetTester tester) async {
-    const FlutterLogo logo = FlutterLogo();
+    const logo = FlutterLogo();
 
     LicenseRegistry.addLicense(() {
       return Stream<LicenseEntry>.fromIterable(<LicenseEntry>[
@@ -307,6 +307,89 @@ void main() {
     expect(find.text('Another license'), findsOneWidget);
   });
 
+  testWidgets('_PackagesView includes safe area padding', (WidgetTester tester) async {
+    const safeAreaBottom = 34.0;
+    const safeAreaLeft = 20.0;
+    const safeAreaRight = 12.0;
+
+    LicenseRegistry.addLicense(() {
+      return Stream<LicenseEntry>.fromIterable(<LicenseEntry>[
+        const LicenseEntryWithLineBreaks(<String>['AAA'], 'BBB'),
+      ]);
+    });
+
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: MediaQuery(
+          data: MediaQueryData(
+            padding: EdgeInsets.only(
+              bottom: safeAreaBottom,
+              left: safeAreaLeft,
+              right: safeAreaRight,
+            ),
+          ),
+          child: Center(child: LicensePage()),
+        ),
+      ),
+    );
+
+    await tester.pumpAndSettle();
+
+    final ListView listView = tester.widget<ListView>(find.byType(ListView));
+    final listPadding = listView.padding! as EdgeInsets;
+
+    expect(listPadding.bottom, safeAreaBottom);
+    expect(listPadding.left, safeAreaLeft);
+    expect(listPadding.right, safeAreaRight);
+  });
+
+  testWidgets('_PackageLicensePage includes safe area padding', (WidgetTester tester) async {
+    const safeAreaBottom = 34.0;
+    const safeAreaLeft = 20.0;
+    const safeAreaRight = 12.0;
+
+    LicenseRegistry.addLicense(() {
+      return Stream<LicenseEntry>.fromIterable(<LicenseEntry>[
+        const LicenseEntryWithLineBreaks(<String>['AAA'], 'BBB'),
+      ]);
+    });
+
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: MediaQuery(
+          data: MediaQueryData(
+            padding: EdgeInsets.only(
+              bottom: safeAreaBottom,
+              left: safeAreaLeft,
+              right: safeAreaRight,
+            ),
+          ),
+          child: Center(child: LicensePage()),
+        ),
+      ),
+    );
+
+    await tester.pumpAndSettle();
+
+    // Navigate to the package license page.
+    await tester.tap(find.text('AAA'));
+    await tester.pumpAndSettle();
+
+    // Find the ListView that displays license entries and verify its padding
+    // includes the bottom safe area inset.
+    final ListView listView = tester.widget<ListView>(find.byType(ListView));
+    final listPadding = listView.padding! as EdgeInsets;
+
+    // The bottom padding should include both the gutter size and the bottom
+    // safe area padding from MediaQuery.
+    final expectedGutter = MediaQuery.widthOf(tester.element(find.byType(ListView))) >= 720
+        ? 24.0
+        : 12.0;
+    expect(listPadding.bottom, expectedGutter + safeAreaBottom);
+    expect(listPadding.left, expectedGutter + safeAreaLeft);
+    expect(listPadding.right, expectedGutter + safeAreaRight);
+  });
+
   testWidgets('Material2 - _PackageLicensePage title style without AppBarTheme', (
     WidgetTester tester,
   ) async {
@@ -316,8 +399,8 @@ void main() {
       ]);
     });
 
-    const TextStyle titleTextStyle = TextStyle(fontSize: 20, color: Colors.black, inherit: false);
-    const TextStyle subtitleTextStyle = TextStyle(fontSize: 15, color: Colors.red, inherit: false);
+    const titleTextStyle = TextStyle(fontSize: 20, color: Colors.black, inherit: false);
+    const subtitleTextStyle = TextStyle(fontSize: 15, color: Colors.red, inherit: false);
 
     await tester.pumpWidget(
       MaterialApp(
@@ -356,13 +439,12 @@ void main() {
       ]);
     });
 
-    const TextStyle titleTextStyle = TextStyle(fontSize: 20, color: Colors.black, inherit: false);
-    const TextStyle subtitleTextStyle = TextStyle(fontSize: 15, color: Colors.red, inherit: false);
+    const titleTextStyle = TextStyle(fontSize: 20, color: Colors.black, inherit: false);
+    const subtitleTextStyle = TextStyle(fontSize: 15, color: Colors.red, inherit: false);
 
     await tester.pumpWidget(
       MaterialApp(
         theme: ThemeData(
-          useMaterial3: true,
           textTheme: const TextTheme(titleLarge: titleTextStyle, titleSmall: subtitleTextStyle),
         ),
         home: const Center(child: LicensePage()),
@@ -391,7 +473,7 @@ void main() {
       ]);
     });
 
-    const TextStyle titleTextStyle = TextStyle(fontSize: 20, color: Colors.indigo);
+    const titleTextStyle = TextStyle(fontSize: 20, color: Colors.indigo);
 
     await tester.pumpWidget(
       MaterialApp(
@@ -424,7 +506,7 @@ void main() {
   });
 
   testWidgets('Material2 - LicensePage respects the notch', (WidgetTester tester) async {
-    const double safeareaPadding = 27.0;
+    const safeareaPadding = 27.0;
 
     LicenseRegistry.addLicense(() {
       return Stream<LicenseEntry>.fromIterable(<LicenseEntry>[
@@ -453,7 +535,7 @@ void main() {
   });
 
   testWidgets('Material3 - LicensePage respects the notch', (WidgetTester tester) async {
-    const double safeareaPadding = 27.0;
+    const safeareaPadding = 27.0;
 
     LicenseRegistry.addLicense(() {
       return Stream<LicenseEntry>.fromIterable(<LicenseEntry>[
@@ -462,9 +544,8 @@ void main() {
     });
 
     await tester.pumpWidget(
-      MaterialApp(
-        theme: ThemeData(useMaterial3: true),
-        home: const MediaQuery(
+      const MaterialApp(
+        home: MediaQuery(
           data: MediaQueryData(padding: EdgeInsets.all(safeareaPadding)),
           child: LicensePage(),
         ),
@@ -482,7 +563,7 @@ void main() {
   });
 
   testWidgets('LicensePage returns early if unmounted', (WidgetTester tester) async {
-    final Completer<LicenseEntry> licenseCompleter = Completer<LicenseEntry>();
+    final licenseCompleter = Completer<LicenseEntry>();
     LicenseRegistry.addLicense(() {
       return Stream<LicenseEntry>.fromFuture(licenseCompleter.future);
     });
@@ -493,20 +574,20 @@ void main() {
     await tester.pumpWidget(const MaterialApp(home: Placeholder()));
 
     await tester.pumpAndSettle();
-    final FakeLicenseEntry licenseEntry = FakeLicenseEntry();
+    final licenseEntry = FakeLicenseEntry();
     licenseCompleter.complete(licenseEntry);
     expect(licenseEntry.packagesCalled, false);
   });
 
   testWidgets('LicensePage returns late if unmounted', (WidgetTester tester) async {
-    final Completer<LicenseEntry> licenseCompleter = Completer<LicenseEntry>();
+    final licenseCompleter = Completer<LicenseEntry>();
     LicenseRegistry.addLicense(() {
       return Stream<LicenseEntry>.fromFuture(licenseCompleter.future);
     });
 
     await tester.pumpWidget(const MaterialApp(home: LicensePage()));
     await tester.pump();
-    final FakeLicenseEntry licenseEntry = FakeLicenseEntry();
+    final licenseEntry = FakeLicenseEntry();
     licenseCompleter.complete(licenseEntry);
 
     await tester.pumpWidget(const MaterialApp(home: Placeholder()));
@@ -519,34 +600,43 @@ void main() {
     WidgetTester tester,
   ) async {
     await tester.pumpWidget(
-      const MaterialApp(title: 'flutter_tester', home: Material(child: LicensePage())),
+      const MaterialApp(
+        title: 'flutter_tester',
+        home: Material(child: LicensePage()),
+      ),
     );
     expect(find.text('flutter_tester'), findsOneWidget);
   });
 
   testWidgets('AboutListTile dense property is applied', (WidgetTester tester) async {
     await tester.pumpWidget(
-      const MaterialApp(home: Material(child: Center(child: AboutListTile()))),
+      const MaterialApp(
+        home: Material(child: Center(child: AboutListTile())),
+      ),
     );
     Rect tileRect = tester.getRect(find.byType(AboutListTile));
     expect(tileRect.height, 56.0);
 
     await tester.pumpWidget(
-      const MaterialApp(home: Material(child: Center(child: AboutListTile(dense: false)))),
+      const MaterialApp(
+        home: Material(child: Center(child: AboutListTile(dense: false))),
+      ),
     );
     tileRect = tester.getRect(find.byType(AboutListTile));
     expect(tileRect.height, 56.0);
 
     await tester.pumpWidget(
-      const MaterialApp(home: Material(child: Center(child: AboutListTile(dense: true)))),
+      const MaterialApp(
+        home: Material(child: Center(child: AboutListTile(dense: true))),
+      ),
     );
     tileRect = tester.getRect(find.byType(AboutListTile));
     expect(tileRect.height, 48.0);
   });
 
   testWidgets('showLicensePage uses nested navigator by default', (WidgetTester tester) async {
-    final LicensePageObserver rootObserver = LicensePageObserver();
-    final LicensePageObserver nestedObserver = LicensePageObserver();
+    final rootObserver = LicensePageObserver();
+    final nestedObserver = LicensePageObserver();
 
     await tester.pumpWidget(
       MaterialApp(
@@ -554,22 +644,21 @@ void main() {
         initialRoute: '/',
         onGenerateRoute: (_) {
           return PageRouteBuilder<dynamic>(
-            pageBuilder:
-                (_, _, _) => Navigator(
-                  observers: <NavigatorObserver>[nestedObserver],
-                  onGenerateRoute: (RouteSettings settings) {
-                    return PageRouteBuilder<dynamic>(
-                      pageBuilder: (BuildContext context, _, _) {
-                        return ElevatedButton(
-                          onPressed: () {
-                            showLicensePage(context: context, applicationName: 'A');
-                          },
-                          child: const Text('Show License Page'),
-                        );
+            pageBuilder: (_, _, _) => Navigator(
+              observers: <NavigatorObserver>[nestedObserver],
+              onGenerateRoute: (RouteSettings settings) {
+                return PageRouteBuilder<dynamic>(
+                  pageBuilder: (BuildContext context, _, _) {
+                    return ElevatedButton(
+                      onPressed: () {
+                        showLicensePage(context: context, applicationName: 'A');
                       },
+                      child: const Text('Show License Page'),
                     );
                   },
-                ),
+                );
+              },
+            ),
           );
         },
       ),
@@ -585,8 +674,8 @@ void main() {
   testWidgets('showLicensePage uses root navigator if useRootNavigator is true', (
     WidgetTester tester,
   ) async {
-    final LicensePageObserver rootObserver = LicensePageObserver();
-    final LicensePageObserver nestedObserver = LicensePageObserver();
+    final rootObserver = LicensePageObserver();
+    final nestedObserver = LicensePageObserver();
 
     await tester.pumpWidget(
       MaterialApp(
@@ -594,26 +683,25 @@ void main() {
         initialRoute: '/',
         onGenerateRoute: (_) {
           return PageRouteBuilder<dynamic>(
-            pageBuilder:
-                (_, _, _) => Navigator(
-                  observers: <NavigatorObserver>[nestedObserver],
-                  onGenerateRoute: (RouteSettings settings) {
-                    return PageRouteBuilder<dynamic>(
-                      pageBuilder: (BuildContext context, _, _) {
-                        return ElevatedButton(
-                          onPressed: () {
-                            showLicensePage(
-                              context: context,
-                              useRootNavigator: true,
-                              applicationName: 'A',
-                            );
-                          },
-                          child: const Text('Show License Page'),
+            pageBuilder: (_, _, _) => Navigator(
+              observers: <NavigatorObserver>[nestedObserver],
+              onGenerateRoute: (RouteSettings settings) {
+                return PageRouteBuilder<dynamic>(
+                  pageBuilder: (BuildContext context, _, _) {
+                    return ElevatedButton(
+                      onPressed: () {
+                        showLicensePage(
+                          context: context,
+                          useRootNavigator: true,
+                          applicationName: 'A',
                         );
                       },
+                      child: const Text('Show License Page'),
                     );
                   },
-                ),
+                );
+              },
+            ),
           );
         },
       ),
@@ -773,8 +861,8 @@ void main() {
   });
 
   testWidgets('showAboutDialog uses root navigator by default', (WidgetTester tester) async {
-    final AboutDialogObserver rootObserver = AboutDialogObserver();
-    final AboutDialogObserver nestedObserver = AboutDialogObserver();
+    final rootObserver = AboutDialogObserver();
+    final nestedObserver = AboutDialogObserver();
 
     await tester.pumpWidget(
       MaterialApp(
@@ -807,8 +895,8 @@ void main() {
   testWidgets('showAboutDialog uses nested navigator if useRootNavigator is false', (
     WidgetTester tester,
   ) async {
-    final AboutDialogObserver rootObserver = AboutDialogObserver();
-    final AboutDialogObserver nestedObserver = AboutDialogObserver();
+    final rootObserver = AboutDialogObserver();
+    final nestedObserver = AboutDialogObserver();
 
     await tester.pumpWidget(
       MaterialApp(
@@ -863,17 +951,12 @@ void main() {
             );
           },
           home: Builder(
-            builder:
-                (BuildContext context) => ElevatedButton(
-                  onPressed: () {
-                    showAboutDialog(
-                      context: context,
-                      useRootNavigator: false,
-                      applicationName: 'A',
-                    );
-                  },
-                  child: const Text('Show About Dialog'),
-                ),
+            builder: (BuildContext context) => ElevatedButton(
+              onPressed: () {
+                showAboutDialog(context: context, useRootNavigator: false, applicationName: 'A');
+              },
+              child: const Text('Show About Dialog'),
+            ),
           ),
         ),
       );
@@ -907,18 +990,17 @@ void main() {
             );
           },
           home: Builder(
-            builder:
-                (BuildContext context) => ElevatedButton(
-                  onPressed: () {
-                    showAboutDialog(
-                      context: context,
-                      useRootNavigator: false,
-                      applicationName: 'A',
-                      anchorPoint: const Offset(1000, 0),
-                    );
-                  },
-                  child: const Text('Show About Dialog'),
-                ),
+            builder: (BuildContext context) => ElevatedButton(
+              onPressed: () {
+                showAboutDialog(
+                  context: context,
+                  useRootNavigator: false,
+                  applicationName: 'A',
+                  anchorPoint: const Offset(1000, 0),
+                );
+              },
+              child: const Text('Show About Dialog'),
+            ),
           ),
         ),
       );
@@ -952,17 +1034,12 @@ void main() {
             );
           },
           home: Builder(
-            builder:
-                (BuildContext context) => ElevatedButton(
-                  onPressed: () {
-                    showAboutDialog(
-                      context: context,
-                      useRootNavigator: false,
-                      applicationName: 'A',
-                    );
-                  },
-                  child: const Text('Show About Dialog'),
-                ),
+            builder: (BuildContext context) => ElevatedButton(
+              onPressed: () {
+                showAboutDialog(context: context, useRootNavigator: false, applicationName: 'A');
+              },
+              child: const Text('Show About Dialog'),
+            ),
           ),
         ),
       );
@@ -981,7 +1058,9 @@ void main() {
     WidgetTester tester,
   ) async {
     await tester.pumpWidget(
-      const MaterialApp(home: Scaffold(body: AboutListTile(child: Text('About')))),
+      const MaterialApp(
+        home: Scaffold(body: AboutListTile(child: Text('About'))),
+      ),
     );
 
     expect(
@@ -1039,28 +1118,26 @@ void main() {
   testWidgets("Material2 - LicensePage's color must be same whether loading or done", (
     WidgetTester tester,
   ) async {
-    const Color scaffoldColor = Color(0xFF123456);
-    const Color cardColor = Color(0xFF654321);
+    const scaffoldColor = Color(0xFF123456);
+    const cardColor = Color(0xFF654321);
 
     await tester.pumpWidget(
       MaterialApp(
-        theme: ThemeData.light(
-          useMaterial3: false,
-        ).copyWith(scaffoldBackgroundColor: scaffoldColor, cardColor: cardColor),
+        theme: ThemeData.light(useMaterial3: false)
+            .copyWith(scaffoldBackgroundColor: scaffoldColor, cardColor: cardColor),
         home: Scaffold(
           body: Center(
             child: Builder(
-              builder:
-                  (BuildContext context) => GestureDetector(
-                    child: const Text('Show licenses'),
-                    onTap: () {
-                      showLicensePage(
-                        context: context,
-                        applicationName: 'MyApp',
-                        applicationVersion: '1.0.0',
-                      );
-                    },
-                  ),
+              builder: (BuildContext context) => GestureDetector(
+                child: const Text('Show licenses'),
+                onTap: () {
+                  showLicensePage(
+                    context: context,
+                    applicationName: 'MyApp',
+                    applicationVersion: '1.0.0',
+                  );
+                },
+              ),
             ),
           ),
         ),
@@ -1072,8 +1149,9 @@ void main() {
     await tester.pump();
 
     // Check color when loading.
-    final List<Material> materialLoadings =
-        tester.widgetList<Material>(find.byType(Material)).toList();
+    final List<Material> materialLoadings = tester
+        .widgetList<Material>(find.byType(Material))
+        .toList();
     expect(materialLoadings.length, equals(4));
     expect(materialLoadings[1].color, scaffoldColor);
     expect(materialLoadings[2].color, cardColor);
@@ -1082,8 +1160,9 @@ void main() {
 
     // Check color when done.
     expect(find.byKey(const ValueKey<ConnectionState>(ConnectionState.done)), findsOneWidget);
-    final List<Material> materialDones =
-        tester.widgetList<Material>(find.byType(Material)).toList();
+    final List<Material> materialDones = tester
+        .widgetList<Material>(find.byType(Material))
+        .toList();
     expect(materialDones.length, equals(3));
     expect(materialDones[0].color, scaffoldColor);
     expect(materialDones[1].color, cardColor);
@@ -1092,28 +1171,25 @@ void main() {
   testWidgets("Material3 - LicensePage's color must be same whether loading or done", (
     WidgetTester tester,
   ) async {
-    const Color scaffoldColor = Color(0xFF123456);
-    const Color cardColor = Color(0xFF654321);
+    const scaffoldColor = Color(0xFF123456);
+    const cardColor = Color(0xFF654321);
 
     await tester.pumpWidget(
       MaterialApp(
-        theme: ThemeData.light(
-          useMaterial3: true,
-        ).copyWith(scaffoldBackgroundColor: scaffoldColor, cardColor: cardColor),
+        theme: ThemeData(scaffoldBackgroundColor: scaffoldColor, cardColor: cardColor),
         home: Scaffold(
           body: Center(
             child: Builder(
-              builder:
-                  (BuildContext context) => GestureDetector(
-                    child: const Text('Show licenses'),
-                    onTap: () {
-                      showLicensePage(
-                        context: context,
-                        applicationName: 'MyApp',
-                        applicationVersion: '1.0.0',
-                      );
-                    },
-                  ),
+              builder: (BuildContext context) => GestureDetector(
+                child: const Text('Show licenses'),
+                onTap: () {
+                  showLicensePage(
+                    context: context,
+                    applicationName: 'MyApp',
+                    applicationVersion: '1.0.0',
+                  );
+                },
+              ),
             ),
           ),
         ),
@@ -1125,8 +1201,9 @@ void main() {
     await tester.pump();
 
     // Check color when loading.
-    final List<Material> materialLoadings =
-        tester.widgetList<Material>(find.byType(Material)).toList();
+    final List<Material> materialLoadings = tester
+        .widgetList<Material>(find.byType(Material))
+        .toList();
     expect(materialLoadings.length, equals(5));
     expect(materialLoadings[1].color, scaffoldColor);
     expect(materialLoadings[2].color, cardColor);
@@ -1135,51 +1212,50 @@ void main() {
 
     // Check color when done.
     expect(find.byKey(const ValueKey<ConnectionState>(ConnectionState.done)), findsOneWidget);
-    final List<Material> materialDones =
-        tester.widgetList<Material>(find.byType(Material)).toList();
+    final List<Material> materialDones = tester
+        .widgetList<Material>(find.byType(Material))
+        .toList();
     expect(materialDones.length, equals(4));
     expect(materialDones[0].color, scaffoldColor);
     expect(materialDones[1].color, cardColor);
   });
 
-  testWidgets(
-    'Conflicting scrollbars are not applied by ScrollBehavior to _PackageLicensePage',
-    (WidgetTester tester) async {
-      // Regression test for https://github.com/flutter/flutter/issues/83819
-      LicenseRegistry.addLicense(() {
-        return Stream<LicenseEntry>.fromIterable(<LicenseEntry>[
-          const LicenseEntryWithLineBreaks(<String>['AAA'], 'BBB'),
-        ]);
-      });
+  testWidgets('Conflicting scrollbars are not applied by ScrollBehavior to _PackageLicensePage', (
+    WidgetTester tester,
+  ) async {
+    // Regression test for https://github.com/flutter/flutter/issues/83819
+    LicenseRegistry.addLicense(() {
+      return Stream<LicenseEntry>.fromIterable(<LicenseEntry>[
+        const LicenseEntryWithLineBreaks(<String>['AAA'], 'BBB'),
+      ]);
+    });
 
-      await tester.pumpWidget(const MaterialApp(home: Center(child: LicensePage())));
-      await tester.pumpAndSettle();
+    await tester.pumpWidget(const MaterialApp(home: Center(child: LicensePage())));
+    await tester.pumpAndSettle();
 
-      // Check for packages.
-      expect(find.text('AAA'), findsOneWidget);
-      // Check license is displayed after entering into license page for 'AAA'.
-      await tester.tap(find.text('AAA'));
-      await tester.pumpAndSettle();
+    // Check for packages.
+    expect(find.text('AAA'), findsOneWidget);
+    // Check license is displayed after entering into license page for 'AAA'.
+    await tester.tap(find.text('AAA'));
+    await tester.pumpAndSettle();
 
-      // The inherited ScrollBehavior should not apply Scrollbars since they are
-      // already built in to the widget.
-      switch (debugDefaultTargetPlatformOverride) {
-        case TargetPlatform.android:
-        case TargetPlatform.fuchsia:
-        case TargetPlatform.linux:
-        case TargetPlatform.macOS:
-        case TargetPlatform.windows:
-          expect(find.byType(CupertinoScrollbar), findsNothing);
-        case TargetPlatform.iOS:
-          expect(find.byType(CupertinoScrollbar), findsOneWidget);
-        case null:
-          break;
-      }
-      expect(find.byType(Scrollbar), findsOneWidget);
-      expect(find.byType(RawScrollbar), findsNothing);
-    },
-    variant: TargetPlatformVariant.all(),
-  );
+    // The inherited ScrollBehavior should not apply Scrollbars since they are
+    // already built in to the widget.
+    switch (debugDefaultTargetPlatformOverride) {
+      case TargetPlatform.android:
+      case TargetPlatform.fuchsia:
+      case TargetPlatform.linux:
+      case TargetPlatform.macOS:
+      case TargetPlatform.windows:
+        expect(find.byType(CupertinoScrollbar), findsNothing);
+      case TargetPlatform.iOS:
+        expect(find.byType(CupertinoScrollbar), findsOneWidget);
+      case null:
+        break;
+    }
+    expect(find.byType(Scrollbar), findsOneWidget);
+    expect(find.byType(RawScrollbar), findsNothing);
+  }, variant: TargetPlatformVariant.all());
 
   testWidgets('ListView of license entries is primary', (WidgetTester tester) async {
     // Regression test for https://github.com/flutter/flutter/issues/120710
@@ -1198,13 +1274,12 @@ void main() {
         title: 'Flutter Code Sample',
         home: Scaffold(
           body: Builder(
-            builder:
-                (BuildContext context) => TextButton(
-                  child: const Text('Show License Page'),
-                  onPressed: () {
-                    showLicensePage(context: context);
-                  },
-                ),
+            builder: (BuildContext context) => TextButton(
+              child: const Text('Show License Page'),
+              onPressed: () {
+                showLicensePage(context: context);
+              },
+            ),
           ),
         ),
       ),
@@ -1242,7 +1317,7 @@ void main() {
   }, variant: TargetPlatformVariant.all());
 
   testWidgets('LicensePage padding', (WidgetTester tester) async {
-    const FlutterLogo logo = FlutterLogo();
+    const logo = FlutterLogo();
 
     await tester.pumpWidget(
       const MaterialApp(
@@ -1293,7 +1368,7 @@ void main() {
   ) async {
     // This is a regression test for https://github.com/flutter/flutter/issues/99559
 
-    const FlutterLogo logo = FlutterLogo();
+    const logo = FlutterLogo();
 
     await tester.pumpWidget(
       const MaterialApp(
@@ -1347,12 +1422,7 @@ void main() {
 
   testWidgets('Material3 - Error handling test', (WidgetTester tester) async {
     LicenseRegistry.addLicense(() => Stream<LicenseEntry>.error(Exception('Injected failure')));
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: ThemeData(useMaterial3: true),
-        home: const Material(child: AboutListTile()),
-      ),
-    );
+    await tester.pumpWidget(const MaterialApp(home: Material(child: AboutListTile())));
     await tester.tap(find.byType(ListTile));
     await tester.pump();
     await tester.pump(const Duration(seconds: 2));
@@ -1374,9 +1444,9 @@ void main() {
     WidgetTester tester,
   ) async {
     const TextDirection textDirection = TextDirection.ltr;
-    const Size defaultSize = Size(800.0, 600.0);
-    const Size wideSize = Size(1200.0, 600.0);
-    const String title = 'License ABC';
+    const defaultSize = Size(800.0, 600.0);
+    const wideSize = Size(1200.0, 600.0);
+    const title = 'License ABC';
     LicenseRegistry.addLicense(() {
       return Stream<LicenseEntry>.fromIterable(<LicenseEntry>[
         const LicenseEntryWithLineBreaks(<String>['ABC'], 'DEF'),
@@ -1414,7 +1484,9 @@ void main() {
     await tester.pumpWidget(
       const MaterialApp(
         title: title,
-        home: Scaffold(body: Directionality(textDirection: textDirection, child: LicensePage())),
+        home: Scaffold(
+          body: Directionality(textDirection: textDirection, child: LicensePage()),
+        ),
       ),
     );
 
@@ -1433,9 +1505,9 @@ void main() {
     WidgetTester tester,
   ) async {
     const TextDirection textDirection = TextDirection.ltr;
-    const Size defaultSize = Size(800.0, 600.0);
-    const Size wideSize = Size(1200.0, 600.0);
-    const String title = 'License ABC';
+    const defaultSize = Size(800.0, 600.0);
+    const wideSize = Size(1200.0, 600.0);
+    const title = 'License ABC';
     LicenseRegistry.addLicense(() {
       return Stream<LicenseEntry>.fromIterable(<LicenseEntry>[
         const LicenseEntryWithLineBreaks(<String>['ABC'], 'DEF'),
@@ -1450,10 +1522,9 @@ void main() {
     await tester.binding.setSurfaceSize(defaultSize);
 
     await tester.pumpWidget(
-      MaterialApp(
-        theme: ThemeData(useMaterial3: true),
+      const MaterialApp(
         title: title,
-        home: const Scaffold(
+        home: Scaffold(
           body: Directionality(textDirection: textDirection, child: LicensePage()),
         ),
       ),
@@ -1473,7 +1544,9 @@ void main() {
     await tester.pumpWidget(
       const MaterialApp(
         title: title,
-        home: Scaffold(body: Directionality(textDirection: textDirection, child: LicensePage())),
+        home: Scaffold(
+          body: Directionality(textDirection: textDirection, child: LicensePage()),
+        ),
       ),
     );
 
@@ -1492,9 +1565,9 @@ void main() {
     WidgetTester tester,
   ) async {
     const TextDirection textDirection = TextDirection.rtl;
-    const Size defaultSize = Size(800.0, 600.0);
-    const Size wideSize = Size(1200.0, 600.0);
-    const String title = 'License ABC';
+    const defaultSize = Size(800.0, 600.0);
+    const wideSize = Size(1200.0, 600.0);
+    const title = 'License ABC';
     LicenseRegistry.addLicense(() {
       return Stream<LicenseEntry>.fromIterable(<LicenseEntry>[
         const LicenseEntryWithLineBreaks(<String>['ABC'], 'DEF'),
@@ -1532,7 +1605,9 @@ void main() {
     await tester.pumpWidget(
       const MaterialApp(
         title: title,
-        home: Scaffold(body: Directionality(textDirection: textDirection, child: LicensePage())),
+        home: Scaffold(
+          body: Directionality(textDirection: textDirection, child: LicensePage()),
+        ),
       ),
     );
 
@@ -1554,9 +1629,9 @@ void main() {
     WidgetTester tester,
   ) async {
     const TextDirection textDirection = TextDirection.rtl;
-    const Size defaultSize = Size(800.0, 600.0);
-    const Size wideSize = Size(1200.0, 600.0);
-    const String title = 'License ABC';
+    const defaultSize = Size(800.0, 600.0);
+    const wideSize = Size(1200.0, 600.0);
+    const title = 'License ABC';
     LicenseRegistry.addLicense(() {
       return Stream<LicenseEntry>.fromIterable(<LicenseEntry>[
         const LicenseEntryWithLineBreaks(<String>['ABC'], 'DEF'),
@@ -1571,10 +1646,9 @@ void main() {
     await tester.binding.setSurfaceSize(defaultSize);
 
     await tester.pumpWidget(
-      MaterialApp(
-        theme: ThemeData(useMaterial3: true),
+      const MaterialApp(
         title: title,
-        home: const Scaffold(
+        home: Scaffold(
           body: Directionality(textDirection: textDirection, child: LicensePage()),
         ),
       ),
@@ -1594,7 +1668,9 @@ void main() {
     await tester.pumpWidget(
       const MaterialApp(
         title: title,
-        home: Scaffold(body: Directionality(textDirection: textDirection, child: LicensePage())),
+        home: Scaffold(
+          body: Directionality(textDirection: textDirection, child: LicensePage()),
+        ),
       ),
     );
 
@@ -1616,11 +1692,8 @@ void main() {
     WidgetTester tester,
   ) async {
     // This is a regression test for https://github.com/flutter/flutter/issues/108991
-    final ThemeData theme = ThemeData(
-      appBarTheme: const AppBarTheme(foregroundColor: Color(0xFFFFFFFF)),
-      useMaterial3: true,
-    );
-    const String title = 'License ABC';
+    final theme = ThemeData(appBarTheme: const AppBarTheme(foregroundColor: Color(0xFFFFFFFF)));
+    const title = 'License ABC';
     LicenseRegistry.addLicense(() {
       return Stream<LicenseEntry>.fromIterable(<LicenseEntry>[
         const LicenseEntryWithLineBreaks(<String>['ABC'], 'DEF'),
@@ -1635,13 +1708,16 @@ void main() {
     await tester.binding.setSurfaceSize(const Size(1200.0, 600.0));
 
     await tester.pumpWidget(
-      MaterialApp(title: title, theme: theme, home: const Scaffold(body: LicensePage())),
+      MaterialApp(
+        title: title,
+        theme: theme,
+        home: const Scaffold(body: LicensePage()),
+      ),
     );
 
     await tester.pumpAndSettle(); // Finish rendering the page.
 
-    final RenderParagraph renderParagraph =
-        tester.renderObject(find.text('ABC').last) as RenderParagraph;
+    final renderParagraph = tester.renderObject(find.text('ABC').last) as RenderParagraph;
 
     // License page title should not use AppBarTheme's foregroundColor.
     expect(renderParagraph.text.style!.color, isNot(theme.appBarTheme.foregroundColor));
@@ -1654,8 +1730,8 @@ void main() {
     WidgetTester tester,
   ) async {
     // This is a regression test for https://github.com/flutter/flutter/issues/108991
-    final ThemeData theme = ThemeData(useMaterial3: true);
-    const String title = 'License ABC';
+    final theme = ThemeData();
+    const title = 'License ABC';
     LicenseRegistry.addLicense(() {
       return Stream<LicenseEntry>.fromIterable(<LicenseEntry>[
         const LicenseEntryWithLineBreaks(<String>['ABC'], 'DEF'),
@@ -1663,7 +1739,11 @@ void main() {
     });
 
     await tester.pumpWidget(
-      MaterialApp(title: title, theme: theme, home: const Scaffold(body: LicensePage())),
+      MaterialApp(
+        title: title,
+        theme: theme,
+        home: const Scaffold(body: LicensePage()),
+      ),
     );
 
     await tester.pumpAndSettle(); // Finish rendering the page.
@@ -1678,8 +1758,7 @@ void main() {
     // Master view is no longer visible.
     expect(find.text('License ABC'), findsNothing);
 
-    final RenderParagraph renderParagraph =
-        tester.renderObject(find.text('ABC').first) as RenderParagraph;
+    final renderParagraph = tester.renderObject(find.text('ABC').first) as RenderParagraph;
     expect(renderParagraph.text.style!.color, theme.textTheme.titleLarge!.color);
   });
 
@@ -1692,8 +1771,8 @@ void main() {
       WidgetTester tester,
     ) async {
       // This is a regression test for https://github.com/flutter/flutter/issues/108991
-      final ThemeData theme = ThemeData(useMaterial3: false);
-      const String title = 'License ABC';
+      final theme = ThemeData(useMaterial3: false);
+      const title = 'License ABC';
       LicenseRegistry.addLicense(() {
         return Stream<LicenseEntry>.fromIterable(<LicenseEntry>[
           const LicenseEntryWithLineBreaks(<String>['ABC'], 'DEF'),
@@ -1701,7 +1780,11 @@ void main() {
       });
 
       await tester.pumpWidget(
-        MaterialApp(title: title, theme: theme, home: const Scaffold(body: LicensePage())),
+        MaterialApp(
+          title: title,
+          theme: theme,
+          home: const Scaffold(body: LicensePage()),
+        ),
       );
 
       await tester.pumpAndSettle(); // Finish rendering the page.
@@ -1716,8 +1799,7 @@ void main() {
       // Master view is no longer visible.
       expect(find.text('License ABC'), findsNothing);
 
-      final RenderParagraph renderParagraph =
-          tester.renderObject(find.text('ABC').first) as RenderParagraph;
+      final renderParagraph = tester.renderObject(find.text('ABC').first) as RenderParagraph;
       expect(renderParagraph.text.style!.color, theme.primaryTextTheme.titleLarge!.color);
     });
   });
@@ -1725,10 +1807,7 @@ void main() {
   testWidgets('Adaptive AboutDialog shows correct widget on each platform', (
     WidgetTester tester,
   ) async {
-    for (final TargetPlatform platform in <TargetPlatform>[
-      TargetPlatform.iOS,
-      TargetPlatform.macOS,
-    ]) {
+    for (final platform in <TargetPlatform>[TargetPlatform.iOS, TargetPlatform.macOS]) {
       await tester.pumpWidget(
         MaterialApp(
           theme: ThemeData(platform: platform),
@@ -1753,7 +1832,7 @@ void main() {
       expect(find.byType(CupertinoDialogAction), findsWidgets);
     }
 
-    for (final TargetPlatform platform in <TargetPlatform>[
+    for (final platform in <TargetPlatform>[
       TargetPlatform.android,
       TargetPlatform.fuchsia,
       TargetPlatform.linux,
@@ -1785,10 +1864,7 @@ void main() {
   testWidgets('Adaptive AboutDialog closes correctly on each platform', (
     WidgetTester tester,
   ) async {
-    for (final TargetPlatform platform in <TargetPlatform>[
-      TargetPlatform.iOS,
-      TargetPlatform.macOS,
-    ]) {
+    for (final platform in <TargetPlatform>[TargetPlatform.iOS, TargetPlatform.macOS]) {
       await tester.pumpWidget(
         MaterialApp(
           theme: ThemeData(platform: platform),
@@ -1814,7 +1890,7 @@ void main() {
       expect(find.byType(CupertinoAlertDialog), findsNothing);
     }
 
-    for (final TargetPlatform platform in <TargetPlatform>[
+    for (final platform in <TargetPlatform>[
       TargetPlatform.android,
       TargetPlatform.fuchsia,
       TargetPlatform.linux,
@@ -1847,26 +1923,23 @@ void main() {
   });
 
   testWidgets('showLicensePage inherits ambient Theme', (WidgetTester tester) async {
-    final ThemeData theme = ThemeData(
-      colorScheme: ColorScheme.fromSeed(seedColor: const Color(0XFFFF0000)),
-    );
+    final theme = ThemeData(colorScheme: ColorScheme.fromSeed(seedColor: const Color(0XFFFF0000)));
 
     await tester.pumpWidget(
       MaterialApp(
         home: Theme(
           data: theme,
           child: Builder(
-            builder:
-                (BuildContext context) => ElevatedButton(
-                  onPressed: () {
-                    showAboutDialog(
-                      context: context,
-                      applicationName: 'Sample Test',
-                      applicationVersion: 'v1.0.0', // Version of the app
-                    );
-                  },
-                  child: const Text('Show About Dialog'),
-                ),
+            builder: (BuildContext context) => ElevatedButton(
+              onPressed: () {
+                showAboutDialog(
+                  context: context,
+                  applicationName: 'Sample Test',
+                  applicationVersion: 'v1.0.0', // Version of the app
+                );
+              },
+              child: const Text('Show About Dialog'),
+            ),
           ),
         ),
       ),
@@ -1881,6 +1954,48 @@ void main() {
 
     final ThemeData licensePageTheme = Theme.of(tester.element(find.text('Powered by Flutter')));
     expect(theme.colorScheme.primary, licensePageTheme.colorScheme.primary);
+  });
+
+  testWidgets('AboutDialog renders at zero area', (WidgetTester tester) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Center(
+          child: SizedBox.shrink(
+            child: Scaffold(body: AboutDialog(children: <Widget>[Text('X')])),
+          ),
+        ),
+      ),
+    );
+    final Finder xText = find.text('X');
+    expect(tester.getSize(xText).isEmpty, isTrue);
+  });
+
+  testWidgets('AboutListTile renders at zero area', (WidgetTester tester) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Center(
+          child: SizedBox.shrink(
+            child: Scaffold(body: AboutListTile(child: Text('X'))),
+          ),
+        ),
+      ),
+    );
+    final Finder xText = find.text('X');
+    expect(tester.getSize(xText).isEmpty, isTrue);
+  });
+
+  testWidgets('LicensePage renders at zero area', (WidgetTester tester) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Center(
+          child: SizedBox.shrink(
+            child: Scaffold(body: LicensePage(applicationName: 'X')),
+          ),
+        ),
+      ),
+    );
+    final Finder xText = find.text('X');
+    expect(tester.getSize(xText).isEmpty, isTrue);
   });
 }
 

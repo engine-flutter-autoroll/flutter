@@ -4,6 +4,8 @@
 
 #include "flutter/lib/ui/painting/display_list_image_gpu.h"
 
+#include "flutter/display_list/geometry/dl_geometry_conversions.h"
+
 namespace flutter {
 
 sk_sp<DlImageGPU> DlImageGPU::Make(SkiaGPUObject<SkImage> image) {
@@ -14,20 +16,15 @@ sk_sp<DlImageGPU> DlImageGPU::Make(SkiaGPUObject<SkImage> image) {
 }
 
 DlImageGPU::DlImageGPU(SkiaGPUObject<SkImage> image)
-    : image_(std::move(image)) {}
+    : DlImageSkia(nullptr), image_(std::move(image)) {}
 
 // |DlImage|
 DlImageGPU::~DlImageGPU() {}
 
-// |DlImage|
+// |DlImageSkia|
 sk_sp<SkImage> DlImageGPU::skia_image() const {
   return image_.skia_object();
 };
-
-// |DlImage|
-std::shared_ptr<impeller::Texture> DlImageGPU::impeller_texture() const {
-  return nullptr;
-}
 
 // |DlImage|
 bool DlImageGPU::isOpaque() const {
@@ -38,22 +35,14 @@ bool DlImageGPU::isOpaque() const {
 }
 
 // |DlImage|
-bool DlImageGPU::isTextureBacked() const {
-  if (auto image = skia_image()) {
-    return image->isTextureBacked();
-  }
-  return false;
-}
-
-// |DlImage|
 bool DlImageGPU::isUIThreadSafe() const {
   return true;
 }
 
 // |DlImage|
-SkISize DlImageGPU::dimensions() const {
+DlISize DlImageGPU::GetSize() const {
   const auto image = skia_image();
-  return image ? image->dimensions() : SkISize::MakeEmpty();
+  return image ? ToDlISize(image->dimensions()) : DlISize();
 }
 
 // |DlImage|

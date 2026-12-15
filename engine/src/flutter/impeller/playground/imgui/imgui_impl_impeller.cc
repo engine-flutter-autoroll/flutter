@@ -7,12 +7,12 @@
 #include <algorithm>
 #include <climits>
 #include <memory>
+#include <string>
 #include <vector>
 
 #include "fml/mapping.h"
 #include "impeller/core/buffer_view.h"
 #include "impeller/core/host_buffer.h"
-#include "impeller/core/platform.h"
 #include "impeller/geometry/scalar.h"
 #include "impeller/geometry/vector.h"
 #include "impeller/playground/imgui/imgui_raster.frag.h"
@@ -35,6 +35,7 @@
 #include "impeller/renderer/pipeline_descriptor.h"
 #include "impeller/renderer/pipeline_library.h"
 #include "impeller/renderer/render_pass.h"
+#include "third_party/abseil-cpp/absl/strings/str_cat.h"
 
 struct ImGui_ImplImpeller_Data {
   explicit ImGui_ImplImpeller_Data(
@@ -133,6 +134,11 @@ void ImGui_ImplImpeller_Shutdown() {
   auto* bd = ImGui_ImplImpeller_GetBackendData();
   IM_ASSERT(bd != nullptr &&
             "No renderer backend to shutdown, or already shutdown?");
+  ImGuiIO& io = ImGui::GetIO();
+
+  io.BackendRendererName = nullptr;
+  io.BackendRendererUserData = nullptr;
+  io.BackendFlags &= ~ImGuiBackendFlags_RendererHasVtxOffset;
   delete bd;
 }
 
@@ -161,7 +167,7 @@ void ImGui_ImplImpeller_RenderDrawData(ImDrawData* draw_data,
   buffer_desc.storage_mode = impeller::StorageMode::kHostVisible;
 
   auto buffer = bd->context->GetResourceAllocator()->CreateBuffer(buffer_desc);
-  buffer->SetLabel(impeller::SPrintF("ImGui vertex+index buffer"));
+  buffer->SetLabel("ImGui vertex+index buffer");
 
   auto display_rect = impeller::Rect::MakeXYWH(
       draw_data->DisplayPos.x, draw_data->DisplayPos.y,
@@ -251,10 +257,10 @@ void ImGui_ImplImpeller_RenderDrawData(ImDrawData* draw_data,
           clip_rect = visible_clip.value();
         }
 
-        render_pass.SetCommandLabel(impeller::SPrintF(
-            "ImGui draw list %d (command %d)", draw_list_i, cmd_i));
+        render_pass.SetCommandLabel(absl::StrCat(
+            "ImGui draw list ", draw_list_i, " (command ", cmd_i, ")"));
         render_pass.SetViewport(viewport);
-        render_pass.SetScissor(impeller::IRect::RoundOut(clip_rect));
+        render_pass.SetScissor(impeller::IRect32::RoundOut(clip_rect));
         render_pass.SetPipeline(bd->pipeline);
         VS::BindUniformBuffer(render_pass, vtx_uniforms);
         FS::BindTex(render_pass, bd->font_texture, bd->sampler);
@@ -274,7 +280,7 @@ void ImGui_ImplImpeller_RenderDrawData(ImDrawData* draw_data,
         render_pass.SetVertexBuffer(std::move(vertex_buffer));
         render_pass.SetBaseVertex(pcmd->VtxOffset);
 
-        render_pass.Draw().ok();
+        render_pass.Draw().IgnoreError();
       }
     }
 

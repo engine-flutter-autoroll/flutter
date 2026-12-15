@@ -1,10 +1,6 @@
 # See the `README.md` in this directory for documentation on the structure of
 # this file.
 compile-configs:
-  - name: dart2js-html
-    compiler: dart2js
-    renderer: html
-
   - name: dart2js-canvaskit
     compiler: dart2js
     renderer: canvaskit
@@ -22,6 +18,10 @@ compile-configs:
     renderer: skwasm
 
 test-sets:
+  # Tests for the new WebParagraph
+  - name: webparagraph
+    directory: webparagraph
+
   # Tests for non-renderer logic
   - name: engine
     directory: engine
@@ -30,9 +30,9 @@ test-sets:
   - name: canvaskit
     directory: canvaskit
 
-  # Tests for html-renderer-specific functionality
-  - name: html
-    directory: html
+  # Tests for skwasm-renderer-specific functionality
+  - name: skwasm
+    directory: skwasm
 
   # Tests for renderer functionality that can be run on any renderer
   - name: ui
@@ -43,13 +43,9 @@ test-sets:
     directory: fallbacks
 
 test-bundles:
-  - name: dart2js-html-html
-    test-set: html
-    compile-configs: dart2js-html
-
-  - name: dart2js-html-ui
-    test-set: ui
-    compile-configs: dart2js-html
+  - name: dart2js-canvaskit-webparagraph
+    test-set: webparagraph
+    compile-configs: dart2js-canvaskit
 
   - name: dart2js-canvaskit-engine
     test-set: engine
@@ -71,6 +67,10 @@ test-bundles:
     test-set: ui
     compile-configs: dart2wasm-skwasm
 
+  - name: dart2wasm-skwasm-skwasm
+    test-set: skwasm
+    compile-configs: dart2wasm-skwasm
+
   - name: fallbacks
     test-set: fallbacks
     compile-configs:
@@ -78,6 +78,15 @@ test-bundles:
       - dart2js-canvaskit
 
 run-configs:
+  - name: chrome-webparagraph
+    browser: chrome
+    browser-flags:
+      - --enable-experimental-web-platform-features
+      # This is supposed to be the right flag, but for some reason it doesn't work at the moment so
+      # we are using the more general one above.
+      # - --enable-features=ExtendedTextMetrics
+    enable-webparagraph: true
+
   - name: chrome
     browser: chrome
     canvaskit-variant: chromium
@@ -97,6 +106,12 @@ run-configs:
     browser: chrome
     canvaskit-variant: full
 
+  - name: chrome-wimp
+    browser: chrome
+    canvaskit-variant: chromium
+    cross-origin-isolated: true
+    enable-wimp: true
+
   - name: edge
     browser: edge
     canvaskit-variant: chromium
@@ -109,18 +124,54 @@ run-configs:
     browser: firefox
     canvaskit-variant: full
 
+  - name: firefox-no-wasm
+    browser: firefox
+    canvaskit-variant: full
+    wasm-allow-list:
+      gecko: false
+
+  - name: firefox-coi
+    browser: firefox
+    canvaskit-variant: full
+    cross-origin-isolated: true
+
+  - name: firefox-wimp
+    browser: firefox
+    canvaskit-variant: full
+    cross-origin-isolated: true
+    enable-wimp: true
+
   - name: safari
     browser: safari
     canvaskit-variant: full
 
-test-suites:
-  - name: chrome-dart2js-html-html
-    test-bundle: dart2js-html-html
-    run-config: chrome
+  - name: safari-coi
+    browser: safari
+    canvaskit-variant: full
+    cross-origin-isolated: true
 
-  - name: chrome-dart2js-html-ui
-    test-bundle: dart2js-html-ui
-    run-config: chrome
+  - name: safari-wimp
+    browser: safari
+    canvaskit-variant: full
+    cross-origin-isolated: true
+    enable-wimp: true
+
+
+test-suites:
+  - name: chrome-dart2js-webparagraph-ui
+    test-bundle: dart2js-canvaskit-webparagraph
+    run-config: chrome-webparagraph
+    artifact-deps: [ canvaskit_webparagraph ]
+
+  - name: chrome-dart2wasm-wimp-ui
+    test-bundle: dart2wasm-skwasm-ui
+    run-config: chrome-wimp
+    artifact-deps: [ skwasm ]
+
+  - name: chrome-dart2wasm-wimp-skwasm
+    test-bundle: dart2wasm-skwasm-skwasm
+    run-config: chrome-wimp
+    artifact-deps: [ skwasm ]
 
   - name: chrome-dart2js-canvaskit-engine
     test-bundle: dart2js-canvaskit-engine
@@ -147,14 +198,6 @@ test-suites:
     run-config: chrome-full
     artifact-deps: [ canvaskit ]
 
-  - name: edge-dart2js-html-html
-    test-bundle: dart2js-html-html
-    run-config: edge
-
-  - name: edge-dart2js-html-ui
-    test-bundle: dart2js-html-ui
-    run-config: edge
-
   - name: edge-dart2js-canvaskit-engine
     test-bundle: dart2js-canvaskit-engine
     run-config: edge
@@ -180,14 +223,6 @@ test-suites:
     run-config: edge-full
     artifact-deps: [ canvaskit ]
 
-  - name: firefox-dart2js-html-html
-    test-bundle: dart2js-html-html
-    run-config: firefox
-
-  - name: firefox-dart2js-html-ui
-    test-bundle: dart2js-html-ui
-    run-config: firefox
-
   - name: firefox-dart2js-canvaskit-engine
     test-bundle: dart2js-canvaskit-engine
     run-config: firefox
@@ -203,13 +238,26 @@ test-suites:
     run-config: firefox
     artifact-deps: [ canvaskit ]
 
-  - name: safari-dart2js-html-html
-    test-bundle: dart2js-html-html
-    run-config: safari
+  - name: firefox-dart2wasm-skwasm-ui
+    test-bundle: dart2wasm-skwasm-ui
+    run-config: firefox
+    artifact-deps: [ skwasm ]
 
-  - name: safari-dart2js-html-ui
-    test-bundle: dart2js-html-ui
-    run-config: safari
+  - name: firefox-coi-dart2wasm-skwasm-ui
+    test-bundle: dart2wasm-skwasm-ui
+    run-config: firefox-coi
+    artifact-deps: [ skwasm ]
+
+  - name: firefox-coi-dart2wasm-skwasm-skwasm
+    test-bundle: dart2wasm-skwasm-skwasm
+    run-config: firefox-coi
+    artifact-deps: [ skwasm ]
+
+  - name: firefox-dart2wasm-wimp-ui
+    test-bundle: dart2wasm-skwasm-ui
+    run-config: firefox-wimp
+    artifact-deps: [ skwasm ]
+    enable-ci: false
 
   - name: safari-dart2js-canvaskit-engine
     test-bundle: dart2js-canvaskit-engine
@@ -226,18 +274,59 @@ test-suites:
     run-config: safari
     artifact-deps: [ canvaskit ]
 
+  - name: safari-dart2wasm-canvaskit-engine
+    test-bundle: dart2wasm-canvaskit-engine
+    run-config: safari
+    artifact-deps: [ canvaskit ]
+
+  - name: safari-dart2wasm-skwasm-ui
+    test-bundle: dart2wasm-skwasm-ui
+    run-config: safari
+    artifact-deps: [ skwasm ]
+
+  - name: safari-coi-dart2wasm-skwasm-ui
+    test-bundle: dart2wasm-skwasm-ui
+    run-config: safari-coi
+    artifact-deps: [ skwasm ]
+
+  - name: safari-coi-dart2wasm-skwasm-skwasm
+    test-bundle: dart2wasm-skwasm-skwasm
+    run-config: safari-coi
+    artifact-deps: [ skwasm ]
+
+  - name: safari-dart2wasm-wimp-ui
+    test-bundle: dart2wasm-skwasm-ui
+    run-config: safari-wimp
+    artifact-deps: [ skwasm ]
+    enable-ci: false
+
   - name: chrome-dart2wasm-canvaskit-engine
     test-bundle: dart2wasm-canvaskit-engine
     run-config: chrome
     artifact-deps: [ canvaskit_chromium ]
+
+  - name: firefox-dart2wasm-canvaskit-engine
+    test-bundle: dart2wasm-canvaskit-engine
+    run-config: firefox
+    artifact-deps: [ canvaskit ]
 
   - name: chrome-coi-dart2wasm-skwasm-ui
     test-bundle: dart2wasm-skwasm-ui
     run-config: chrome-coi
     artifact-deps: [ skwasm ]
 
+  - name: chrome-coi-dart2wasm-skwasm-skwasm
+    test-bundle: dart2wasm-skwasm-skwasm
+    run-config: chrome-coi
+    artifact-deps: [ skwasm ]
+
   - name: chrome-force-st-dart2wasm-skwasm-ui
     test-bundle: dart2wasm-skwasm-ui
+    run-config: chrome-force-st
+    artifact-deps: [ skwasm ]
+
+  - name: chrome-force-st-dart2wasm-skwasm-skwasm
+    test-bundle: dart2wasm-skwasm-skwasm
     run-config: chrome-force-st
     artifact-deps: [ skwasm ]
 
@@ -259,9 +348,14 @@ test-suites:
   - name: firefox-fallbacks
     test-bundle: fallbacks
     run-config: firefox
-    artifact-deps: [ canvaskit ]
+    artifact-deps: [ canvaskit, skwasm ]
+
+  - name: firefox-no-wasm-fallbacks
+    test-bundle: fallbacks
+    run-config: firefox-no-wasm
+    artifact-deps: [ canvaskit, skwasm ]
 
   - name: safari-fallbacks
     test-bundle: fallbacks
     run-config: safari
-    artifact-deps: [ canvaskit ]
+    artifact-deps: [ canvaskit, skwasm ]

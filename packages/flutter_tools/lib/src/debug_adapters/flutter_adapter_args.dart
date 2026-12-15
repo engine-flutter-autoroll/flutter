@@ -2,7 +2,7 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-import 'package:dds/dap.dart';
+import 'package:dap_adapters/dap_adapters.dart';
 
 /// An implementation of [AttachRequestArguments] that includes all fields used by the Flutter debug adapter.
 ///
@@ -81,10 +81,10 @@ class FlutterAttachRequestArguments extends DartCommonLaunchAttachRequestArgumen
   @override
   Map<String, Object?> toJson() => <String, Object?>{
     ...super.toJson(),
-    if (toolArgs != null) 'toolArgs': toolArgs,
-    if (customTool != null) 'customTool': customTool,
-    if (customToolReplacesArgs != null) 'customToolReplacesArgs': customToolReplacesArgs,
-    if (vmServiceUri != null) 'vmServiceUri': vmServiceUri,
+    'toolArgs': ?toolArgs,
+    'customTool': ?customTool,
+    'customToolReplacesArgs': ?customToolReplacesArgs,
+    'vmServiceUri': ?vmServiceUri,
   };
 }
 
@@ -162,11 +162,11 @@ class FlutterLaunchRequestArguments extends DartCommonLaunchAttachRequestArgumen
   @override
   Map<String, Object?> toJson() => <String, Object?>{
     ...super.toJson(),
-    if (noDebug != null) 'noDebug': noDebug,
-    if (program != null) 'program': program,
-    if (args != null) 'args': args,
-    if (toolArgs != null) 'toolArgs': toolArgs,
-    if (customTool != null) 'customTool': customTool,
-    if (customToolReplacesArgs != null) 'customToolReplacesArgs': customToolReplacesArgs,
+    'noDebug': ?noDebug,
+    'program': ?program,
+    'args': ?args,
+    'toolArgs': ?toolArgs,
+    'customTool': ?customTool,
+    'customToolReplacesArgs': ?customToolReplacesArgs,
   };
 }

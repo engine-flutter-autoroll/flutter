@@ -16,7 +16,6 @@ import 'package:test/fake.dart';
 import 'package:unified_analytics/unified_analytics.dart';
 
 import '../../src/common.dart';
-import '../../src/context.dart';
 import '../../src/fakes.dart';
 
 void main() {
@@ -39,9 +38,12 @@ void main() {
       macOSProject.xcodeProjectInfoFile = xcodeProjectInfoFile;
     });
 
-    testWithoutContext('skipped if files are missing', () async {
-      final RemoveMacOSFrameworkLinkAndEmbeddingMigration macosProjectMigration =
-          RemoveMacOSFrameworkLinkAndEmbeddingMigration(macOSProject, testLogger, fakeAnalytics);
+    test('skipped if files are missing', () async {
+      final macosProjectMigration = RemoveMacOSFrameworkLinkAndEmbeddingMigration(
+        macOSProject,
+        testLogger,
+        fakeAnalytics,
+      );
       await macosProjectMigration.migrate();
       expect(fakeAnalytics.sentEvents, isEmpty);
 
@@ -54,13 +56,16 @@ void main() {
       expect(testLogger.statusText, isEmpty);
     });
 
-    testWithoutContext('skipped if nothing to upgrade', () async {
-      const String contents = 'Nothing to upgrade';
+    test('skipped if nothing to upgrade', () async {
+      const contents = 'Nothing to upgrade';
       xcodeProjectInfoFile.writeAsStringSync(contents);
       final DateTime projectLastModified = xcodeProjectInfoFile.lastModifiedSync();
 
-      final RemoveMacOSFrameworkLinkAndEmbeddingMigration macosProjectMigration =
-          RemoveMacOSFrameworkLinkAndEmbeddingMigration(macOSProject, testLogger, fakeAnalytics);
+      final macosProjectMigration = RemoveMacOSFrameworkLinkAndEmbeddingMigration(
+        macOSProject,
+        testLogger,
+        fakeAnalytics,
+      );
       await macosProjectMigration.migrate();
       expect(fakeAnalytics.sentEvents, isEmpty);
 
@@ -70,20 +75,23 @@ void main() {
       expect(testLogger.statusText, isEmpty);
     });
 
-    testWithoutContext('skips migrating script with embed', () async {
-      const String contents = r'''
+    test('skips migrating script with embed', () async {
+      const contents = r'''
 shellScript = "echo \"$PRODUCT_NAME.app\" > \"$PROJECT_DIR\"/Flutter/ephemeral/.app_filename && \"$FLUTTER_ROOT\"/packages/flutter_tools/bin/macos_assemble.sh embed\n";
 			''';
       xcodeProjectInfoFile.writeAsStringSync(contents);
 
-      final RemoveMacOSFrameworkLinkAndEmbeddingMigration macosProjectMigration =
-          RemoveMacOSFrameworkLinkAndEmbeddingMigration(macOSProject, testLogger, fakeAnalytics);
+      final macosProjectMigration = RemoveMacOSFrameworkLinkAndEmbeddingMigration(
+        macOSProject,
+        testLogger,
+        fakeAnalytics,
+      );
       await macosProjectMigration.migrate();
       expect(xcodeProjectInfoFile.readAsStringSync(), contents);
       expect(testLogger.statusText, isEmpty);
     });
 
-    testWithoutContext('Xcode project is migrated', () async {
+    test('Xcode project is migrated', () async {
       xcodeProjectInfoFile.writeAsStringSync(r'''
 prefix D73912F022F37F9E000D13A0
 D73912F222F3801D000D13A0 suffix
@@ -95,8 +103,11 @@ keep this 1
 keep this 2
 ''');
 
-      final RemoveMacOSFrameworkLinkAndEmbeddingMigration macosProjectMigration =
-          RemoveMacOSFrameworkLinkAndEmbeddingMigration(macOSProject, testLogger, fakeAnalytics);
+      final macosProjectMigration = RemoveMacOSFrameworkLinkAndEmbeddingMigration(
+        macOSProject,
+        testLogger,
+        fakeAnalytics,
+      );
       await macosProjectMigration.migrate();
       expect(fakeAnalytics.sentEvents, isEmpty);
 
@@ -108,13 +119,16 @@ keep this 2
       expect(testLogger.statusText, contains('Upgrading project.pbxproj'));
     });
 
-    testWithoutContext('migration fails with leftover App.framework reference', () {
+    test('migration fails with leftover App.framework reference', () {
       xcodeProjectInfoFile.writeAsStringSync('''
 		D73912F022F37F9bogus /* App.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = D73912F022F37F9bogus /* App.framework */; };
 ''');
 
-      final RemoveMacOSFrameworkLinkAndEmbeddingMigration macosProjectMigration =
-          RemoveMacOSFrameworkLinkAndEmbeddingMigration(macOSProject, testLogger, fakeAnalytics);
+      final macosProjectMigration = RemoveMacOSFrameworkLinkAndEmbeddingMigration(
+        macOSProject,
+        testLogger,
+        fakeAnalytics,
+      );
 
       expect(
         macosProjectMigration.migrate,
@@ -132,13 +146,16 @@ keep this 2
       );
     });
 
-    testWithoutContext('migration fails with leftover FlutterMacOS.framework reference', () {
+    test('migration fails with leftover FlutterMacOS.framework reference', () {
       xcodeProjectInfoFile.writeAsStringSync('''
 				33D1A10522148B93bogus /* FlutterMacOS.framework in Bundle Framework */,
 ''');
 
-      final RemoveMacOSFrameworkLinkAndEmbeddingMigration macosProjectMigration =
-          RemoveMacOSFrameworkLinkAndEmbeddingMigration(macOSProject, testLogger, fakeAnalytics);
+      final macosProjectMigration = RemoveMacOSFrameworkLinkAndEmbeddingMigration(
+        macOSProject,
+        testLogger,
+        fakeAnalytics,
+      );
       expect(
         macosProjectMigration.migrate,
         throwsToolExit(message: 'Your Xcode project requires migration'),
@@ -174,11 +191,8 @@ keep this 2
       project.podfile = podfile;
     });
 
-    testWithoutContext('skipped if files are missing', () async {
-      final MacOSDeploymentTargetMigration macOSProjectMigration = MacOSDeploymentTargetMigration(
-        project,
-        testLogger,
-      );
+    test('skipped if files are missing', () async {
+      final macOSProjectMigration = MacOSDeploymentTargetMigration(project, testLogger);
       await macOSProjectMigration.migrate();
       expect(xcodeProjectInfoFile.existsSync(), isFalse);
       expect(podfile.existsSync(), isFalse);
@@ -194,20 +208,17 @@ keep this 2
       expect(testLogger.statusText, isEmpty);
     });
 
-    testWithoutContext('skipped if nothing to upgrade', () async {
-      const String xcodeProjectInfoFileContents = 'MACOSX_DEPLOYMENT_TARGET = 10.14;';
+    test('skipped if nothing to upgrade', () async {
+      const xcodeProjectInfoFileContents = 'MACOSX_DEPLOYMENT_TARGET = 12.0;';
       xcodeProjectInfoFile.writeAsStringSync(xcodeProjectInfoFileContents);
 
       final DateTime projectLastModified = xcodeProjectInfoFile.lastModifiedSync();
 
-      const String podfileFileContents = "# platform :osx, '10.14'";
+      const podfileFileContents = "# platform :osx, '12.0'";
       podfile.writeAsStringSync(podfileFileContents);
       final DateTime podfileLastModified = podfile.lastModifiedSync();
 
-      final MacOSDeploymentTargetMigration macOSProjectMigration = MacOSDeploymentTargetMigration(
-        project,
-        testLogger,
-      );
+      final macOSProjectMigration = MacOSDeploymentTargetMigration(project, testLogger);
       await macOSProjectMigration.migrate();
 
       expect(xcodeProjectInfoFile.lastModifiedSync(), projectLastModified);
@@ -218,7 +229,7 @@ keep this 2
       expect(testLogger.statusText, isEmpty);
     });
 
-    testWithoutContext('Xcode project is migrated from 10.11 to 10.14', () async {
+    test('Xcode project is migrated from 10.11 to 12.0', () async {
       xcodeProjectInfoFile.writeAsStringSync('''
  				GCC_WARN_UNUSED_VARIABLE = YES;
 				MACOSX_DEPLOYMENT_TARGET = 10.11;
@@ -230,64 +241,86 @@ keep this 2
 platform :osx, '10.11'
 ''');
 
-      final MacOSDeploymentTargetMigration macOSProjectMigration = MacOSDeploymentTargetMigration(
-        project,
-        testLogger,
-      );
+      final macOSProjectMigration = MacOSDeploymentTargetMigration(project, testLogger);
       await macOSProjectMigration.migrate();
 
       expect(xcodeProjectInfoFile.readAsStringSync(), '''
  				GCC_WARN_UNUSED_VARIABLE = YES;
-				MACOSX_DEPLOYMENT_TARGET = 10.14;
+				MACOSX_DEPLOYMENT_TARGET = 12.0;
  				MTL_ENABLE_DEBUG_INFO = YES;
 ''');
 
       expect(podfile.readAsStringSync(), '''
-# platform :osx, '10.14'
-platform :osx, '10.14'
+# platform :osx, '12.0'
+platform :osx, '12.0'
 ''');
       // Only print once even though 2 lines were changed.
       expect(
-        'Updating minimum macOS deployment target to 10.14'
-            .allMatches(testLogger.statusText)
-            .length,
+        'Updating minimum macOS deployment target to 12.0'.allMatches(testLogger.statusText).length,
         1,
       );
     });
 
-    testWithoutContext('Xcode project is migrated from 10.13 to 10.14', () async {
+    test('Xcode project is migrated from 10.15 to 12.0', () async {
       xcodeProjectInfoFile.writeAsStringSync('''
  				GCC_WARN_UNUSED_VARIABLE = YES;
-				MACOSX_DEPLOYMENT_TARGET = 10.13;
+				MACOSX_DEPLOYMENT_TARGET = 10.15;
  				MTL_ENABLE_DEBUG_INFO = YES;
 ''');
 
       podfile.writeAsStringSync('''
-# platform :osx, '10.13'
-platform :osx, '10.13'
+# platform :osx, '10.15'
+platform :osx, '10.15'
 ''');
 
-      final MacOSDeploymentTargetMigration macOSProjectMigration = MacOSDeploymentTargetMigration(
-        project,
-        testLogger,
-      );
+      final macOSProjectMigration = MacOSDeploymentTargetMigration(project, testLogger);
       await macOSProjectMigration.migrate();
 
       expect(xcodeProjectInfoFile.readAsStringSync(), '''
  				GCC_WARN_UNUSED_VARIABLE = YES;
-				MACOSX_DEPLOYMENT_TARGET = 10.14;
+				MACOSX_DEPLOYMENT_TARGET = 12.0;
  				MTL_ENABLE_DEBUG_INFO = YES;
 ''');
 
       expect(podfile.readAsStringSync(), '''
-# platform :osx, '10.14'
-platform :osx, '10.14'
+# platform :osx, '12.0'
+platform :osx, '12.0'
 ''');
       // Only print once even though 2 lines were changed.
       expect(
-        'Updating minimum macOS deployment target to 10.14'
-            .allMatches(testLogger.statusText)
-            .length,
+        'Updating minimum macOS deployment target to 12.0'.allMatches(testLogger.statusText).length,
+        1,
+      );
+    });
+
+    test('Xcode project is migrated from 11.0 to 12.0', () async {
+      xcodeProjectInfoFile.writeAsStringSync('''
+ 				GCC_WARN_UNUSED_VARIABLE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 11.0;
+ 				MTL_ENABLE_DEBUG_INFO = YES;
+''');
+
+      podfile.writeAsStringSync('''
+# platform :osx, '11.0'
+platform :osx, '11.0'
+''');
+
+      final macOSProjectMigration = MacOSDeploymentTargetMigration(project, testLogger);
+      await macOSProjectMigration.migrate();
+
+      expect(xcodeProjectInfoFile.readAsStringSync(), '''
+ 				GCC_WARN_UNUSED_VARIABLE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 12.0;
+ 				MTL_ENABLE_DEBUG_INFO = YES;
+''');
+
+      expect(podfile.readAsStringSync(), '''
+# platform :osx, '12.0'
+platform :osx, '12.0'
+''');
+      // Only print once even though 2 lines were changed.
+      expect(
+        'Updating minimum macOS deployment target to 12.0'.allMatches(testLogger.statusText).length,
         1,
       );
     });
@@ -299,7 +332,6 @@ platform :osx, '10.14'
     late FakeMacOSProject project;
     late File infoPlistFile;
     late FakePlistParser fakePlistParser;
-    late FlutterProjectFactory flutterProjectFactory;
 
     setUp(() {
       memoryFileSystem = MemoryFileSystem();
@@ -308,29 +340,17 @@ platform :osx, '10.14'
       project = FakeMacOSProject();
       infoPlistFile = memoryFileSystem.file('Info.plist');
       project.defaultHostInfoPlist = infoPlistFile;
-      flutterProjectFactory = FlutterProjectFactory(
-        fileSystem: memoryFileSystem,
-        logger: testLogger,
-      );
     });
 
     void testWithMocks(String description, Future<void> Function() testMethod) {
-      testUsingContext(
-        description,
-        testMethod,
-        overrides: <Type, Generator>{
-          FileSystem: () => memoryFileSystem,
-          ProcessManager: () => FakeProcessManager.any(),
-          PlistParser: () => fakePlistParser,
-          FlutterProjectFactory: () => flutterProjectFactory,
-        },
-      );
+      test(description, testMethod);
     }
 
     testWithMocks('skipped if files are missing', () async {
-      final FlutterApplicationMigration macOSProjectMigration = FlutterApplicationMigration(
+      final macOSProjectMigration = FlutterApplicationMigration(
         project,
         testLogger,
+        plistParser: fakePlistParser,
       );
       await macOSProjectMigration.migrate();
       expect(infoPlistFile.existsSync(), isFalse);
@@ -340,9 +360,10 @@ platform :osx, '10.14'
     });
 
     testWithMocks('skipped if no NSPrincipalClass key exists to upgrade', () async {
-      final FlutterApplicationMigration macOSProjectMigration = FlutterApplicationMigration(
+      final macOSProjectMigration = FlutterApplicationMigration(
         project,
         testLogger,
+        plistParser: fakePlistParser,
       );
       infoPlistFile.writeAsStringSync('contents'); // Just so it exists: parser is a fake.
       await macOSProjectMigration.migrate();
@@ -358,9 +379,10 @@ platform :osx, '10.14'
 
     testWithMocks('skipped if already de-upgraded (or never migrated)', () async {
       fakePlistParser.setProperty(PlistParser.kNSPrincipalClassKey, 'NSApplication');
-      final FlutterApplicationMigration macOSProjectMigration = FlutterApplicationMigration(
+      final macOSProjectMigration = FlutterApplicationMigration(
         project,
         testLogger,
+        plistParser: fakePlistParser,
       );
       infoPlistFile.writeAsStringSync('contents'); // Just so it exists: parser is a fake.
       await macOSProjectMigration.migrate();
@@ -376,9 +398,10 @@ platform :osx, '10.14'
 
     testWithMocks('Info.plist migrated to use NSApplication', () async {
       fakePlistParser.setProperty(PlistParser.kNSPrincipalClassKey, 'FlutterApplication');
-      final FlutterApplicationMigration macOSProjectMigration = FlutterApplicationMigration(
+      final macOSProjectMigration = FlutterApplicationMigration(
         project,
         testLogger,
+        plistParser: fakePlistParser,
       );
       infoPlistFile.writeAsStringSync('contents'); // Just so it exists: parser is a fake.
       await macOSProjectMigration.migrate();
@@ -399,11 +422,12 @@ platform :osx, '10.14'
     });
 
     testWithMocks('Skip if NSPrincipalClass is not NSApplication', () async {
-      const String differentApp = 'DIFFERENTApplication';
+      const differentApp = 'DIFFERENTApplication';
       fakePlistParser.setProperty(PlistParser.kNSPrincipalClassKey, differentApp);
-      final FlutterApplicationMigration macOSProjectMigration = FlutterApplicationMigration(
+      final macOSProjectMigration = FlutterApplicationMigration(
         project,
         testLogger,
+        plistParser: fakePlistParser,
       );
       infoPlistFile.writeAsStringSync('contents'); // Just so it exists: parser is a fake.
       await macOSProjectMigration.migrate();
@@ -432,19 +456,16 @@ platform :osx, '10.14'
       project.appDelegateSwift = appDelegateFile;
     });
 
-    testWithoutContext('skipped if files are missing', () async {
-      final NSApplicationMainDeprecationMigration migration = NSApplicationMainDeprecationMigration(
-        project,
-        testLogger,
-      );
+    test('skipped if files are missing', () async {
+      final migration = NSApplicationMainDeprecationMigration(project, testLogger);
       await migration.migrate();
       expect(appDelegateFile.existsSync(), isFalse);
 
       expect(testLogger.statusText, isEmpty);
     });
 
-    testWithoutContext('skipped if nothing to upgrade', () async {
-      const String appDelegateContents = '''
+    test('skipped if nothing to upgrade', () async {
+      const appDelegateContents = '''
 import Cocoa
 import FlutterMacOS
 
@@ -458,10 +479,7 @@ class AppDelegate: FlutterAppDelegate {
       appDelegateFile.writeAsStringSync(appDelegateContents);
       final DateTime lastModified = appDelegateFile.lastModifiedSync();
 
-      final NSApplicationMainDeprecationMigration migration = NSApplicationMainDeprecationMigration(
-        project,
-        testLogger,
-      );
+      final migration = NSApplicationMainDeprecationMigration(project, testLogger);
       await migration.migrate();
 
       expect(appDelegateFile.lastModifiedSync(), lastModified);
@@ -470,7 +488,7 @@ class AppDelegate: FlutterAppDelegate {
       expect(testLogger.statusText, isEmpty);
     });
 
-    testWithoutContext('updates AppDelegate.swift', () async {
+    test('updates AppDelegate.swift', () async {
       appDelegateFile.writeAsStringSync('''
 import Cocoa
 import FlutterMacOS
@@ -483,10 +501,7 @@ class AppDelegate: FlutterAppDelegate {
 }
 ''');
 
-      final NSApplicationMainDeprecationMigration migration = NSApplicationMainDeprecationMigration(
-        project,
-        testLogger,
-      );
+      final migration = NSApplicationMainDeprecationMigration(project, testLogger);
       await migration.migrate();
 
       expect(appDelegateFile.readAsStringSync(), '''
@@ -521,19 +536,16 @@ class AppDelegate: FlutterAppDelegate {
       project.appDelegateSwift = appDelegateFile;
     });
 
-    testWithoutContext('skipped if files are missing', () async {
-      final SecureRestorableStateMigration migration = SecureRestorableStateMigration(
-        project,
-        testLogger,
-      );
+    test('skipped if files are missing', () async {
+      final migration = SecureRestorableStateMigration(project, testLogger);
       await migration.migrate();
       expect(appDelegateFile.existsSync(), isFalse);
 
       expect(testLogger.statusText, isEmpty);
     });
 
-    testWithoutContext('skipped if nothing to upgrade', () async {
-      const String appDelegateContents = '''
+    test('skipped if nothing to upgrade', () async {
+      const appDelegateContents = '''
 import Cocoa
 import FlutterMacOS
 
@@ -551,10 +563,7 @@ class AppDelegate: FlutterAppDelegate {
       appDelegateFile.writeAsStringSync(appDelegateContents);
       final DateTime lastModified = appDelegateFile.lastModifiedSync();
 
-      final SecureRestorableStateMigration migration = SecureRestorableStateMigration(
-        project,
-        testLogger,
-      );
+      final migration = SecureRestorableStateMigration(project, testLogger);
       await migration.migrate();
 
       expect(appDelegateFile.lastModifiedSync(), lastModified);
@@ -563,8 +572,8 @@ class AppDelegate: FlutterAppDelegate {
       expect(testLogger.statusText, isEmpty);
     });
 
-    testWithoutContext('skipped if override already present, but different', () async {
-      const String appDelegateContents = '''
+    test('skipped if override already present, but different', () async {
+      const appDelegateContents = '''
 import Cocoa
 import FlutterMacOS
 
@@ -582,10 +591,7 @@ class AppDelegate: FlutterAppDelegate {
       appDelegateFile.writeAsStringSync(appDelegateContents);
       final DateTime lastModified = appDelegateFile.lastModifiedSync();
 
-      final SecureRestorableStateMigration migration = SecureRestorableStateMigration(
-        project,
-        testLogger,
-      );
+      final migration = SecureRestorableStateMigration(project, testLogger);
       await migration.migrate();
 
       expect(appDelegateFile.lastModifiedSync(), lastModified);
@@ -594,8 +600,8 @@ class AppDelegate: FlutterAppDelegate {
       expect(testLogger.statusText, isEmpty);
     });
 
-    testWithoutContext('warns if override not present and cannot be applied cleanly', () async {
-      const String appDelegateContents = '''
+    test('warns if override not present and cannot be applied cleanly', () async {
+      const appDelegateContents = '''
 import Cocoa
 import FlutterMacOS
 
@@ -611,10 +617,7 @@ class AppDelegate: FlutterAppDelegate {
       appDelegateFile.writeAsStringSync(appDelegateContents);
       final DateTime lastModified = appDelegateFile.lastModifiedSync();
 
-      final SecureRestorableStateMigration migration = SecureRestorableStateMigration(
-        project,
-        testLogger,
-      );
+      final migration = SecureRestorableStateMigration(project, testLogger);
       await migration.migrate();
 
       expect(appDelegateFile.lastModifiedSync(), lastModified);
@@ -626,7 +629,7 @@ class AppDelegate: FlutterAppDelegate {
       );
     });
 
-    testWithoutContext('updates AppDelegate.swift', () async {
+    test('updates AppDelegate.swift', () async {
       appDelegateFile.writeAsStringSync('''
 import Cocoa
 import FlutterMacOS
@@ -639,10 +642,7 @@ class AppDelegate: FlutterAppDelegate {
 }
 ''');
 
-      final SecureRestorableStateMigration migration = SecureRestorableStateMigration(
-        project,
-        testLogger,
-      );
+      final migration = SecureRestorableStateMigration(project, testLogger);
       await migration.migrate();
 
       expect(appDelegateFile.readAsStringSync(), '''

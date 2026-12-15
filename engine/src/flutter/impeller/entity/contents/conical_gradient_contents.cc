@@ -14,9 +14,36 @@
 
 namespace impeller {
 
-ConicalGradientContents::ConicalGradientContents() = default;
+namespace {
+ConicalKind GetConicalKind(Point center,
+                           Scalar radius,
+                           std::optional<Point> focus,
+                           Scalar focus_radius) {
+  ConicalKind kind = ConicalKind::kConical;
+  if (!focus.has_value() ||
+      center.GetDistance(focus.value()) < kEhCloseEnough) {
+    kind = ConicalKind::kRadial;
+  }
+  if (focus.has_value() && std::fabsf(radius - focus_radius) < kEhCloseEnough) {
+    if (kind == ConicalKind::kRadial) {
+      kind = ConicalKind::kStripAndRadial;
+    } else {
+      kind = ConicalKind::kStrip;
+    }
+  }
+  return kind;
+}
+
+}  // namespace
+
+ConicalGradientContents::ConicalGradientContents(const Geometry* geometry)
+    : geometry_(geometry) {}
 
 ConicalGradientContents::~ConicalGradientContents() = default;
+
+const Geometry* ConicalGradientContents::GetGeometry() const {
+  return geometry_;
+}
 
 void ConicalGradientContents::SetCenterAndRadius(Point center, Scalar radius) {
   center_ = center;
@@ -50,12 +77,19 @@ void ConicalGradientContents::SetFocus(std::optional<Point> focus,
 }
 
 #define ARRAY_LEN(a) (sizeof(a) / sizeof(a[0]))
-#define UNIFORM_FRAG_INFO(t) \
-  t##GradientUniformFillPipeline::FragmentShader::FragInfo
-#define UNIFORM_COLOR_SIZE ARRAY_LEN(UNIFORM_FRAG_INFO(Conical)::colors)
-#define UNIFORM_STOP_SIZE ARRAY_LEN(UNIFORM_FRAG_INFO(Conical)::stop_pairs)
+#define UNIFORM_COLORS_INFO(t) \
+  t##GradientUniformFillConicalPipeline::FragmentShader::ColorsInfo
+#define UNIFORM_STOP_PAIRS_INFO(t) \
+  t##GradientUniformFillConicalPipeline::FragmentShader::StopPairsInfo
+#define UNIFORM_COLOR_SIZE ARRAY_LEN(UNIFORM_COLORS_INFO(Conical)::colors)
+#define UNIFORM_STOP_SIZE \
+  ARRAY_LEN(UNIFORM_STOP_PAIRS_INFO(Conical)::stop_pairs)
 static_assert(UNIFORM_COLOR_SIZE == kMaxUniformGradientStops);
 static_assert(UNIFORM_STOP_SIZE == kMaxUniformGradientStops / 2);
+static_assert(sizeof(UNIFORM_COLORS_INFO(Conical)) ==
+              sizeof(UNIFORM_COLORS_INFO(Conical)::colors));
+static_assert(sizeof(UNIFORM_STOP_PAIRS_INFO(Conical)) ==
+              sizeof(UNIFORM_STOP_PAIRS_INFO(Conical)::stop_pairs));
 
 bool ConicalGradientContents::Render(const ContentContext& renderer,
                                      const Entity& entity,
@@ -79,9 +113,10 @@ bool ConicalGradientContents::RenderSSBO(const ContentContext& renderer,
   VS::FrameInfo frame_info;
   frame_info.matrix = GetInverseEffectTransform();
 
+  ConicalKind kind = GetConicalKind(center_, radius_, focus_, focus_radius_);
   PipelineBuilderCallback pipeline_callback =
-      [&renderer](ContentContextOptions options) {
-        return renderer.GetConicalGradientSSBOFillPipeline(options);
+      [&renderer, kind](ContentContextOptions options) {
+        return renderer.GetConicalGradientSSBOFillPipeline(options, kind);
       };
   return ColorSourceContents::DrawGeometry<VS>(
       renderer, entity, pass, pipeline_callback, frame_info,
@@ -102,16 +137,16 @@ bool ConicalGradientContents::RenderSSBO(const ContentContext& renderer,
           frag_info.focus_radius = 0.0;
         }
 
-        auto& host_buffer = renderer.GetTransientsBuffer();
+        auto& data_host_buffer = renderer.GetTransientsDataBuffer();
         auto colors = CreateGradientColors(colors_, stops_);
 
         frag_info.colors_length = colors.size();
-        auto color_buffer =
-            host_buffer.Emplace(colors.data(), colors.size() * sizeof(StopData),
-                                DefaultUniformAlignment());
+        auto color_buffer = data_host_buffer.Emplace(
+            colors.data(), colors.size() * sizeof(StopData),
+            renderer.GetDeviceCapabilities()
+                .GetMinimumStorageBufferAlignment());
 
-        FS::BindFragInfo(
-            pass, renderer.GetTransientsBuffer().EmplaceUniform(frag_info));
+        FS::BindFragInfo(pass, data_host_buffer.EmplaceUniform(frag_info));
         FS::BindColorData(pass, color_buffer);
 
         pass.SetCommandLabel("ConicalGradientSSBOFill");
@@ -122,20 +157,24 @@ bool ConicalGradientContents::RenderSSBO(const ContentContext& renderer,
 bool ConicalGradientContents::RenderUniform(const ContentContext& renderer,
                                             const Entity& entity,
                                             RenderPass& pass) const {
-  using VS = ConicalGradientUniformFillPipeline::VertexShader;
-  using FS = ConicalGradientUniformFillPipeline::FragmentShader;
+  using VS = ConicalGradientUniformFillConicalPipeline::VertexShader;
+  using FS = ConicalGradientUniformFillConicalPipeline::FragmentShader;
 
   VS::FrameInfo frame_info;
   frame_info.matrix = GetInverseEffectTransform();
 
+  ConicalKind kind = GetConicalKind(center_, radius_, focus_, focus_radius_);
   PipelineBuilderCallback pipeline_callback =
-      [&renderer](ContentContextOptions options) {
-        return renderer.GetConicalGradientUniformFillPipeline(options);
+      [&renderer, kind](ContentContextOptions options) {
+        return renderer.GetConicalGradientUniformFillPipeline(options, kind);
       };
   return ColorSourceContents::DrawGeometry<VS>(
       renderer, entity, pass, pipeline_callback, frame_info,
       [this, &renderer, &entity](RenderPass& pass) {
         FS::FragInfo frag_info;
+        FS::ColorsInfo colors_info;
+        FS::StopPairsInfo stop_pairs_info;
+
         frag_info.center = center_;
         if (focus_) {
           frag_info.focus = focus_.value();
@@ -150,13 +189,16 @@ bool ConicalGradientContents::RenderUniform(const ContentContext& renderer,
             GetOpacityFactor() *
             GetGeometry()->ComputeAlphaCoverage(entity.GetTransform());
         frag_info.colors_length = PopulateUniformGradientColors(
-            colors_, stops_, frag_info.colors, frag_info.stop_pairs);
+            colors_, stops_, colors_info.colors, stop_pairs_info.stop_pairs);
         frag_info.decal_border_color = decal_border_color_;
 
         pass.SetCommandLabel("ConicalGradientUniformFill");
 
-        FS::BindFragInfo(
-            pass, renderer.GetTransientsBuffer().EmplaceUniform(frag_info));
+        auto& transients_buffer = renderer.GetTransientsDataBuffer();
+        FS::BindFragInfo(pass, transients_buffer.EmplaceUniform(frag_info));
+        FS::BindColorsInfo(pass, transients_buffer.EmplaceUniform(colors_info));
+        FS::BindStopPairsInfo(
+            pass, transients_buffer.EmplaceUniform(stop_pairs_info));
 
         return true;
       });
@@ -165,8 +207,8 @@ bool ConicalGradientContents::RenderUniform(const ContentContext& renderer,
 bool ConicalGradientContents::RenderTexture(const ContentContext& renderer,
                                             const Entity& entity,
                                             RenderPass& pass) const {
-  using VS = ConicalGradientFillPipeline::VertexShader;
-  using FS = ConicalGradientFillPipeline::FragmentShader;
+  using VS = ConicalGradientFillConicalPipeline::VertexShader;
+  using FS = ConicalGradientFillConicalPipeline::FragmentShader;
 
   auto gradient_data = CreateGradientBuffer(colors_, stops_);
   auto gradient_texture =
@@ -178,9 +220,10 @@ bool ConicalGradientContents::RenderTexture(const ContentContext& renderer,
   VS::FrameInfo frame_info;
   frame_info.matrix = GetInverseEffectTransform();
 
+  ConicalKind kind = GetConicalKind(center_, radius_, focus_, focus_radius_);
   PipelineBuilderCallback pipeline_callback =
-      [&renderer](ContentContextOptions options) {
-        return renderer.GetConicalGradientFillPipeline(options);
+      [&renderer, kind](ContentContextOptions options) {
+        return renderer.GetConicalGradientFillPipeline(options, kind);
       };
   return ColorSourceContents::DrawGeometry<VS>(
       renderer, entity, pass, pipeline_callback, frame_info,
@@ -190,8 +233,6 @@ bool ConicalGradientContents::RenderTexture(const ContentContext& renderer,
         frag_info.radius = radius_;
         frag_info.tile_mode = static_cast<Scalar>(tile_mode_);
         frag_info.decal_border_color = decal_border_color_;
-        frag_info.texture_sampler_y_coord_scale =
-            gradient_texture->GetYCoordScale();
         frag_info.alpha =
             GetOpacityFactor() *
             GetGeometry()->ComputeAlphaCoverage(entity.GetTransform());
@@ -209,7 +250,7 @@ bool ConicalGradientContents::RenderTexture(const ContentContext& renderer,
         pass.SetCommandLabel("ConicalGradientFill");
 
         FS::BindFragInfo(
-            pass, renderer.GetTransientsBuffer().EmplaceUniform(frag_info));
+            pass, renderer.GetTransientsDataBuffer().EmplaceUniform(frag_info));
         SamplerDescriptor sampler_desc;
         sampler_desc.min_filter = MinMagFilter::kLinear;
         sampler_desc.mag_filter = MinMagFilter::kLinear;

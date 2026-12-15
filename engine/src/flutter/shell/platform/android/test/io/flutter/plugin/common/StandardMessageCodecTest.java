@@ -11,9 +11,7 @@ import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import org.junit.Test;
 import org.junit.runner.RunWith;
-import org.robolectric.annotation.Config;
 
-@Config(manifest = Config.NONE)
 @RunWith(AndroidJUnit4.class)
 public class StandardMessageCodecTest {
   // Data types defined as per StandardMessageCodec.Java
@@ -122,7 +120,7 @@ public class StandardMessageCodecTest {
     message.flip();
 
     String value = (String) codec.decodeMessage(message);
-    assertEquals(value, "hello world");
+    assertEquals("hello world", value);
   }
 
   private static class NotEncodable {

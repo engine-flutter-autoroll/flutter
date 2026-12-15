@@ -31,8 +31,8 @@ void main() {
       mockProject = FakeWindowsProject(flutterWindowFile);
     });
 
-    testWithoutContext('skipped if Flutter window file is missing', () async {
-      final ShowWindowMigration migration = ShowWindowMigration(mockProject, testLogger);
+    test('skipped if Flutter window file is missing', () async {
+      final migration = ShowWindowMigration(mockProject, testLogger);
       await migration.migrate();
 
       expect(flutterWindowFile.existsSync(), isFalse);
@@ -47,13 +47,13 @@ void main() {
       expect(testLogger.statusText, isEmpty);
     });
 
-    testWithoutContext('skipped if nothing to migrate', () async {
-      const String flutterWindowContents = 'Nothing to migrate';
+    test('skipped if nothing to migrate', () async {
+      const flutterWindowContents = 'Nothing to migrate';
 
       flutterWindowFile.writeAsStringSync(flutterWindowContents);
 
       final DateTime updatedAt = flutterWindowFile.lastModifiedSync();
-      final ShowWindowMigration migration = ShowWindowMigration(mockProject, testLogger);
+      final migration = ShowWindowMigration(mockProject, testLogger);
       await migration.migrate();
 
       expect(flutterWindowFile.lastModifiedSync(), updatedAt);
@@ -62,8 +62,8 @@ void main() {
       expect(testLogger.statusText, isEmpty);
     });
 
-    testWithoutContext('skipped if already migrated', () async {
-      const String flutterWindowContents =
+    test('skipped if already migrated', () async {
+      const flutterWindowContents =
           '  flutter_controller_->engine()->SetNextFrameCallback([&]() {\n'
           '    this->Show();\n'
           '  });\n'
@@ -78,7 +78,7 @@ void main() {
       flutterWindowFile.writeAsStringSync(flutterWindowContents);
 
       final DateTime updatedAt = flutterWindowFile.lastModifiedSync();
-      final ShowWindowMigration migration = ShowWindowMigration(mockProject, testLogger);
+      final migration = ShowWindowMigration(mockProject, testLogger);
       await migration.migrate();
 
       expect(flutterWindowFile.lastModifiedSync(), updatedAt);
@@ -87,8 +87,8 @@ void main() {
       expect(testLogger.statusText, isEmpty);
     });
 
-    testWithoutContext('skipped if already migrated (CRLF)', () async {
-      const String flutterWindowContents =
+    test('skipped if already migrated (CRLF)', () async {
+      const flutterWindowContents =
           '  flutter_controller_->engine()->SetNextFrameCallback([&]() {\r\n'
           '    this->Show();\r\n'
           '  });\r\n'
@@ -103,7 +103,7 @@ void main() {
       flutterWindowFile.writeAsStringSync(flutterWindowContents);
 
       final DateTime updatedAt = flutterWindowFile.lastModifiedSync();
-      final ShowWindowMigration migration = ShowWindowMigration(mockProject, testLogger);
+      final migration = ShowWindowMigration(mockProject, testLogger);
       await migration.migrate();
 
       expect(flutterWindowFile.lastModifiedSync(), updatedAt);
@@ -112,7 +112,7 @@ void main() {
       expect(testLogger.statusText, isEmpty);
     });
 
-    testWithoutContext('migrates project to ensure window is shown', () async {
+    test('migrates project to ensure window is shown', () async {
       flutterWindowFile.writeAsStringSync(
         '  flutter_controller_->engine()->SetNextFrameCallback([&]() {\n'
         '    this->Show();\n'
@@ -121,7 +121,7 @@ void main() {
         '  return true;\n',
       );
 
-      final ShowWindowMigration migration = ShowWindowMigration(mockProject, testLogger);
+      final migration = ShowWindowMigration(mockProject, testLogger);
       await migration.migrate();
 
       expect(
@@ -146,7 +146,7 @@ void main() {
       );
     });
 
-    testWithoutContext('migrates project to ensure window is shown (CRLF)', () async {
+    test('migrates project to ensure window is shown (CRLF)', () async {
       flutterWindowFile.writeAsStringSync(
         '  flutter_controller_->engine()->SetNextFrameCallback([&]() {\r\n'
         '    this->Show();\r\n'
@@ -155,7 +155,7 @@ void main() {
         '  return true;\r\n',
       );
 
-      final ShowWindowMigration migration = ShowWindowMigration(mockProject, testLogger);
+      final migration = ShowWindowMigration(mockProject, testLogger);
       await migration.migrate();
 
       expect(

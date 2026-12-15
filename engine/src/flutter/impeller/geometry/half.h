@@ -52,10 +52,11 @@ struct Half {
   constexpr Half(InternalHalf x) : x(x) {}
 
   constexpr bool operator==(const Half& v) const { return v.x == x; }
-
-  constexpr bool operator!=(const Half& v) const { return v.x != x; }
 };
 
+// cppcoreguidelines-pro-type-member-init doesn't understand that the
+// anonymous struct and `e` share storage in the union below.
+// NOLINTBEGIN(cppcoreguidelines-pro-type-member-init)
 /// @brief A storage only class for half precision floating point vector 4.
 struct HalfVector4 {
   union {
@@ -96,7 +97,11 @@ struct HalfVector4 {
     return v.x != x || v.y != y || v.z != z || v.w != w;
   }
 };
+// NOLINTEND(cppcoreguidelines-pro-type-member-init)
 
+// cppcoreguidelines-pro-type-member-init doesn't understand that the
+// anonymous struct and `e` share storage in the union below.
+// NOLINTBEGIN(cppcoreguidelines-pro-type-member-init)
 /// @brief A storage only class for half precision floating point vector 3.
 struct HalfVector3 {
   union {
@@ -124,7 +129,11 @@ struct HalfVector3 {
     return v.x != x || v.y != y || v.z != z;
   }
 };
+// NOLINTEND(cppcoreguidelines-pro-type-member-init)
 
+// cppcoreguidelines-pro-type-member-init doesn't understand that the
+// anonymous struct and `e` share storage in the union below.
+// NOLINTBEGIN(cppcoreguidelines-pro-type-member-init)
 /// @brief A storage only class for half precision floating point vector 2.
 struct HalfVector2 {
   union {
@@ -140,7 +149,7 @@ struct HalfVector2 {
   constexpr HalfVector2(const Vector2& a)
       : x(ScalarToHalf(a.x)), y(ScalarToHalf(a.y)) {}
 
-  constexpr HalfVector2(InternalHalf x, InternalHalf y) : x(x), y(y){};
+  constexpr HalfVector2(InternalHalf x, InternalHalf y) : x(x), y(y) {};
 
   constexpr bool operator==(const HalfVector2& v) const {
     return v.x == x && v.y == y;
@@ -150,6 +159,7 @@ struct HalfVector2 {
     return v.x != x || v.y != y;
   }
 };
+// NOLINTEND(cppcoreguidelines-pro-type-member-init)
 
 static_assert(sizeof(Half) == sizeof(uint16_t));
 static_assert(sizeof(HalfVector2) == 2 * sizeof(Half));

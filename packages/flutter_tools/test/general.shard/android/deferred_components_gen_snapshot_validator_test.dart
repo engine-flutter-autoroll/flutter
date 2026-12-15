@@ -14,6 +14,7 @@ import 'package:flutter_tools/src/build_system/build_system.dart';
 
 import '../../src/common.dart';
 import '../../src/fake_process_manager.dart';
+import '../../src/fakes.dart';
 
 void main() {
   late FileSystem fileSystem;
@@ -21,11 +22,12 @@ void main() {
   late Environment env;
 
   Environment createEnvironment() {
-    final Map<String, String> defines = <String, String>{kDeferredComponents: 'true'};
-    final Environment result = Environment.test(
+    final defines = <String, String>{kDeferredComponents: 'true'};
+    final result = Environment.test(
       fileSystem.directory('/project'),
       defines: defines,
       artifacts: Artifacts.test(),
+      featureFlags: TestFeatureFlags(),
       fileSystem: fileSystem,
       logger: logger,
       processManager: FakeProcessManager.any(),
@@ -39,8 +41,8 @@ void main() {
     env = createEnvironment();
   });
 
-  testWithoutContext('No checks passes', () async {
-    final DeferredComponentsGenSnapshotValidator validator = DeferredComponentsGenSnapshotValidator(
+  test('No checks passes', () async {
+    final validator = DeferredComponentsGenSnapshotValidator(
       env,
       exitOnFail: false,
       title: 'test check',
@@ -50,14 +52,14 @@ void main() {
     expect(logger.statusText, 'test check passed.\n');
   });
 
-  testWithoutContext('writeCache passes', () async {
+  test('writeCache passes', () async {
     final File cacheFile = env.projectDir.childFile(
       DeferredComponentsValidator.kLoadingUnitsCacheFileName,
     );
     if (cacheFile.existsSync()) {
       cacheFile.deleteSync();
     }
-    final DeferredComponentsGenSnapshotValidator validator = DeferredComponentsGenSnapshotValidator(
+    final validator = DeferredComponentsGenSnapshotValidator(
       env,
       exitOnFail: false,
       title: 'test check',
@@ -74,7 +76,7 @@ void main() {
     final File expectedFile = env.projectDir.childFile('deferred_components_loading_units.yaml');
 
     expect(expectedFile.existsSync(), true);
-    const String expectedContents = '''
+    const expectedContents = '''
 loading-units:
   - id: 2
     libraries:
@@ -87,8 +89,8 @@ loading-units:
     expect(expectedFile.readAsStringSync(), contains(expectedContents));
   });
 
-  testWithoutContext('loadingUnitCache identical passes', () async {
-    final DeferredComponentsGenSnapshotValidator validator = DeferredComponentsGenSnapshotValidator(
+  test('loadingUnitCache identical passes', () async {
+    final validator = DeferredComponentsGenSnapshotValidator(
       env,
       exitOnFail: false,
       title: 'test check',
@@ -117,8 +119,8 @@ loading-units:
     expect(logger.statusText, 'test check passed.\n');
   });
 
-  testWithoutContext('loadingUnitCache finds new loading units', () async {
-    final DeferredComponentsGenSnapshotValidator validator = DeferredComponentsGenSnapshotValidator(
+  test('loadingUnitCache finds new loading units', () async {
+    final validator = DeferredComponentsGenSnapshotValidator(
       env,
       exitOnFail: false,
       title: 'test check',
@@ -147,8 +149,8 @@ loading-units:
     );
   });
 
-  testWithoutContext('loadingUnitCache finds missing loading units', () async {
-    final DeferredComponentsGenSnapshotValidator validator = DeferredComponentsGenSnapshotValidator(
+  test('loadingUnitCache finds missing loading units', () async {
+    final validator = DeferredComponentsGenSnapshotValidator(
       env,
       exitOnFail: false,
       title: 'test check',
@@ -181,8 +183,8 @@ loading-units:
     );
   });
 
-  testWithoutContext('missing cache file counts as all new loading units', () async {
-    final DeferredComponentsGenSnapshotValidator validator = DeferredComponentsGenSnapshotValidator(
+  test('missing cache file counts as all new loading units', () async {
+    final validator = DeferredComponentsGenSnapshotValidator(
       env,
       exitOnFail: false,
       title: 'test check',
@@ -199,16 +201,17 @@ loading-units:
     );
   });
 
-  testWithoutContext(
-    'loadingUnitCache validator detects malformed file: missing main entry',
-    () async {
-      final DeferredComponentsGenSnapshotValidator validator =
-          DeferredComponentsGenSnapshotValidator(env, exitOnFail: false, title: 'test check');
-      final File cacheFile = env.projectDir.childFile(
-        DeferredComponentsValidator.kLoadingUnitsCacheFileName,
-      );
-      cacheFile.createSync(recursive: true);
-      cacheFile.writeAsStringSync('''
+  test('loadingUnitCache validator detects malformed file: missing main entry', () async {
+    final validator = DeferredComponentsGenSnapshotValidator(
+      env,
+      exitOnFail: false,
+      title: 'test check',
+    );
+    final File cacheFile = env.projectDir.childFile(
+      DeferredComponentsValidator.kLoadingUnitsCacheFileName,
+    );
+    cacheFile.createSync(recursive: true);
+    cacheFile.writeAsStringSync('''
 loading-units-spelled-wrong:
   - id: 2
     libraries:
@@ -218,29 +221,28 @@ loading-units-spelled-wrong:
       - lib2
       - lib3
 ''');
-      validator.checkAgainstLoadingUnitsCache(<LoadingUnit>[
-        LoadingUnit(id: 3, libraries: <String>['lib2', 'lib3']),
-      ]);
-      validator.displayResults();
-      validator.attemptToolExit();
+    validator.checkAgainstLoadingUnitsCache(<LoadingUnit>[
+      LoadingUnit(id: 3, libraries: <String>['lib2', 'lib3']),
+    ]);
+    validator.displayResults();
+    validator.attemptToolExit();
 
-      expect(logger.statusText, contains('Errors checking the following files:'));
-      expect(
-        logger.statusText,
-        contains("Invalid loading units yaml file, 'loading-units' entry did not exist."),
-      );
+    expect(logger.statusText, contains('Errors checking the following files:'));
+    expect(
+      logger.statusText,
+      contains("Invalid loading units yaml file, 'loading-units' entry did not exist."),
+    );
 
-      expect(
-        logger.statusText.contains(
-          'Previously existing loading units no longer exist:\n\n  LoadingUnit 2\n    Libraries:\n    - lib1\n',
-        ),
-        false,
-      );
-    },
-  );
+    expect(
+      logger.statusText.contains(
+        'Previously existing loading units no longer exist:\n\n  LoadingUnit 2\n    Libraries:\n    - lib1\n',
+      ),
+      false,
+    );
+  });
 
-  testWithoutContext('loadingUnitCache validator detects malformed file: not a list', () async {
-    final DeferredComponentsGenSnapshotValidator validator = DeferredComponentsGenSnapshotValidator(
+  test('loadingUnitCache validator detects malformed file: not a list', () async {
+    final validator = DeferredComponentsGenSnapshotValidator(
       env,
       exitOnFail: false,
       title: 'test check',
@@ -265,8 +267,8 @@ loading-units: hello
     );
   });
 
-  testWithoutContext('loadingUnitCache validator detects malformed file: not a list', () async {
-    final DeferredComponentsGenSnapshotValidator validator = DeferredComponentsGenSnapshotValidator(
+  test('loadingUnitCache validator detects malformed file: not a list', () async {
+    final validator = DeferredComponentsGenSnapshotValidator(
       env,
       exitOnFail: false,
       title: 'test check',
@@ -293,8 +295,8 @@ loading-units:
     );
   });
 
-  testWithoutContext('loadingUnitCache validator detects malformed file: missing id', () async {
-    final DeferredComponentsGenSnapshotValidator validator = DeferredComponentsGenSnapshotValidator(
+  test('loadingUnitCache validator detects malformed file: missing id', () async {
+    final validator = DeferredComponentsGenSnapshotValidator(
       env,
       exitOnFail: false,
       title: 'test check',
@@ -325,16 +327,17 @@ loading-units:
     );
   });
 
-  testWithoutContext(
-    'loadingUnitCache validator detects malformed file: libraries is list',
-    () async {
-      final DeferredComponentsGenSnapshotValidator validator =
-          DeferredComponentsGenSnapshotValidator(env, exitOnFail: false, title: 'test check');
-      final File cacheFile = env.projectDir.childFile(
-        DeferredComponentsValidator.kLoadingUnitsCacheFileName,
-      );
-      cacheFile.createSync(recursive: true);
-      cacheFile.writeAsStringSync('''
+  test('loadingUnitCache validator detects malformed file: libraries is list', () async {
+    final validator = DeferredComponentsGenSnapshotValidator(
+      env,
+      exitOnFail: false,
+      title: 'test check',
+    );
+    final File cacheFile = env.projectDir.childFile(
+      DeferredComponentsValidator.kLoadingUnitsCacheFileName,
+    );
+    cacheFile.createSync(recursive: true);
+    cacheFile.writeAsStringSync('''
 loading-units:
   - id: 2
     libraries:
@@ -342,30 +345,30 @@ loading-units:
   - id: 3
     libraries: hello
 ''');
-      validator.checkAgainstLoadingUnitsCache(<LoadingUnit>[
-        LoadingUnit(id: 3, libraries: <String>['lib2', 'lib3']),
-      ]);
-      validator.displayResults();
-      validator.attemptToolExit();
+    validator.checkAgainstLoadingUnitsCache(<LoadingUnit>[
+      LoadingUnit(id: 3, libraries: <String>['lib2', 'lib3']),
+    ]);
+    validator.displayResults();
+    validator.attemptToolExit();
 
-      expect(logger.statusText, contains('Errors checking the following files:'));
-      expect(
-        logger.statusText,
-        contains("Invalid loading units yaml file, 'libraries' is not a list."),
-      );
-    },
-  );
+    expect(logger.statusText, contains('Errors checking the following files:'));
+    expect(
+      logger.statusText,
+      contains("Invalid loading units yaml file, 'libraries' is not a list."),
+    );
+  });
 
-  testWithoutContext(
-    'loadingUnitCache validator detects malformed file: libraries is list of strings',
-    () async {
-      final DeferredComponentsGenSnapshotValidator validator =
-          DeferredComponentsGenSnapshotValidator(env, exitOnFail: false, title: 'test check');
-      final File cacheFile = env.projectDir.childFile(
-        DeferredComponentsValidator.kLoadingUnitsCacheFileName,
-      );
-      cacheFile.createSync(recursive: true);
-      cacheFile.writeAsStringSync('''
+  test('loadingUnitCache validator detects malformed file: libraries is list of strings', () async {
+    final validator = DeferredComponentsGenSnapshotValidator(
+      env,
+      exitOnFail: false,
+      title: 'test check',
+    );
+    final File cacheFile = env.projectDir.childFile(
+      DeferredComponentsValidator.kLoadingUnitsCacheFileName,
+    );
+    cacheFile.createSync(recursive: true);
+    cacheFile.writeAsStringSync('''
 loading-units:
   - id: 2
     libraries:
@@ -375,30 +378,30 @@ loading-units:
       - blah: hello
         blah2: hello2
 ''');
-      validator.checkAgainstLoadingUnitsCache(<LoadingUnit>[
-        LoadingUnit(id: 3, libraries: <String>['lib2', 'lib3']),
-      ]);
-      validator.displayResults();
-      validator.attemptToolExit();
+    validator.checkAgainstLoadingUnitsCache(<LoadingUnit>[
+      LoadingUnit(id: 3, libraries: <String>['lib2', 'lib3']),
+    ]);
+    validator.displayResults();
+    validator.attemptToolExit();
 
-      expect(logger.statusText, contains('Errors checking the following files:'));
-      expect(
-        logger.statusText,
-        contains("Invalid loading units yaml file, 'libraries' is not a list of strings."),
-      );
-    },
-  );
+    expect(logger.statusText, contains('Errors checking the following files:'));
+    expect(
+      logger.statusText,
+      contains("Invalid loading units yaml file, 'libraries' is not a list of strings."),
+    );
+  });
 
-  testWithoutContext(
-    'loadingUnitCache validator detects malformed file: empty libraries allowed',
-    () async {
-      final DeferredComponentsGenSnapshotValidator validator =
-          DeferredComponentsGenSnapshotValidator(env, exitOnFail: false, title: 'test check');
-      final File cacheFile = env.projectDir.childFile(
-        DeferredComponentsValidator.kLoadingUnitsCacheFileName,
-      );
-      cacheFile.createSync(recursive: true);
-      cacheFile.writeAsStringSync('''
+  test('loadingUnitCache validator detects malformed file: empty libraries allowed', () async {
+    final validator = DeferredComponentsGenSnapshotValidator(
+      env,
+      exitOnFail: false,
+      title: 'test check',
+    );
+    final File cacheFile = env.projectDir.childFile(
+      DeferredComponentsValidator.kLoadingUnitsCacheFileName,
+    );
+    cacheFile.createSync(recursive: true);
+    cacheFile.writeAsStringSync('''
 loading-units:
   - id: 2
     libraries:
@@ -406,18 +409,17 @@ loading-units:
   - id: 3
     libraries:
 ''');
-      validator.checkAgainstLoadingUnitsCache(<LoadingUnit>[
-        LoadingUnit(id: 3, libraries: <String>['lib2', 'lib3']),
-      ]);
-      validator.displayResults();
-      validator.attemptToolExit();
+    validator.checkAgainstLoadingUnitsCache(<LoadingUnit>[
+      LoadingUnit(id: 3, libraries: <String>['lib2', 'lib3']),
+    ]);
+    validator.displayResults();
+    validator.attemptToolExit();
 
-      expect(logger.statusText.contains('Errors checking the following files:'), false);
-    },
-  );
+    expect(logger.statusText.contains('Errors checking the following files:'), false);
+  });
 
-  testWithoutContext('androidStringMapping modifies strings file', () async {
-    final DeferredComponentsGenSnapshotValidator validator = DeferredComponentsGenSnapshotValidator(
+  test('androidStringMapping modifies strings file', () async {
+    final validator = DeferredComponentsGenSnapshotValidator(
       env,
       exitOnFail: false,
       title: 'test check',
@@ -500,8 +502,8 @@ loading-units:
     );
   });
 
-  testWithoutContext('androidStringMapping adds mapping when no existing mapping', () async {
-    final DeferredComponentsGenSnapshotValidator validator = DeferredComponentsGenSnapshotValidator(
+  test('androidStringMapping adds mapping when no existing mapping', () async {
+    final validator = DeferredComponentsGenSnapshotValidator(
       env,
       exitOnFail: false,
       title: 'test check',
@@ -572,8 +574,8 @@ loading-units:
   });
 
   // The mapping is incorrectly placed in the activity instead of application.
-  testWithoutContext('androidStringMapping detects improperly placed metadata mapping', () async {
-    final DeferredComponentsGenSnapshotValidator validator = DeferredComponentsGenSnapshotValidator(
+  test('androidStringMapping detects improperly placed metadata mapping', () async {
+    final validator = DeferredComponentsGenSnapshotValidator(
       env,
       exitOnFail: false,
       title: 'test check',
@@ -645,8 +647,8 @@ loading-units:
     expect(manifestOutput.readAsStringSync(), contains("<!-- Don't delete the meta-data below."));
   });
 
-  testWithoutContext('androidStringMapping generates base module loading unit mapping', () async {
-    final DeferredComponentsGenSnapshotValidator validator = DeferredComponentsGenSnapshotValidator(
+  test('androidStringMapping generates base module loading unit mapping', () async {
+    final validator = DeferredComponentsGenSnapshotValidator(
       env,
       exitOnFail: false,
       title: 'test check',
@@ -720,8 +722,8 @@ loading-units:
   });
 
   // Tests if all of the regexp whitespace detection is working.
-  testWithoutContext('androidStringMapping handles whitespace within entry', () async {
-    final DeferredComponentsGenSnapshotValidator validator = DeferredComponentsGenSnapshotValidator(
+  test('androidStringMapping handles whitespace within entry', () async {
+    final validator = DeferredComponentsGenSnapshotValidator(
       env,
       exitOnFail: false,
       title: 'test check',

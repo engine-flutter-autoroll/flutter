@@ -6,6 +6,7 @@
 #define FLUTTER_IMPELLER_RENDERER_BACKEND_VULKAN_TEXTURE_VK_H_
 
 #include "impeller/base/backend_cast.h"
+#include "impeller/core/formats.h"
 #include "impeller/core/texture.h"
 #include "impeller/renderer/backend/vulkan/context_vk.h"
 #include "impeller/renderer/backend/vulkan/device_buffer_vk.h"
@@ -28,7 +29,15 @@ class TextureVK final : public Texture, public BackendCast<TextureVK, Texture> {
 
   vk::ImageView GetImageView() const;
 
-  vk::ImageView GetRenderTargetView() const;
+  /// The view to sample this texture through.
+  ///
+  /// This is `GetImageView` everywhere except on drivers that generate corrupt
+  /// mip levels, where a texture mipped by that generation is sampled through a
+  /// view that stops at the base level.
+  vk::ImageView GetSampledImageView() const;
+
+  vk::ImageView GetRenderTargetView(uint32_t mip_level = 0,
+                                    uint32_t array_layer = 0) const;
 
   bool SetLayout(const BarrierVK& barrier) const;
 
@@ -48,31 +57,38 @@ class TextureVK final : public Texture, public BackendCast<TextureVK, Texture> {
   std::shared_ptr<SamplerVK> GetImmutableSamplerVariant(
       const SamplerVK& sampler) const;
 
-  // These methods should only be used by render_pass_vk.h
-
-  /// Store the last framebuffer object used with this texture.
+  /// Store the framebuffer and render pass used to render into the
+  /// `(sample_count, mip_level, slice)` subresource of this texture, keyed on
+  /// the render pass `description` and the framebuffer `attachments`.
   ///
-  /// This field is only set if this texture is used as the resolve texture
-  /// of a render pass. By construction, this framebuffer should be compatible
-  /// with any future render passes.
-  void SetCachedFramebuffer(const SharedHandleVK<vk::Framebuffer>& framebuffer);
+  /// Only called when this texture is being used as the resolve (or
+  /// non-MSAA color) target of a render pass.
+  void SetCachedFrameData(const FramebufferAndRenderPass& data,
+                          SampleCount sample_count,
+                          uint32_t mip_level,
+                          uint32_t slice,
+                          const RenderPassDescriptionVK& description,
+                          const FramebufferAttachmentsVK& attachments);
 
-  /// Store the last render pass object used with this texture.
-  ///
-  /// This field is only set if this texture is used as the resolve texture
-  /// of a render pass. By construction, this framebuffer should be compatible
-  /// with any future render passes.
-  void SetCachedRenderPass(const SharedHandleVK<vk::RenderPass>& render_pass);
+  /// Retrieve the cached render pass made for `description` and the cached
+  /// framebuffer made for `attachments`, for the given
+  /// `(sample_count, mip_level, slice)` subresource. Either is null if no
+  /// matching entry exists.
+  FramebufferAndRenderPass GetCachedFrameData(
+      SampleCount sample_count,
+      uint32_t mip_level,
+      uint32_t slice,
+      const RenderPassDescriptionVK& description,
+      const FramebufferAttachmentsVK& attachments) const;
 
-  /// Retrieve the last framebuffer object used with this texture.
+  /// Retrieve the framebuffer and render pass most recently stored for the
+  /// given `(sample_count, mip_level, slice)` subresource. Returns an empty
+  /// `FramebufferAndRenderPass` if no entry exists.
   ///
-  /// May be nullptr if no previous framebuffer existed.
-  SharedHandleVK<vk::Framebuffer> GetCachedFramebuffer() const;
-
-  /// Retrieve the last render pass object used with this texture.
-  ///
-  /// May be nullptr if no previous render pass existed.
-  SharedHandleVK<vk::RenderPass> GetCachedRenderPass() const;
+  /// Visible for testing.
+  FramebufferAndRenderPass GetCachedFrameData(SampleCount sample_count,
+                                              uint32_t mip_level = 0u,
+                                              uint32_t slice = 0u) const;
 
  private:
   std::weak_ptr<Context> context_;

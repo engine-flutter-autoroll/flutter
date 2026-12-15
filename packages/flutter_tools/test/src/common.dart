@@ -3,16 +3,15 @@
 // found in the LICENSE file.
 
 import 'dart:async';
+import 'dart:io' as io show IOOverrides;
 
 import 'package:args/command_runner.dart';
 import 'package:collection/collection.dart';
 import 'package:file/memory.dart';
 import 'package:flutter_tools/src/base/common.dart';
-import 'package:flutter_tools/src/base/context.dart';
 import 'package:flutter_tools/src/base/file_system.dart';
 import 'package:flutter_tools/src/base/io.dart';
 import 'package:flutter_tools/src/base/platform.dart';
-import 'package:flutter_tools/src/globals.dart' as globals;
 import 'package:meta/meta.dart';
 import 'package:path/path.dart' as path; // flutter_ignore: package_path_import
 import 'package:test/test.dart' as test_package show test;
@@ -20,6 +19,7 @@ import 'package:test/test.dart' hide test;
 import 'package:unified_analytics/unified_analytics.dart';
 
 import 'fakes.dart';
+import 'fs_safety.dart';
 
 export 'package:path/path.dart' show Context; // flutter_ignore: package_path_import
 export 'package:test/test.dart' hide isInstanceOf, test;
@@ -52,7 +52,7 @@ String getFlutterRoot() {
   }
 
   Error invalidScript() => StateError(
-    'Could not determine flutter_tools/ path from script URL (${globals.platform.script}); consider setting FLUTTER_ROOT explicitly.',
+    'Could not determine flutter_tools/ path from script URL (${platform.script}); consider setting FLUTTER_ROOT explicitly.',
   );
 
   Uri scriptUri;
@@ -60,7 +60,7 @@ String getFlutterRoot() {
     case 'file':
       scriptUri = platform.script;
     case 'data':
-      final RegExp flutterTools = RegExp(
+      final flutterTools = RegExp(
         r'(file://[^"]*[/\\]flutter_tools[/\\][^"]+\.dart)',
         multiLine: true,
       );
@@ -73,7 +73,7 @@ String getFlutterRoot() {
       throw invalidScript();
   }
 
-  final List<String> parts = path.split(globals.localFileSystem.path.fromUri(scriptUri));
+  final List<String> parts = path.split(path.fromUri(scriptUri));
   final int toolsIndex = parts.indexOf('flutter_tools');
   if (toolsIndex == -1) {
     throw invalidScript();
@@ -84,7 +84,7 @@ String getFlutterRoot() {
 
 /// Capture console print events into a string buffer.
 Future<StringBuffer> capturedConsolePrint(Future<void> Function() body) async {
-  final StringBuffer buffer = StringBuffer();
+  final buffer = StringBuffer();
   await runZoned<Future<void>>(
     () async {
       // Service the event loop.
@@ -106,7 +106,7 @@ final Matcher throwsAssertionError = throwsA(isA<AssertionError>());
 ///
 /// [message] is matched using the [contains] matcher.
 Matcher throwsToolExit({int? exitCode, Pattern? message}) {
-  TypeMatcher<ToolExit> result = const TypeMatcher<ToolExit>();
+  var result = const TypeMatcher<ToolExit>();
 
   if (exitCode != null) {
     result = result.having((ToolExit e) => e.exitCode, 'exitCode', equals(exitCode));
@@ -150,7 +150,6 @@ Future<void> expectToolExitLater(Future<dynamic> future, Matcher messageMatcher)
     expect(e.message, messageMatcher);
     // Catch all exceptions to give a better test failure message.
   } catch (e, trace) {
-    // ignore: avoid_catches_without_on_clauses
     fail('ToolExit expected, got $e\n$trace');
   }
 }
@@ -160,7 +159,6 @@ Future<void> expectReturnsNormallyLater(Future<dynamic> future) async {
     await future;
     // Catch all exceptions to give a better test failure message.
   } catch (e, trace) {
-    // ignore: avoid_catches_without_on_clauses
     fail('Expected to run with no exceptions, got $e\n$trace');
   }
 }
@@ -171,9 +169,17 @@ Matcher containsIgnoringWhitespace(String toSearch) {
   }, 'contains "$toSearch" ignoring whitespace.');
 }
 
-/// The tool overrides `test` to ensure that files created under the
-/// system temporary directory are deleted after each test by calling
-/// `LocalFileSystem.dispose()`.
+/// Expects [command] to accept the `--[no-]deprecated-js-interop` flag, whose
+/// value is `null` unless it is passed.
+void expectAcceptsDeprecatedJsInteropFlag(Command<void> command) {
+  Object? valueFor(List<String> args) => command.argParser.parse(args)['deprecated-js-interop'];
+
+  expect(valueFor(<String>[]), isNull);
+  expect(valueFor(<String>['--deprecated-js-interop']), isTrue);
+  expect(valueFor(<String>['--no-deprecated-js-interop']), isFalse);
+}
+
+/// The tool overrides `test` to wrap execution in [FSGuardIOOverrides].
 @isTest
 void test(
   String description,
@@ -187,11 +193,7 @@ void test(
   test_package.test(
     description,
     () async {
-      addTearDown(() async {
-        await globals.localFileSystem.dispose();
-      });
-
-      return body();
+      return io.IOOverrides.runWithIOOverrides(() => body(), FSGuardIOOverrides());
     },
     skip: skip,
     tags: tags,
@@ -202,72 +204,6 @@ void test(
     // configures all tests to have a 15 minute timeout which should
     // definitely be enough.
   );
-}
-
-/// Executes a test body in zone that does not allow context-based injection.
-///
-/// For classes which have been refactored to exclude context-based injection
-/// or globals like [fs] or [platform], prefer using this test method as it
-/// will prevent accidentally including these context getters in future code
-/// changes.
-///
-/// For more information, see https://github.com/flutter/flutter/issues/47161
-@isTest
-void testWithoutContext(
-  String description,
-  FutureOr<void> Function() body, {
-  String? testOn,
-  dynamic skip,
-  List<String>? tags,
-  Map<String, dynamic>? onPlatform,
-  int? retry,
-}) {
-  return test(
-    description,
-    () async {
-      return runZoned(body, zoneValues: <Object, Object>{contextKey: const _NoContext()});
-    },
-    skip: skip,
-    tags: tags,
-    onPlatform: onPlatform,
-    retry: retry,
-    testOn: testOn,
-    // We don't support "timeout"; see ../../dart_test.yaml which
-    // configures all tests to have a 15 minute timeout which should
-    // definitely be enough.
-  );
-}
-
-/// An implementation of [AppContext] that throws if context.get is called in the test.
-///
-/// The intention of the class is to ensure we do not accidentally regress when
-/// moving towards more explicit dependency injection by accidentally using
-/// a Zone value in place of a constructor parameter.
-class _NoContext implements AppContext {
-  const _NoContext();
-
-  @override
-  T get<T>() {
-    throw UnsupportedError(
-      'context.get<$T> is not supported in test methods. '
-      'Use Testbed or testUsingContext if accessing Zone injected '
-      'values.',
-    );
-  }
-
-  @override
-  String get name => 'No Context';
-
-  @override
-  Future<V> run<V>({
-    required FutureOr<V> Function() body,
-    String? name,
-    Map<Type, Generator>? overrides,
-    Map<Type, Generator>? fallbacks,
-    ZoneSpecification? zoneSpecification,
-  }) async {
-    return body();
-  }
 }
 
 /// Allows inserting file system exceptions into certain
@@ -287,10 +223,9 @@ class _NoContext implements AppContext {
 /// }
 /// ```
 class FileExceptionHandler {
-  final Map<String, Map<FileSystemOp, FileSystemException>> _contextErrors =
-      <String, Map<FileSystemOp, FileSystemException>>{};
-  final Map<FileSystemOp, FileSystemException> _tempErrors = <FileSystemOp, FileSystemException>{};
-  static final RegExp _tempDirectoryEnd = RegExp('rand[0-9]+');
+  final _contextErrors = <String, Map<FileSystemOp, FileSystemException>>{};
+  final _tempErrors = <FileSystemOp, FileSystemException>{};
+  static final _tempDirectoryEnd = RegExp('rand[0-9]+');
 
   /// Add an exception that will be thrown whenever the file system attached to this
   /// handler performs the [operation] on the [entity].
@@ -335,6 +270,7 @@ FakeAnalytics getInitializedFakeAnalyticsInstance({
   required FakeFlutterVersion fakeFlutterVersion,
   String? clientIde,
   String? enabledFeatures,
+  String? agent,
 }) {
   final Directory homeDirectory = fs.directory('/');
   final FakeAnalytics initialAnalytics = Analytics.fake(
@@ -356,6 +292,7 @@ FakeAnalytics getInitializedFakeAnalyticsInstance({
     flutterVersion: fakeFlutterVersion.getVersionString(),
     clientIde: clientIde,
     enabledFeatures: enabledFeatures,
+    agent: agent,
   );
 }
 
@@ -376,14 +313,14 @@ bool analyticsTimingEventExists({
   required String variableName,
   String? label,
 }) {
-  final Map<String, String> lookup = <String, String>{
+  final lookup = <String, String>{
     'workflow': workflow,
     'variableName': variableName,
-    if (label != null) 'label': label,
+    'label': ?label,
   };
 
-  for (final Event e in sentEvents) {
-    final Map<String, Object?> eventData = <String, Object?>{...e.eventData};
+  for (final e in sentEvents) {
+    final eventData = <String, Object?>{...e.eventData};
     eventData.remove('elapsedMilliseconds');
 
     if (const DeepCollectionEquality().equals(lookup, eventData)) {

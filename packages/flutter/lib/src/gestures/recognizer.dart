@@ -142,15 +142,7 @@ abstract class GestureRecognizer extends GestureArenaMember with DiagnosticableT
     this.supportedDevices,
     this.allowedButtonsFilter = _defaultButtonAcceptBehavior,
   }) {
-    // TODO(polina-c): stop duplicating code across disposables
-    // https://github.com/flutter/flutter/issues/137435
-    if (kFlutterMemoryAllocationsEnabled) {
-      FlutterMemoryAllocations.instance.dispatchObjectCreated(
-        library: 'package:flutter/gestures.dart',
-        className: '$GestureRecognizer',
-        object: this,
-      );
-    }
+    assert(debugMaybeDispatchCreated('gestures', 'GestureRecognizer', this));
   }
 
   /// The recognizer's owner.
@@ -192,9 +184,10 @@ abstract class GestureRecognizer extends GestureArenaMember with DiagnosticableT
   // Accept any input.
   static bool _defaultButtonAcceptBehavior(int buttons) => true;
 
-  /// Holds a mapping between pointer IDs and the kind of devices they are
-  /// coming from.
-  final Map<int, PointerDeviceKind> _pointerToKind = <int, PointerDeviceKind>{};
+  /// Holds a mapping between pointer IDs and the data associated with them.
+  /// This holds the initial data according to the first event received for each pointer,
+  /// which is expected to stay constant throughout the pointer's lifecycle.
+  final Map<int, _RecognizerEventData> _pointerToEventData = <int, _RecognizerEventData>{};
 
   /// Registers a new pointer pan/zoom that might be relevant to this gesture
   /// detector.
@@ -215,7 +208,10 @@ abstract class GestureRecognizer extends GestureArenaMember with DiagnosticableT
   /// This method is called for each and all pointers being added. In
   /// most cases, you want to override [addAllowedPointerPanZoom] instead.
   void addPointerPanZoom(PointerPanZoomStartEvent event) {
-    _pointerToKind[event.pointer] = event.kind;
+    _pointerToEventData[event.pointer] = _RecognizerEventData(
+      kind: event.kind,
+      buttons: event.buttons,
+    );
     if (isPointerPanZoomAllowed(event)) {
       addAllowedPointerPanZoom(event);
     } else {
@@ -249,7 +245,10 @@ abstract class GestureRecognizer extends GestureArenaMember with DiagnosticableT
   /// This method is called for each and all pointers being added. In
   /// most cases, you want to override [addAllowedPointer] instead.
   void addPointer(PointerDownEvent event) {
-    _pointerToKind[event.pointer] = event.kind;
+    _pointerToEventData[event.pointer] = _RecognizerEventData(
+      kind: event.kind,
+      buttons: event.buttons,
+    );
     if (isPointerAllowed(event)) {
       addAllowedPointer(event);
     } else {
@@ -301,8 +300,18 @@ abstract class GestureRecognizer extends GestureArenaMember with DiagnosticableT
   /// with that pointer ID.
   @protected
   PointerDeviceKind getKindForPointer(int pointer) {
-    assert(_pointerToKind.containsKey(pointer));
-    return _pointerToKind[pointer]!;
+    assert(_pointerToEventData.containsKey(pointer));
+    return _pointerToEventData[pointer]!.kind;
+  }
+
+  /// For a given pointer ID, returns the buttons associated with it.
+  ///
+  /// The pointer ID is expected to be valid, meaning an event related to it
+  /// has been received.
+  @protected
+  int getButtonsForPointer(int pointer) {
+    assert(_pointerToEventData.containsKey(pointer));
+    return _pointerToEventData[pointer]!.buttons;
   }
 
   /// Releases any resources used by the object.
@@ -313,11 +322,7 @@ abstract class GestureRecognizer extends GestureArenaMember with DiagnosticableT
   /// GestureDetector widget calls this method).
   @mustCallSuper
   void dispose() {
-    // TODO(polina-c): stop duplicating code across disposables
-    // https://github.com/flutter/flutter/issues/137435
-    if (kFlutterMemoryAllocationsEnabled) {
-      FlutterMemoryAllocations.instance.dispatchObjectDisposed(object: this);
-    }
+    assert(debugMaybeDispatchDisposed(this));
   }
 
   /// Returns a very short pretty description of the gesture that the
@@ -347,7 +352,7 @@ abstract class GestureRecognizer extends GestureArenaMember with DiagnosticableT
           final String? report = debugReport != null ? debugReport() : null;
           // The 19 in the line below is the width of the prefix used by
           // _debugLogDiagnostic in arena.dart.
-          final String prefix = debugPrintGestureArenaDiagnostics ? '${' ' * 19}❙ ' : '';
+          final prefix = debugPrintGestureArenaDiagnostics ? '${' ' * 19}❙ ' : '';
           debugPrint(
             '$prefix$this calling $name callback.${(report?.isNotEmpty ?? false) ? " $report" : ""}',
           );
@@ -358,15 +363,14 @@ abstract class GestureRecognizer extends GestureArenaMember with DiagnosticableT
     } catch (exception, stack) {
       InformationCollector? collector;
       assert(() {
-        collector =
-            () => <DiagnosticsNode>[
-              StringProperty('Handler', name),
-              DiagnosticsProperty<GestureRecognizer>(
-                'Recognizer',
-                this,
-                style: DiagnosticsTreeStyle.errorProperty,
-              ),
-            ];
+        collector = () => <DiagnosticsNode>[
+          StringProperty('Handler', name),
+          DiagnosticsProperty<GestureRecognizer>(
+            'Recognizer',
+            this,
+            style: DiagnosticsTreeStyle.errorProperty,
+          ),
+        ];
         return true;
       }());
       FlutterError.reportError(
@@ -458,9 +462,9 @@ abstract class OneSequenceGestureRecognizer extends GestureRecognizer {
   @protected
   @mustCallSuper
   void resolve(GestureDisposition disposition) {
-    final List<GestureArenaEntry> localEntries = List<GestureArenaEntry>.of(_entries.values);
+    final localEntries = List<GestureArenaEntry>.of(_entries.values);
     _entries.clear();
-    for (final GestureArenaEntry entry in localEntries) {
+    for (final entry in localEntries) {
       entry.resolve(disposition);
     }
   }
@@ -593,6 +597,9 @@ enum GestureRecognizerState {
   defunct,
 }
 
+// -1 is used as a sentinel value to indicate no touch slop was specified.
+const double _unsetTouchSlop = -1.0;
+
 /// A base class for gesture recognizers that track a single primary pointer.
 ///
 /// Gestures based on this class will stop tracking the gesture if the primary
@@ -607,19 +614,25 @@ abstract class PrimaryPointerGestureRecognizer extends OneSequenceGestureRecogni
   /// {@macro flutter.gestures.GestureRecognizer.supportedDevices}
   PrimaryPointerGestureRecognizer({
     this.deadline,
-    this.preAcceptSlopTolerance = kTouchSlop,
-    this.postAcceptSlopTolerance = kTouchSlop,
+    double? preAcceptSlopTolerance = _unsetTouchSlop,
+    double? postAcceptSlopTolerance = _unsetTouchSlop,
     super.debugOwner,
     super.supportedDevices,
     super.allowedButtonsFilter,
   }) : assert(
-         preAcceptSlopTolerance == null || preAcceptSlopTolerance >= 0,
-         'The preAcceptSlopTolerance must be positive or null',
+         preAcceptSlopTolerance == _unsetTouchSlop ||
+             preAcceptSlopTolerance == null ||
+             preAcceptSlopTolerance >= 0,
+         'The preAcceptSlopTolerance must be unspecified, positive, or null',
        ),
        assert(
-         postAcceptSlopTolerance == null || postAcceptSlopTolerance >= 0,
-         'The postAcceptSlopTolerance must be positive or null',
-       );
+         postAcceptSlopTolerance == _unsetTouchSlop ||
+             postAcceptSlopTolerance == null ||
+             postAcceptSlopTolerance >= 0,
+         'The postAcceptSlopTolerance must be unspecified, positive, or null',
+       ),
+       _preAcceptSlopTolerance = preAcceptSlopTolerance,
+       _postAcceptSlopTolerance = postAcceptSlopTolerance;
 
   /// If non-null, the recognizer will call [didExceedDeadline] after this
   /// amount of time has elapsed since starting to track the primary pointer.
@@ -634,8 +647,9 @@ abstract class PrimaryPointerGestureRecognizer extends OneSequenceGestureRecogni
   /// Drifting past the allowed slop amount causes the gesture to be rejected.
   ///
   /// Can be null to indicate that the gesture can drift for any distance.
-  /// Defaults to 18 logical pixels.
-  final double? preAcceptSlopTolerance;
+  /// Defaults to gestureSettings.touchSlop with a fallback of 18 logical pixels.
+  double? get preAcceptSlopTolerance =>
+      _preAcceptSlopTolerance == _unsetTouchSlop ? _defaultTouchSlop : _preAcceptSlopTolerance;
 
   /// The maximum distance in logical pixels the gesture is allowed to drift
   /// after the gesture has been accepted.
@@ -644,8 +658,14 @@ abstract class PrimaryPointerGestureRecognizer extends OneSequenceGestureRecogni
   /// and signaling subsequent callbacks.
   ///
   /// Can be null to indicate that the gesture can drift for any distance.
-  /// Defaults to 18 logical pixels.
-  final double? postAcceptSlopTolerance;
+  /// Defaults to gestureSettings.touchSlop with a fallback of 18 logical pixels.
+  double? get postAcceptSlopTolerance =>
+      _postAcceptSlopTolerance == _unsetTouchSlop ? _defaultTouchSlop : _postAcceptSlopTolerance;
+
+  final double? _preAcceptSlopTolerance;
+  final double? _postAcceptSlopTolerance;
+
+  double get _defaultTouchSlop => gestureSettings?.touchSlop ?? kTouchSlop;
 
   /// The current state of the recognizer.
   ///
@@ -838,4 +858,19 @@ class OffsetPair {
 
   @override
   String toString() => '${objectRuntimeType(this, 'OffsetPair')}(local: $local, global: $global)';
+}
+
+/// Data associated with a pointer event.
+///
+/// This is stored by [GestureRecognizer]s on a per-pointer basis.
+@immutable
+final class _RecognizerEventData {
+  /// Creates a new [_RecognizerEventData].
+  const _RecognizerEventData({required this.kind, required this.buttons});
+
+  /// The kind of device that generated the event.
+  final PointerDeviceKind kind;
+
+  /// The buttons that were pressed for this event.
+  final int buttons;
 }

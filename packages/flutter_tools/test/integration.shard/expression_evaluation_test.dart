@@ -14,7 +14,7 @@ import 'test_driver.dart';
 import 'test_utils.dart';
 
 void batch1() {
-  final BasicProject project = BasicProject();
+  final project = BasicProject();
   late Directory tempDir;
   late FlutterRunTestDriver flutter;
 
@@ -40,49 +40,43 @@ void batch1() {
     );
   }
 
-  testWithoutContext('can evaluate trivial expressions in top level function', () async {
+  test('can evaluate trivial expressions in top level function', () async {
     await flutter.run(withDebugger: true);
     await breakInTopLevelFunction(flutter);
     await evaluateTrivialExpressions(flutter);
   });
 
-  testWithoutContext('can evaluate trivial expressions in build method', () async {
+  test('can evaluate trivial expressions in build method', () async {
     await flutter.run(withDebugger: true);
     await breakInBuildMethod(flutter);
     await evaluateTrivialExpressions(flutter);
   });
 
-  testWithoutContext('can evaluate complex expressions in top level function', () async {
+  test('can evaluate complex expressions in top level function', () async {
     await flutter.run(withDebugger: true);
     await breakInTopLevelFunction(flutter);
     await evaluateComplexExpressions(flutter);
   });
 
-  testWithoutContext('can evaluate complex expressions in build method', () async {
+  test('can evaluate complex expressions in build method', () async {
     await flutter.run(withDebugger: true);
     await breakInBuildMethod(flutter);
     await evaluateComplexExpressions(flutter);
   });
 
-  testWithoutContext(
-    'can evaluate expressions returning complex objects in top level function',
-    () async {
-      await flutter.run(withDebugger: true);
-      await breakInTopLevelFunction(flutter);
-      await evaluateComplexReturningExpressions(flutter);
-    },
-  );
+  test('can evaluate expressions returning complex objects in top level function', () async {
+    await flutter.run(withDebugger: true);
+    await breakInTopLevelFunction(flutter);
+    await evaluateComplexReturningExpressions(flutter);
+  });
 
-  testWithoutContext(
-    'can evaluate expressions returning complex objects in build method',
-    () async {
-      await flutter.run(withDebugger: true);
-      await breakInBuildMethod(flutter);
-      await evaluateComplexReturningExpressions(flutter);
-    },
-  );
+  test('can evaluate expressions returning complex objects in build method', () async {
+    await flutter.run(withDebugger: true);
+    await breakInBuildMethod(flutter);
+    await evaluateComplexReturningExpressions(flutter);
+  });
 
-  testWithoutContext(
+  test(
     'evaluating invalid expressions throws an exception with compilation error details',
     () async {
       await flutter.run(withDebugger: true);
@@ -93,7 +87,7 @@ void batch1() {
 }
 
 void batch2() {
-  final TestsProject project = TestsProject();
+  final project = TestsProject();
   late Directory tempDir;
   late FlutterTestTestDriver flutter;
 
@@ -108,7 +102,7 @@ void batch2() {
     tryToDelete(tempDir);
   });
 
-  testWithoutContext('can evaluate trivial expressions in a test', () async {
+  test('can evaluate trivial expressions in a test', () async {
     await flutter.test(
       withDebugger: true,
       beforeStart: () => flutter.addBreakpoint(project.breakpointUri, project.breakpointLine),
@@ -118,11 +112,11 @@ void batch2() {
 
     // Ensure we did not leave a dill file alongside the test.
     // https://github.com/Dart-Code/Dart-Code/issues/4243.
-    final String dillFilename = '${project.testFilePath}.dill';
+    final dillFilename = '${project.testFilePath}.dill';
     expect(fileSystem.file(dillFilename).existsSync(), isFalse);
   });
 
-  testWithoutContext('can evaluate complex expressions in a test', () async {
+  test('can evaluate complex expressions in a test', () async {
     await flutter.test(
       withDebugger: true,
       beforeStart: () => flutter.addBreakpoint(project.breakpointUri, project.breakpointLine),
@@ -131,7 +125,7 @@ void batch2() {
     await evaluateComplexExpressions(flutter);
   });
 
-  testWithoutContext('can evaluate expressions returning complex objects in a test', () async {
+  test('can evaluate expressions returning complex objects in a test', () async {
     await flutter.test(
       withDebugger: true,
       beforeStart: () => flutter.addBreakpoint(project.breakpointUri, project.breakpointLine),
@@ -140,7 +134,7 @@ void batch2() {
     await evaluateComplexReturningExpressions(flutter);
   });
 
-  testWithoutContext(
+  test(
     'evaluating invalid expressions throws an exception with compilation error details',
     () async {
       await flutter.test(
@@ -154,7 +148,7 @@ void batch2() {
 }
 
 void batch3() {
-  final IntegrationTestsProject project = IntegrationTestsProject();
+  final project = IntegrationTestsProject();
   late Directory tempDir;
   late FlutterTestTestDriver flutter;
 
@@ -169,7 +163,7 @@ void batch3() {
     tryToDelete(tempDir);
   });
 
-  testWithoutContext('can evaluate expressions in a test', () async {
+  test('can evaluate expressions in a test', () async {
     await flutter.test(
       deviceId: 'flutter-tester',
       testFile: project.testFilePath,
@@ -181,11 +175,11 @@ void batch3() {
 
     // Ensure we did not leave a dill file alongside the test.
     // https://github.com/Dart-Code/Dart-Code/issues/4243.
-    final String dillFilename = '${project.testFilePath}.dill';
+    final dillFilename = '${project.testFilePath}.dill';
     expect(fileSystem.file(dillFilename).existsSync(), isFalse);
   });
 
-  testWithoutContext(
+  test(
     'evaluating invalid expressions throws an exception with compilation error details',
     () async {
       await flutter.test(
@@ -199,7 +193,7 @@ void batch3() {
 
       // Ensure we did not leave a dill file alongside the test.
       // https://github.com/Dart-Code/Dart-Code/issues/4243.
-      final String dillFilename = '${project.testFilePath}.dill';
+      final dillFilename = '${project.testFilePath}.dill';
       expect(fileSystem.file(dillFilename).existsSync(), isFalse);
     },
   );
@@ -224,7 +218,7 @@ Future<void> evaluateComplexExpressions(FlutterTestDriver flutter) async {
 }
 
 Future<void> evaluateComplexReturningExpressions(FlutterTestDriver flutter) async {
-  final DateTime date = DateTime(2000);
+  final date = DateTime(2000);
   final ObjRef resp = await flutter.evaluateInFrame('new DateTime(2000)');
   expectInstanceOfClass(resp, 'DateTime');
   final ObjRef res = await flutter.evaluate(resp.id!, r'"$year-$month-$day"');

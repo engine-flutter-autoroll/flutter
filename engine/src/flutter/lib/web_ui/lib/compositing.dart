@@ -18,6 +18,8 @@ abstract class ClipRectEngineLayer implements EngineLayer {}
 
 abstract class ClipRRectEngineLayer implements EngineLayer {}
 
+abstract class ClipRSuperellipseEngineLayer implements EngineLayer {}
+
 abstract class ClipPathEngineLayer implements EngineLayer {}
 
 abstract class OpacityEngineLayer implements EngineLayer {}
@@ -31,7 +33,7 @@ abstract class BackdropFilterEngineLayer implements EngineLayer {}
 abstract class ShaderMaskEngineLayer implements EngineLayer {}
 
 abstract class SceneBuilder {
-  factory SceneBuilder() => engine.renderer.createSceneBuilder();
+  factory SceneBuilder() => engine.LayerSceneBuilder();
 
   OffsetEngineLayer pushOffset(double dx, double dy, {OffsetEngineLayer? oldLayer});
   TransformEngineLayer pushTransform(Float64List matrix4, {TransformEngineLayer? oldLayer});
@@ -44,6 +46,11 @@ abstract class SceneBuilder {
     RRect rrect, {
     required Clip clipBehavior,
     ClipRRectEngineLayer? oldLayer,
+  });
+  ClipRSuperellipseEngineLayer pushClipRSuperellipse(
+    RSuperellipse rsuperellipse, {
+    required Clip clipBehavior,
+    ClipRSuperellipseEngineLayer? oldLayer,
   });
   ClipPathEngineLayer pushClipPath(
     Path path, {

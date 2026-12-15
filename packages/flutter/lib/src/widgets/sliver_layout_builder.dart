@@ -8,8 +8,10 @@ import 'framework.dart';
 import 'layout_builder.dart';
 
 /// The signature of the [SliverLayoutBuilder] builder function.
-typedef SliverLayoutWidgetBuilder =
-    Widget Function(BuildContext context, SliverConstraints constraints);
+typedef SliverLayoutWidgetBuilder = Widget Function(
+  BuildContext context,
+  SliverConstraints constraints,
+);
 
 /// Builds a sliver widget tree that can depend on its own [SliverConstraints].
 ///
@@ -29,12 +31,15 @@ class SliverLayoutBuilder extends ConstrainedLayoutBuilder<SliverConstraints> {
   const SliverLayoutBuilder({super.key, required super.builder});
 
   @override
-  RenderObject createRenderObject(BuildContext context) => _RenderSliverLayoutBuilder();
+  RenderConstrainedLayoutBuilder<SliverConstraints, RenderSliver> createRenderObject(
+    BuildContext context,
+  ) => _RenderSliverLayoutBuilder();
 }
 
 class _RenderSliverLayoutBuilder extends RenderSliver
     with
         RenderObjectWithChildMixin<RenderSliver>,
+        RenderObjectWithLayoutCallbackMixin,
         RenderConstrainedLayoutBuilder<SliverConstraints, RenderSliver> {
   @override
   double childMainAxisPosition(RenderObject child) {
@@ -44,7 +49,7 @@ class _RenderSliverLayoutBuilder extends RenderSliver
 
   @override
   void performLayout() {
-    rebuildIfNecessary();
+    runLayoutCallback();
     child?.layout(constraints, parentUsesSize: true);
     geometry = child?.geometry ?? SliverGeometry.zero;
   }

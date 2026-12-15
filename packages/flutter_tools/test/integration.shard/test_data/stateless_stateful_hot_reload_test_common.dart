@@ -5,23 +5,21 @@
 import 'dart:async';
 
 import 'package:file/file.dart';
+import 'package:flutter_tools/src/tester/flutter_tester.dart';
+import 'package:flutter_tools/src/web/web_device.dart' show GoogleChromeDevice;
 
 import '../../src/common.dart';
-import '../test_data/stateless_stateful_project.dart';
 import '../test_driver.dart';
 import '../test_utils.dart';
+import 'stateless_stateful_project.dart';
 
 // This test verifies that we can hot reload a stateless widget into a
 // stateful one and back.
-void testAll({
-  bool chrome = false,
-  List<String> additionalCommandArgs = const <String>[],
-  Object? skip = false,
-}) {
+void testAll({bool chrome = false, List<String> additionalCommandArgs = const <String>[]}) {
   group('chrome: $chrome'
       '${additionalCommandArgs.isEmpty ? '' : ' with args: $additionalCommandArgs'}', () {
     late Directory tempDir;
-    final HotReloadProject project = HotReloadProject();
+    final project = HotReloadProject();
     late FlutterRunTestDriver flutter;
 
     setUp(() async {
@@ -35,30 +33,33 @@ void testAll({
       tryToDelete(tempDir);
     });
 
-    testWithoutContext('Can switch from stateless to stateful', () async {
-      final Completer<void> completer = Completer<void>();
+    test('Can switch from stateless to stateful', () async {
+      final completer = Completer<void>();
       StreamSubscription<String> subscription = flutter.stdout.listen((String line) {
         if (line.contains('STATELESS')) {
           completer.complete();
         }
       });
-      await flutter.run(chrome: chrome, additionalCommandArgs: additionalCommandArgs);
+      await flutter.run(
+        device: chrome ? GoogleChromeDevice.kChromeDeviceId : FlutterTesterDevices.kTesterDeviceId,
+        additionalCommandArgs: additionalCommandArgs,
+      );
       // Wait for run to finish.
       await completer.future;
       await subscription.cancel();
 
       await flutter.hotReload();
-      final StringBuffer stdout = StringBuffer();
+      final stdout = StringBuffer();
       subscription = flutter.stdout.listen(stdout.writeln);
 
       // switch to stateful.
       project.toggleState();
       await flutter.hotReload();
 
-      final String logs = stdout.toString();
+      final logs = stdout.toString();
 
       expect(logs, contains('STATEFUL'));
       await subscription.cancel();
     });
-  }, skip: skip);
+  });
 }

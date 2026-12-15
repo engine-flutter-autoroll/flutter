@@ -4,6 +4,8 @@
 
 #include "flutter/shell/platform/embedder/tests/embedder_config_builder.h"
 
+#include <algorithm>
+
 #include "flutter/common/constants.h"
 #include "flutter/runtime/dart_vm.h"
 #include "flutter/shell/platform/embedder/embedder.h"
@@ -37,6 +39,7 @@ EmbedderConfigBuilder::EmbedderConfigBuilder(
     SetLogMessageCallbackHook();
     SetLocalizationCallbackHooks();
     SetChannelUpdateCallbackHook();
+    SetViewFocusChangeRequestHook();
     AddCommandLineArgument("--disable-vm-service");
 
     if (preference == InitializationPreference::kSnapshotsInitialize ||
@@ -112,6 +115,11 @@ void EmbedderConfigBuilder::SetChannelUpdateCallbackHook() {
       context_.GetChannelUpdateCallbackHook();
 }
 
+void EmbedderConfigBuilder::SetViewFocusChangeRequestHook() {
+  project_args_.view_focus_change_request_callback =
+      context_.GetViewFocusChangeRequestCallbackHook();
+}
+
 void EmbedderConfigBuilder::SetLogTag(std::string tag) {
   log_tag_ = std::move(tag);
   project_args_.log_tag = log_tag_.c_str();
@@ -163,6 +171,15 @@ void EmbedderConfigBuilder::SetPlatformTaskRunner(
   project_args_.custom_task_runners = &custom_task_runners_;
 }
 
+void EmbedderConfigBuilder::SetUITaskRunner(
+    const FlutterTaskRunnerDescription* runner) {
+  if (runner == nullptr) {
+    return;
+  }
+  custom_task_runners_.ui_task_runner = runner;
+  project_args_.custom_task_runners = &custom_task_runners_;
+}
+
 void EmbedderConfigBuilder::SetupVsyncCallback() {
   project_args_.vsync_callback = [](void* user_data, intptr_t baton) {
     auto context = reinterpret_cast<EmbedderTestContext*>(user_data);
@@ -183,6 +200,11 @@ void EmbedderConfigBuilder::SetRenderTaskRunner(
 void EmbedderConfigBuilder::SetPlatformMessageCallback(
     const std::function<void(const FlutterPlatformMessage*)>& callback) {
   context_.SetPlatformMessageCallback(callback);
+}
+
+void EmbedderConfigBuilder::SetViewFocusChangeRequestCallback(
+    const std::function<void(const FlutterViewFocusChangeRequest*)>& callback) {
+  context_.SetViewFocusChangeRequestCallback(callback);
 }
 
 void EmbedderConfigBuilder::SetCompositor(bool avoid_backing_store_cache,
@@ -256,6 +278,14 @@ UniqueEngine EmbedderConfigBuilder::SetupEngine(bool run) const {
 
   for (const auto& arg : command_line_arguments_) {
     args.push_back(arg.c_str());
+  }
+  // The renderer is a property of the backend under test, so a test written
+  // once for Vulkan runs under Impeller without naming the flag itself.
+  if (context_.GetContextType() ==
+          EmbedderTestContextType::kVulkanImpellerContext &&
+      std::find(command_line_arguments_.begin(), command_line_arguments_.end(),
+                "--enable-impeller") == command_line_arguments_.end()) {
+    args.push_back("--enable-impeller");
   }
 
   if (!args.empty()) {

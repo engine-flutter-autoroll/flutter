@@ -6,6 +6,9 @@ package io.flutter.embedding.android;
 
 import static junit.framework.TestCase.assertEquals;
 import static junit.framework.TestCase.assertFalse;
+import static junit.framework.TestCase.assertNotSame;
+import static junit.framework.TestCase.assertNull;
+import static junit.framework.TestCase.assertSame;
 import static junit.framework.TestCase.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -17,10 +20,12 @@ import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.robolectric.Shadows.shadowOf;
 
 import android.annotation.SuppressLint;
 import android.annotation.TargetApi;
 import android.app.Activity;
+import android.content.ContentResolver;
 import android.content.Context;
 import android.content.res.Configuration;
 import android.content.res.Resources;
@@ -33,15 +38,22 @@ import android.hardware.display.DisplayManager;
 import android.media.Image;
 import android.media.Image.Plane;
 import android.media.ImageReader;
+import android.net.Uri;
 import android.os.Build;
+import android.os.Looper;
 import android.provider.Settings;
 import android.util.DisplayMetrics;
+import android.util.SparseArray;
 import android.view.DisplayCutout;
+import android.view.RoundedCorner;
 import android.view.Surface;
 import android.view.View;
+import android.view.ViewStructure;
 import android.view.WindowInsets;
+import android.view.autofill.AutofillValue;
 import android.widget.FrameLayout;
 import androidx.core.util.Consumer;
+import androidx.test.core.app.ActivityScenario;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.window.layout.FoldingFeature;
@@ -49,11 +61,14 @@ import androidx.window.layout.WindowLayoutInfo;
 import io.flutter.Build.API_LEVELS;
 import io.flutter.embedding.engine.FlutterEngine;
 import io.flutter.embedding.engine.FlutterJNI;
+import io.flutter.embedding.engine.dart.DartExecutor;
 import io.flutter.embedding.engine.loader.FlutterLoader;
 import io.flutter.embedding.engine.renderer.FlutterRenderer;
 import io.flutter.embedding.engine.systemchannels.SettingsChannel;
+import io.flutter.embedding.engine.systemchannels.TextInputChannel;
 import io.flutter.plugin.platform.PlatformViewsController;
 import io.flutter.plugin.platform.PlatformViewsController2;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.Arrays;
 import java.util.Collections;
@@ -68,15 +83,14 @@ import org.mockito.MockitoAnnotations;
 import org.mockito.Spy;
 import org.mockito.invocation.InvocationOnMock;
 import org.mockito.stubbing.Answer;
-import org.robolectric.Robolectric;
-import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
+import org.robolectric.shadow.api.Shadow;
+import org.robolectric.shadows.ShadowContentResolver;
 import org.robolectric.shadows.ShadowDisplay;
 import org.robolectric.shadows.ShadowViewGroup;
 
-@Config(manifest = Config.NONE)
 @RunWith(AndroidJUnit4.class)
 @TargetApi(30)
 public class FlutterViewTest {
@@ -114,6 +128,47 @@ public class FlutterViewTest {
     // Value should not exclude descendants because platform views are added as child views and
     // can be eligible for autofill (e.g. a WebView).
     assertEquals(View.IMPORTANT_FOR_AUTOFILL_YES, flutterView.getImportantForAutofill());
+  }
+
+  @Test
+  public void onCheckIsTextEditor_reflectsAttachedTextInputClient() {
+    FlutterView flutterView = new FlutterView(ctx);
+    FlutterEngine flutterEngine = spy(new FlutterEngine(ctx, mockFlutterLoader, mockFlutterJni));
+    TextInputChannel textInputChannel = spy(new TextInputChannel(mock(DartExecutor.class)));
+    when(flutterEngine.getTextInputChannel()).thenReturn(textInputChannel);
+
+    // A detached view has no text input plugin to consult.
+    assertFalse(flutterView.onCheckIsTextEditor());
+
+    flutterView.attachToFlutterEngine(flutterEngine);
+    assertFalse(flutterView.onCheckIsTextEditor());
+
+    ArgumentCaptor<TextInputChannel.TextInputMethodHandler> handlerCaptor =
+        ArgumentCaptor.forClass(TextInputChannel.TextInputMethodHandler.class);
+    verify(textInputChannel).setTextInputMethodHandler(handlerCaptor.capture());
+    handlerCaptor
+        .getValue()
+        .setClient(
+            0,
+            new TextInputChannel.Configuration(
+                false,
+                false,
+                true,
+                true,
+                false,
+                TextInputChannel.TextCapitalization.NONE,
+                new TextInputChannel.InputType(
+                    TextInputChannel.TextInputType.TEXT, false, false, false),
+                null,
+                null,
+                null,
+                null,
+                null,
+                null));
+    assertTrue(flutterView.onCheckIsTextEditor());
+
+    flutterView.detachFromFlutterEngine();
+    assertFalse(flutterView.onCheckIsTextEditor());
   }
 
   @Test
@@ -165,12 +220,12 @@ public class FlutterViewTest {
 
     flutterView.attachToFlutterEngine(flutterEngine);
     flutterView.convertToImageView();
-    assertEquals(flutterView.getChildCount(), 2);
+    assertEquals(2, flutterView.getChildCount());
     View view = flutterView.getChildAt(1);
     assertTrue(view instanceof FlutterImageView);
 
     flutterView.detachFromFlutterEngine();
-    assertEquals(flutterView.getChildCount(), 1);
+    assertEquals(1, flutterView.getChildCount());
     view = flutterView.getChildAt(0);
     assertFalse(view instanceof FlutterImageView);
   }
@@ -190,13 +245,13 @@ public class FlutterViewTest {
 
     flutterView.attachToFlutterEngine(flutterEngine);
 
-    assertFalse(flutterView.renderSurface == imageViewMock);
+    assertNotSame(flutterView.renderSurface, imageViewMock);
 
     flutterView.convertToImageView();
-    assertTrue(flutterView.renderSurface == imageViewMock);
+    assertSame(flutterView.renderSurface, imageViewMock);
 
     flutterView.detachFromFlutterEngine();
-    assertFalse(flutterView.renderSurface == imageViewMock);
+    assertNotSame(flutterView.renderSurface, imageViewMock);
     verify(imageViewMock, times(1)).closeImageReader();
   }
 
@@ -220,7 +275,7 @@ public class FlutterViewTest {
     assertFalse(flutterView.renderSurface instanceof FlutterImageView);
 
     flutterView.detachFromFlutterEngine();
-    assertEquals(null, flutterView.getCurrentImageSurface());
+    assertNull(flutterView.getCurrentImageSurface());
 
     // Invoke all registered `FlutterUiDisplayListener` callback
     mockFlutterJni.onFirstFrame();
@@ -244,21 +299,24 @@ public class FlutterViewTest {
     verify(flutterEngine, times(2)).getSettingsChannel();
   }
 
-  @SuppressWarnings("deprecation")
-  // Robolectric.setupActivity
-  // TODO(reidbaker): https://github.com/flutter/flutter/issues/133151
   @Test
   public void onConfigurationChanged_notifiesEngineOfDisplaySize() {
-    FlutterView flutterView = new FlutterView(Robolectric.setupActivity(Activity.class));
-    FlutterEngine flutterEngine = spy(new FlutterEngine(ctx, mockFlutterLoader, mockFlutterJni));
+    try (ActivityScenario<Activity> scenario = ActivityScenario.launch(Activity.class)) {
+      scenario.onActivity(
+          activity -> {
+            FlutterView flutterView = new FlutterView(activity);
+            FlutterEngine flutterEngine =
+                spy(new FlutterEngine(ctx, mockFlutterLoader, mockFlutterJni));
 
-    Configuration configuration = ctx.getResources().getConfiguration();
+            Configuration configuration = ctx.getResources().getConfiguration();
 
-    flutterView.attachToFlutterEngine(flutterEngine);
-    flutterView.onConfigurationChanged(configuration);
+            flutterView.attachToFlutterEngine(flutterEngine);
+            flutterView.onConfigurationChanged(configuration);
 
-    verify(flutterEngine, times(1))
-        .updateDisplayMetrics(any(Float.class), any(Float.class), any(Float.class));
+            verify(flutterEngine, times(1))
+                .updateDisplayMetrics(any(Float.class), any(Float.class), any(Float.class));
+          });
+    }
   }
 
   public void itSendsTextHidePasswordToFrameworkOnAttach() {
@@ -301,7 +359,7 @@ public class FlutterViewTest {
   // set to -1 values, so it is clear if the wrong algorithm is used.
   @Test
   @TargetApi(30)
-  @Config(sdk = 30)
+  @Config(sdk = API_LEVELS.API_30)
   public void reportSystemInsetWhenNotFullscreen() {
     // Without custom shadows, the default system ui visibility flags is 0.
     FlutterView flutterView = new FlutterView(ctx);
@@ -343,7 +401,7 @@ public class FlutterViewTest {
   // set to -1 values, so it is clear if the wrong algorithm is used.
   @Test
   @TargetApi(34)
-  @Config(minSdk = 34)
+  @Config(minSdk = API_LEVELS.API_34)
   public void reportSystemInsetWhenNotFullscreenForSystemBar() {
     // Without custom shadows, the default system ui visibility flags is 0.
     FlutterView flutterView = new FlutterView(ctx);
@@ -421,7 +479,7 @@ public class FlutterViewTest {
   // This test uses the pre-API 30 Algorithm for window insets.
   @Test
   @TargetApi(28)
-  @Config(sdk = 28)
+  @Config(sdk = API_LEVELS.API_28)
   public void reportSystemInsetWhenNotFullscreenLegacy() {
     // Without custom shadows, the default system ui visibility flags is 0.
     FlutterView flutterView = new FlutterView(ctx);
@@ -454,7 +512,7 @@ public class FlutterViewTest {
   @SuppressWarnings("deprecation")
   // getSystemUiVisibility, getWindowSystemUiVisibility, required to test pre api 30 behavior.
   @Test
-  @Config(minSdk = 23, maxSdk = 29, qualifiers = "land")
+  @Config(minSdk = API_LEVELS.FLUTTER_MIN, maxSdk = API_LEVELS.API_29, qualifiers = "land")
   public void systemInsetHandlesFullscreenNavbarRight() {
     FlutterView flutterView = spy(new FlutterView(ctx));
     setExpectedDisplayRotation(Surface.ROTATION_90);
@@ -489,44 +547,6 @@ public class FlutterViewTest {
     validateViewportMetricPadding(viewportMetricsCaptor, 100, 0, 0, 0);
   }
 
-  @SuppressWarnings("deprecation")
-  // getSystemUiVisibility, getWindowSystemUiVisibility required to test pre api 30 behavior.
-  @Test
-  @Config(minSdk = 20, maxSdk = 22, qualifiers = "land")
-  public void systemInsetHandlesFullscreenNavbarRightBelowSDK23() {
-    FlutterView flutterView = spy(new FlutterView(ctx));
-    setExpectedDisplayRotation(Surface.ROTATION_270);
-    assertEquals(0, flutterView.getSystemUiVisibility());
-    when(flutterView.getWindowSystemUiVisibility())
-        .thenReturn(View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION);
-    when(flutterView.getContext()).thenReturn(ctx);
-
-    FlutterEngine flutterEngine = spy(new FlutterEngine(ctx, mockFlutterLoader, mockFlutterJni));
-    FlutterRenderer flutterRenderer = spy(new FlutterRenderer(mockFlutterJni));
-    when(flutterEngine.getRenderer()).thenReturn(flutterRenderer);
-
-    // When we attach a new FlutterView to the engine without any system insets,
-    // the viewport metrics default to 0.
-    flutterView.attachToFlutterEngine(flutterEngine);
-    ArgumentCaptor<FlutterRenderer.ViewportMetrics> viewportMetricsCaptor =
-        ArgumentCaptor.forClass(FlutterRenderer.ViewportMetrics.class);
-    verify(flutterRenderer).setViewportMetrics(viewportMetricsCaptor.capture());
-    assertEquals(0, viewportMetricsCaptor.getValue().viewPaddingTop);
-
-    // Then we simulate the system applying a window inset.
-    WindowInsets windowInsets = mock(WindowInsets.class);
-    mockSystemWindowInsets(windowInsets, 100, 100, 100, 100);
-    mockSystemGestureInsetsIfNeed(windowInsets);
-
-    flutterView.onApplyWindowInsets(windowInsets);
-
-    verify(flutterRenderer, times(2)).setViewportMetrics(viewportMetricsCaptor.capture());
-    // Top padding is removed due to full screen.
-    // Right padding is zero because the rotation is 270deg under SDK 23
-    // Bottom padding is removed due to hide navigation.
-    validateViewportMetricPadding(viewportMetricsCaptor, 100, 0, 0, 0);
-  }
-
   @Test
   @Config(minSdk = API_LEVELS.FLUTTER_MIN, maxSdk = API_LEVELS.API_29, qualifiers = "port")
   public void calculateShouldZeroSidesInPortrait() {
@@ -554,15 +574,7 @@ public class FlutterViewTest {
   }
 
   @Test
-  @Config(minSdk = API_LEVELS.API_21, maxSdk = API_LEVELS.API_22, qualifiers = "land")
-  public void calculateShouldZeroSidesInLandscapeRotation270API22() {
-    FlutterView flutterView = spy(new FlutterView(ctx));
-    setExpectedDisplayRotation(Surface.ROTATION_270);
-    assertEquals(FlutterView.ZeroSides.RIGHT, flutterView.calculateShouldZeroSides());
-  }
-
-  @Test
-  @Config(minSdk = API_LEVELS.API_23, maxSdk = API_LEVELS.API_29, qualifiers = "land")
+  @Config(minSdk = API_LEVELS.FLUTTER_MIN, maxSdk = API_LEVELS.API_29, qualifiers = "land")
   public void calculateShouldZeroSidesInLandscapeRotation270API23Plus() {
     FlutterView flutterView = spy(new FlutterView(ctx));
     setExpectedDisplayRotation(Surface.ROTATION_270);
@@ -572,7 +584,7 @@ public class FlutterViewTest {
   @SuppressWarnings("deprecation")
   // getSystemUiVisibility, getWindowSystemUiVisibility required to test pre api 30 behavior.
   @Test
-  @Config(minSdk = 23, maxSdk = 29, qualifiers = "land")
+  @Config(minSdk = API_LEVELS.FLUTTER_MIN, maxSdk = API_LEVELS.API_29, qualifiers = "land")
   public void systemInsetHandlesFullscreenNavbarLeft() {
     FlutterView flutterView = spy(new FlutterView(ctx));
     setExpectedDisplayRotation(Surface.ROTATION_270);
@@ -614,7 +626,7 @@ public class FlutterViewTest {
   // set to -1 values, so it is clear if the wrong algorithm is used.
   @Test
   @TargetApi(30)
-  @Config(sdk = 30, qualifiers = "land")
+  @Config(sdk = API_LEVELS.API_30, qualifiers = "land")
   public void systemInsetGetInsetsFullscreen() {
     FlutterView flutterView = spy(new FlutterView(ctx));
     setExpectedDisplayRotation(Surface.ROTATION_270);
@@ -652,7 +664,7 @@ public class FlutterViewTest {
   // This test uses the pre-API 30 Algorithm for window insets.
   @Test
   @TargetApi(28)
-  @Config(sdk = 28, qualifiers = "land")
+  @Config(sdk = API_LEVELS.API_28, qualifiers = "land")
   public void systemInsetGetInsetsFullscreenLegacy() {
     FlutterView flutterView = spy(new FlutterView(ctx));
     setExpectedDisplayRotation(Surface.ROTATION_270);
@@ -693,7 +705,7 @@ public class FlutterViewTest {
   // set to -1 values, so it is clear if the wrong algorithm is used.
   @Test
   @TargetApi(30)
-  @Config(sdk = 30, qualifiers = "land")
+  @Config(sdk = API_LEVELS.API_30, qualifiers = "land")
   public void systemInsetDisplayCutoutSimple() {
     FlutterView flutterView = spy(new FlutterView(ctx));
     assertEquals(0, flutterView.getSystemUiVisibility());
@@ -741,182 +753,196 @@ public class FlutterViewTest {
 
   @SuppressWarnings("deprecation")
   @Test
-  @Config(minSdk = 28)
+  @Config(minSdk = API_LEVELS.API_28)
   public void onApplyWindowInsetsSetsDisplayCutouts() {
     // Use an Activity context so that FlutterView.onAttachedToWindow completes.
-    Context context = Robolectric.setupActivity(Activity.class);
-    FlutterView flutterView = spy(new FlutterView(context));
-    assertEquals(0, flutterView.getSystemUiVisibility());
-    when(flutterView.getWindowSystemUiVisibility()).thenReturn(0);
-    when(flutterView.getContext()).thenReturn(context);
+    try (ActivityScenario<Activity> scenario = ActivityScenario.launch(Activity.class)) {
+      scenario.onActivity(
+          activity -> {
+            FlutterView flutterView = spy(new FlutterView(activity));
+            assertEquals(0, flutterView.getSystemUiVisibility());
+            when(flutterView.getWindowSystemUiVisibility()).thenReturn(0);
+            when(flutterView.getContext()).thenReturn(activity);
 
-    FlutterEngine flutterEngine = spy(new FlutterEngine(ctx, mockFlutterLoader, mockFlutterJni));
-    FlutterRenderer flutterRenderer = spy(new FlutterRenderer(mockFlutterJni));
-    when(flutterEngine.getRenderer()).thenReturn(flutterRenderer);
+            FlutterEngine flutterEngine =
+                spy(new FlutterEngine(ctx, mockFlutterLoader, mockFlutterJni));
+            FlutterRenderer flutterRenderer = spy(new FlutterRenderer(mockFlutterJni));
+            when(flutterEngine.getRenderer()).thenReturn(flutterRenderer);
 
-    // When we attach a new FlutterView to the engine without any system insets,
-    // the viewport metrics default to 0.
-    flutterView.attachToFlutterEngine(flutterEngine);
-    ArgumentCaptor<FlutterRenderer.ViewportMetrics> viewportMetricsCaptor =
-        ArgumentCaptor.forClass(FlutterRenderer.ViewportMetrics.class);
-    verify(flutterRenderer).setViewportMetrics(viewportMetricsCaptor.capture());
-    assertEquals(0, viewportMetricsCaptor.getValue().viewPaddingTop);
+            // When we attach a new FlutterView to the engine without any system insets,
+            // the viewport metrics default to 0.
+            flutterView.attachToFlutterEngine(flutterEngine);
+            ArgumentCaptor<FlutterRenderer.ViewportMetrics> viewportMetricsCaptor =
+                ArgumentCaptor.forClass(FlutterRenderer.ViewportMetrics.class);
+            verify(flutterRenderer).setViewportMetrics(viewportMetricsCaptor.capture());
+            assertEquals(0, viewportMetricsCaptor.getValue().viewPaddingTop);
 
-    // Capture flutterView.setWindowInfoListenerDisplayFeatures.
-    WindowInfoRepositoryCallbackAdapterWrapper windowInfoRepo =
-        mock(WindowInfoRepositoryCallbackAdapterWrapper.class);
-    doReturn(windowInfoRepo).when(flutterView).createWindowInfoRepo();
-    ArgumentCaptor<Consumer<WindowLayoutInfo>> consumerCaptor =
-        ArgumentCaptor.forClass(Consumer.class);
-    flutterView.onAttachedToWindow();
-    verify(windowInfoRepo).addWindowLayoutInfoListener(any(), any(), consumerCaptor.capture());
-    Consumer<WindowLayoutInfo> consumer = consumerCaptor.getValue();
+            // Capture flutterView.setWindowInfoListenerDisplayFeatures.
+            WindowInfoRepositoryCallbackAdapterWrapper windowInfoRepo =
+                mock(WindowInfoRepositoryCallbackAdapterWrapper.class);
+            doReturn(windowInfoRepo).when(flutterView).createWindowInfoRepo();
+            ArgumentCaptor<Consumer<WindowLayoutInfo>> consumerCaptor =
+                ArgumentCaptor.forClass(Consumer.class);
+            flutterView.onAttachedToWindow();
+            verify(windowInfoRepo)
+                .addWindowLayoutInfoListener(any(), any(), consumerCaptor.capture());
+            Consumer<WindowLayoutInfo> consumer = consumerCaptor.getValue();
 
-    // Set display features in flutterView to ensure they are not overridden by display cutouts.
-    FoldingFeature displayFeature = mock(FoldingFeature.class);
-    Rect featureBounds = new Rect(10, 20, 30, 40);
-    when(displayFeature.getBounds()).thenReturn(featureBounds);
-    when(displayFeature.getOcclusionType()).thenReturn(FoldingFeature.OcclusionType.FULL);
-    when(displayFeature.getState()).thenReturn(FoldingFeature.State.FLAT);
-    WindowLayoutInfo windowLayout = new WindowLayoutInfo(Collections.singletonList(displayFeature));
-    clearInvocations(flutterRenderer);
-    consumer.accept(windowLayout);
+            // Set display features in flutterView to ensure they are not overridden by display
+            // cutouts.
+            FoldingFeature displayFeature = mock(FoldingFeature.class);
+            Rect featureBounds = new Rect(10, 20, 30, 40);
+            when(displayFeature.getBounds()).thenReturn(featureBounds);
+            when(displayFeature.getOcclusionType()).thenReturn(FoldingFeature.OcclusionType.FULL);
+            when(displayFeature.getState()).thenReturn(FoldingFeature.State.FLAT);
+            WindowLayoutInfo windowLayout =
+                new WindowLayoutInfo(Collections.singletonList(displayFeature));
+            clearInvocations(flutterRenderer);
+            consumer.accept(windowLayout);
 
-    // Assert the display feature is set.
-    verify(flutterRenderer).setViewportMetrics(viewportMetricsCaptor.capture());
-    List<FlutterRenderer.DisplayFeature> features =
-        viewportMetricsCaptor.getValue().getDisplayFeatures();
-    assertEquals(1, features.size());
-    assertEquals(FlutterRenderer.DisplayFeatureType.HINGE, features.get(0).type);
-    assertEquals(FlutterRenderer.DisplayFeatureState.POSTURE_FLAT, features.get(0).state);
-    assertEquals(featureBounds, features.get(0).bounds);
+            // Assert the display feature is set.
+            verify(flutterRenderer).setViewportMetrics(viewportMetricsCaptor.capture());
+            List<FlutterRenderer.DisplayFeature> features =
+                viewportMetricsCaptor.getValue().getDisplayFeatures();
+            assertEquals(1, features.size());
+            assertEquals(FlutterRenderer.DisplayFeatureType.HINGE, features.get(0).type);
+            assertEquals(FlutterRenderer.DisplayFeatureState.POSTURE_FLAT, features.get(0).state);
+            assertEquals(featureBounds, features.get(0).bounds);
 
-    // Then we simulate the system applying a window inset.
-    List<Rect> cutoutBoundingRects =
-        Arrays.asList(new Rect(0, 200, 300, 400), new Rect(150, 0, 300, 150));
-    WindowInsets windowInsets = setupMockDisplayCutout(cutoutBoundingRects);
+            // Then we simulate the system applying a window inset.
+            List<Rect> cutoutBoundingRects =
+                Arrays.asList(new Rect(0, 200, 300, 400), new Rect(150, 0, 300, 150));
+            WindowInsets windowInsets = setupMockDisplayCutout(cutoutBoundingRects);
 
-    clearInvocations(flutterRenderer);
-    flutterView.onApplyWindowInsets(windowInsets);
-    verify(flutterRenderer).setViewportMetrics(viewportMetricsCaptor.capture());
+            clearInvocations(flutterRenderer);
+            flutterView.onApplyWindowInsets(windowInsets);
+            verify(flutterRenderer).setViewportMetrics(viewportMetricsCaptor.capture());
 
-    features = viewportMetricsCaptor.getValue().getDisplayFeatures();
+            features = viewportMetricsCaptor.getValue().getDisplayFeatures();
 
-    // Assert the old display feature is still present.
-    assertEquals(1, features.size());
-    assertEquals(FlutterRenderer.DisplayFeatureType.HINGE, features.get(0).type);
-    assertEquals(FlutterRenderer.DisplayFeatureState.POSTURE_FLAT, features.get(0).state);
-    assertEquals(featureBounds, features.get(0).bounds);
+            // Assert the old display feature is still present.
+            assertEquals(1, features.size());
+            assertEquals(FlutterRenderer.DisplayFeatureType.HINGE, features.get(0).type);
+            assertEquals(FlutterRenderer.DisplayFeatureState.POSTURE_FLAT, features.get(0).state);
+            assertEquals(featureBounds, features.get(0).bounds);
 
-    List<FlutterRenderer.DisplayFeature> cutouts =
-        viewportMetricsCaptor.getValue().getDisplayCutouts();
-    // Asserts for display cutouts.
-    assertEquals(2, cutouts.size());
-    for (int i = 0; i < 2; i++) {
-      assertEquals(cutoutBoundingRects.get(i), cutouts.get(i).bounds);
-      assertEquals(FlutterRenderer.DisplayFeatureType.CUTOUT, cutouts.get(i).type);
-      assertEquals(FlutterRenderer.DisplayFeatureState.UNKNOWN, cutouts.get(i).state);
+            List<FlutterRenderer.DisplayFeature> cutouts =
+                viewportMetricsCaptor.getValue().getDisplayCutouts();
+            // Asserts for display cutouts.
+            assertEquals(2, cutouts.size());
+            for (int i = 0; i < 2; i++) {
+              assertEquals(cutoutBoundingRects.get(i), cutouts.get(i).bounds);
+              assertEquals(FlutterRenderer.DisplayFeatureType.CUTOUT, cutouts.get(i).type);
+              assertEquals(FlutterRenderer.DisplayFeatureState.UNKNOWN, cutouts.get(i).state);
+            }
+          });
     }
   }
 
-  @SuppressWarnings("deprecation")
-  // Robolectric.setupActivity
-  // TODO(reidbaker): https://github.com/flutter/flutter/issues/133151
   // getDefaultDisplay
   // TODO(jesswrd): https://github.com/flutter/flutter/issues/99421
   @Test
   public void itRegistersAndUnregistersToWindowManager() {
-    Context context = Robolectric.setupActivity(Activity.class);
-    FlutterView flutterView = spy(new FlutterView(context));
-    WindowInfoRepositoryCallbackAdapterWrapper windowInfoRepo =
-        mock(WindowInfoRepositoryCallbackAdapterWrapper.class);
-    // For reasoning behing using doReturn instead of when, read "Important gotcha" at
-    // https://www.javadoc.io/doc/org.mockito/mockito-core/1.10.19/org/mockito/Mockito.html#13
-    doReturn(windowInfoRepo).when(flutterView).createWindowInfoRepo();
+    try (ActivityScenario<Activity> scenario = ActivityScenario.launch(Activity.class)) {
+      scenario.onActivity(
+          activity -> {
+            FlutterView flutterView = spy(new FlutterView(activity));
+            WindowInfoRepositoryCallbackAdapterWrapper windowInfoRepo =
+                mock(WindowInfoRepositoryCallbackAdapterWrapper.class);
+            // For reasoning behing using doReturn instead of when, read "Important gotcha" at
+            // https://www.javadoc.io/doc/org.mockito/mockito-core/1.10.19/org/mockito/Mockito.html#13
+            doReturn(windowInfoRepo).when(flutterView).createWindowInfoRepo();
 
-    // When a new FlutterView is attached to the window
-    flutterView.onAttachedToWindow();
+            // When a new FlutterView is attached to the window
+            flutterView.onAttachedToWindow();
 
-    // Then the WindowManager callback is registered
-    verify(windowInfoRepo, times(1)).addWindowLayoutInfoListener(any(), any(), any());
+            // Then the WindowManager callback is registered
+            verify(windowInfoRepo, times(1)).addWindowLayoutInfoListener(any(), any(), any());
 
-    // When the FlutterView is detached from the window
-    flutterView.onDetachedFromWindow();
+            // When the FlutterView is detached from the window
+            flutterView.onDetachedFromWindow();
 
-    // Then the WindowManager callback is unregistered
-    verify(windowInfoRepo, times(1)).removeWindowLayoutInfoListener(any());
+            // Then the WindowManager callback is unregistered
+            verify(windowInfoRepo, times(1)).removeWindowLayoutInfoListener(any());
+          });
+    }
   }
 
-  @SuppressWarnings("deprecation")
-  // Robolectric.setupActivity
-  // TODO(reidbaker): https://github.com/flutter/flutter/issues/133151
   // getDefaultDisplay
   // TODO(jesswrd): https://github.com/flutter/flutter/issues/99421
   @Test
   public void itSendsHingeDisplayFeatureToFlutter() {
-    Context context = Robolectric.setupActivity(Activity.class);
-    FlutterView flutterView = spy(new FlutterView(context));
-    when(flutterView.getContext()).thenReturn(context);
-    WindowInfoRepositoryCallbackAdapterWrapper windowInfoRepo =
-        mock(WindowInfoRepositoryCallbackAdapterWrapper.class);
-    doReturn(windowInfoRepo).when(flutterView).createWindowInfoRepo();
-    FlutterEngine flutterEngine = spy(new FlutterEngine(ctx, mockFlutterLoader, mockFlutterJni));
-    FlutterRenderer flutterRenderer = spy(new FlutterRenderer(mockFlutterJni));
-    when(flutterEngine.getRenderer()).thenReturn(flutterRenderer);
+    try (ActivityScenario<Activity> scenario = ActivityScenario.launch(Activity.class)) {
+      scenario.onActivity(
+          activity -> {
+            FlutterView flutterView = spy(new FlutterView(activity));
+            when(flutterView.getContext()).thenReturn(activity);
+            WindowInfoRepositoryCallbackAdapterWrapper windowInfoRepo =
+                mock(WindowInfoRepositoryCallbackAdapterWrapper.class);
+            doReturn(windowInfoRepo).when(flutterView).createWindowInfoRepo();
+            FlutterEngine flutterEngine =
+                spy(new FlutterEngine(ctx, mockFlutterLoader, mockFlutterJni));
+            FlutterRenderer flutterRenderer = spy(new FlutterRenderer(mockFlutterJni));
+            when(flutterEngine.getRenderer()).thenReturn(flutterRenderer);
 
-    // Display features should be empty on attaching to engine.
-    flutterView.attachToFlutterEngine(flutterEngine);
-    ArgumentCaptor<FlutterRenderer.ViewportMetrics> viewportMetricsCaptor =
-        ArgumentCaptor.forClass(FlutterRenderer.ViewportMetrics.class);
-    verify(flutterRenderer).setViewportMetrics(viewportMetricsCaptor.capture());
-    assertEquals(Collections.emptyList(), viewportMetricsCaptor.getValue().getDisplayFeatures());
-    clearInvocations(flutterRenderer);
+            // Display features should be empty on attaching to engine.
+            flutterView.attachToFlutterEngine(flutterEngine);
+            ArgumentCaptor<FlutterRenderer.ViewportMetrics> viewportMetricsCaptor =
+                ArgumentCaptor.forClass(FlutterRenderer.ViewportMetrics.class);
+            verify(flutterRenderer).setViewportMetrics(viewportMetricsCaptor.capture());
+            assertEquals(
+                Collections.emptyList(), viewportMetricsCaptor.getValue().getDisplayFeatures());
+            clearInvocations(flutterRenderer);
 
-    // Test that display features do not override cutouts.
-    List<Rect> cutoutBoundingRects = Collections.singletonList(new Rect(0, 200, 300, 400));
-    WindowInsets windowInsets = setupMockDisplayCutout(cutoutBoundingRects);
-    flutterView.onApplyWindowInsets(windowInsets);
-    verify(flutterRenderer).setViewportMetrics(viewportMetricsCaptor.capture());
-    assertEquals(1, viewportMetricsCaptor.getValue().getDisplayCutouts().size());
-    assertEquals(
-        cutoutBoundingRects.get(0),
-        viewportMetricsCaptor.getValue().getDisplayCutouts().get(0).bounds);
-    clearInvocations(flutterRenderer);
+            // Test that display features do not override cutouts.
+            List<Rect> cutoutBoundingRects = Collections.singletonList(new Rect(0, 200, 300, 400));
+            WindowInsets windowInsets = setupMockDisplayCutout(cutoutBoundingRects);
+            flutterView.onApplyWindowInsets(windowInsets);
+            verify(flutterRenderer).setViewportMetrics(viewportMetricsCaptor.capture());
+            assertEquals(1, viewportMetricsCaptor.getValue().getDisplayCutouts().size());
+            assertEquals(
+                cutoutBoundingRects.get(0),
+                viewportMetricsCaptor.getValue().getDisplayCutouts().get(0).bounds);
+            clearInvocations(flutterRenderer);
 
-    FoldingFeature displayFeature = mock(FoldingFeature.class);
-    Rect featureRect = new Rect(0, 0, 100, 100);
-    when(displayFeature.getBounds()).thenReturn(featureRect);
-    when(displayFeature.getOcclusionType()).thenReturn(FoldingFeature.OcclusionType.FULL);
-    when(displayFeature.getState()).thenReturn(FoldingFeature.State.FLAT);
+            FoldingFeature displayFeature = mock(FoldingFeature.class);
+            Rect featureRect = new Rect(0, 0, 100, 100);
+            when(displayFeature.getBounds()).thenReturn(featureRect);
+            when(displayFeature.getOcclusionType()).thenReturn(FoldingFeature.OcclusionType.FULL);
+            when(displayFeature.getState()).thenReturn(FoldingFeature.State.FLAT);
 
-    WindowLayoutInfo testWindowLayout =
-        new WindowLayoutInfo(Collections.singletonList(displayFeature));
+            WindowLayoutInfo testWindowLayout =
+                new WindowLayoutInfo(Collections.singletonList(displayFeature));
 
-    // When FlutterView is attached to the engine and window, and a hinge display feature exists
-    flutterView.onAttachedToWindow();
-    ArgumentCaptor<Consumer<WindowLayoutInfo>> wmConsumerCaptor =
-        ArgumentCaptor.forClass(Consumer.class);
-    verify(windowInfoRepo).addWindowLayoutInfoListener(any(), any(), wmConsumerCaptor.capture());
-    Consumer<WindowLayoutInfo> wmConsumer = wmConsumerCaptor.getValue();
-    clearInvocations(flutterRenderer);
-    wmConsumer.accept(testWindowLayout);
+            // When FlutterView is attached to the engine and window, and a hinge display feature
+            // exists
+            flutterView.onAttachedToWindow();
+            ArgumentCaptor<Consumer<WindowLayoutInfo>> wmConsumerCaptor =
+                ArgumentCaptor.forClass(Consumer.class);
+            verify(windowInfoRepo)
+                .addWindowLayoutInfoListener(any(), any(), wmConsumerCaptor.capture());
+            Consumer<WindowLayoutInfo> wmConsumer = wmConsumerCaptor.getValue();
+            clearInvocations(flutterRenderer);
+            wmConsumer.accept(testWindowLayout);
 
-    // Then the Renderer receives the display feature
-    verify(flutterRenderer).setViewportMetrics(viewportMetricsCaptor.capture());
-    assertEquals(1, viewportMetricsCaptor.getValue().getDisplayFeatures().size());
-    FlutterRenderer.DisplayFeature feature =
-        viewportMetricsCaptor.getValue().getDisplayFeatures().get(0);
-    assertEquals(FlutterRenderer.DisplayFeatureType.HINGE, feature.type);
-    assertEquals(FlutterRenderer.DisplayFeatureState.POSTURE_FLAT, feature.state);
-    assertEquals(featureRect, feature.bounds);
+            // Then the Renderer receives the display feature
+            verify(flutterRenderer).setViewportMetrics(viewportMetricsCaptor.capture());
+            assertEquals(1, viewportMetricsCaptor.getValue().getDisplayFeatures().size());
+            FlutterRenderer.DisplayFeature feature =
+                viewportMetricsCaptor.getValue().getDisplayFeatures().get(0);
+            assertEquals(FlutterRenderer.DisplayFeatureType.HINGE, feature.type);
+            assertEquals(FlutterRenderer.DisplayFeatureState.POSTURE_FLAT, feature.state);
+            assertEquals(featureRect, feature.bounds);
 
-    // Assert the display cutout is unaffected.
-    assertEquals(1, viewportMetricsCaptor.getValue().getDisplayCutouts().size());
-    FlutterRenderer.DisplayFeature cutout =
-        viewportMetricsCaptor.getValue().getDisplayCutouts().get(0);
-    assertEquals(cutoutBoundingRects.get(0), cutout.bounds);
-    assertEquals(FlutterRenderer.DisplayFeatureType.CUTOUT, cutout.type);
-    assertEquals(FlutterRenderer.DisplayFeatureState.UNKNOWN, cutout.state);
+            // Assert the display cutout is unaffected.
+            assertEquals(1, viewportMetricsCaptor.getValue().getDisplayCutouts().size());
+            FlutterRenderer.DisplayFeature cutout =
+                viewportMetricsCaptor.getValue().getDisplayCutouts().get(0);
+            assertEquals(cutoutBoundingRects.get(0), cutout.bounds);
+            assertEquals(FlutterRenderer.DisplayFeatureType.CUTOUT, cutout.type);
+            assertEquals(FlutterRenderer.DisplayFeatureState.UNKNOWN, cutout.state);
+          });
+    }
   }
 
   @Test
@@ -1057,7 +1083,7 @@ public class FlutterViewTest {
 
   @Test
   @SuppressLint("PrivateApi")
-  @Config(sdk = Build.VERSION_CODES.P)
+  @Config(sdk = API_LEVELS.API_28)
   public void findViewByAccessibilityIdTraversal_returnsRootViewOnAndroid28() throws Exception {
     FlutterView flutterView = new FlutterView(ctx);
 
@@ -1068,7 +1094,7 @@ public class FlutterViewTest {
   }
 
   @Test
-  @Config(sdk = Build.VERSION_CODES.P)
+  @Config(sdk = API_LEVELS.API_28)
   @SuppressLint("PrivateApi")
   public void findViewByAccessibilityIdTraversal_returnsChildViewOnAndroid28() throws Exception {
     FlutterView flutterView = new FlutterView(ctx);
@@ -1085,7 +1111,7 @@ public class FlutterViewTest {
   }
 
   @Test
-  @Config(sdk = Build.VERSION_CODES.Q)
+  @Config(sdk = API_LEVELS.API_29)
   @SuppressLint("PrivateApi")
   public void findViewByAccessibilityIdTraversal_returnsRootViewOnAndroid29() throws Exception {
     FlutterView flutterView = new FlutterView(ctx);
@@ -1093,7 +1119,7 @@ public class FlutterViewTest {
     Method getAccessibilityViewIdMethod = View.class.getDeclaredMethod("getAccessibilityViewId");
     Integer accessibilityViewId = (Integer) getAccessibilityViewIdMethod.invoke(flutterView);
 
-    assertEquals(null, flutterView.findViewByAccessibilityIdTraversal(accessibilityViewId));
+    assertNull(flutterView.findViewByAccessibilityIdTraversal(accessibilityViewId));
   }
 
   @Test
@@ -1135,6 +1161,108 @@ public class FlutterViewTest {
     assertTrue(reportedShowPassword.get());
   }
 
+  @Test
+  public void itSendsUse24HourFormatToFrameworkOnAttach() {
+    // Setup test.
+    AtomicReference<Boolean> reportedUse24HourFormat = new AtomicReference<>();
+
+    FlutterView flutterView = new FlutterView(ctx);
+    FlutterEngine flutterEngine = spy(new FlutterEngine(ctx, mockFlutterLoader, mockFlutterJni));
+    Settings.System.putString(
+        flutterView.getContext().getContentResolver(), Settings.System.TIME_12_24, "24");
+
+    SettingsChannel fakeSettingsChannel = mock(SettingsChannel.class);
+    SettingsChannel.MessageBuilder fakeMessageBuilder = mock(SettingsChannel.MessageBuilder.class);
+    when(fakeMessageBuilder.setTextScaleFactor(any(Float.class))).thenReturn(fakeMessageBuilder);
+    when(fakeMessageBuilder.setDisplayMetrics(any(DisplayMetrics.class)))
+        .thenReturn(fakeMessageBuilder);
+    when(fakeMessageBuilder.setNativeSpellCheckServiceDefined(any(Boolean.class)))
+        .thenReturn(fakeMessageBuilder);
+    when(fakeMessageBuilder.setPlatformBrightness(any(SettingsChannel.PlatformBrightness.class)))
+        .thenReturn(fakeMessageBuilder);
+    when(fakeMessageBuilder.setBrieflyShowPassword(any(Boolean.class)))
+        .thenReturn(fakeMessageBuilder);
+    when(fakeMessageBuilder.setUse24HourFormat(any(Boolean.class)))
+        .thenAnswer(
+            new Answer<SettingsChannel.MessageBuilder>() {
+              @Override
+              public SettingsChannel.MessageBuilder answer(InvocationOnMock invocation)
+                  throws Throwable {
+                reportedUse24HourFormat.set((Boolean) invocation.getArguments()[0]);
+                return fakeMessageBuilder;
+              }
+            });
+    when(fakeSettingsChannel.startMessage()).thenReturn(fakeMessageBuilder);
+    when(flutterEngine.getSettingsChannel()).thenReturn(fakeSettingsChannel);
+
+    flutterView.attachToFlutterEngine(flutterEngine);
+
+    // Verify results.
+    assertTrue(reportedUse24HourFormat.get());
+    verify(fakeMessageBuilder).send();
+  }
+
+  @Test
+  public void itSendsUse24HourFormatToFrameworkOnSystemSettingsChange() {
+    // Setup test.
+    AtomicReference<Boolean> reportedUse24HourFormat = new AtomicReference<>();
+
+    FlutterView flutterView = new FlutterView(ctx);
+    FlutterEngine flutterEngine = spy(new FlutterEngine(ctx, mockFlutterLoader, mockFlutterJni));
+    ContentResolver contentResolver = flutterView.getContext().getContentResolver();
+    Settings.System.putString(contentResolver, Settings.System.TIME_12_24, "12");
+
+    SettingsChannel fakeSettingsChannel = mock(SettingsChannel.class);
+    SettingsChannel.MessageBuilder fakeMessageBuilder = mock(SettingsChannel.MessageBuilder.class);
+    when(fakeMessageBuilder.setTextScaleFactor(any(Float.class))).thenReturn(fakeMessageBuilder);
+    when(fakeMessageBuilder.setDisplayMetrics(any(DisplayMetrics.class)))
+        .thenReturn(fakeMessageBuilder);
+    when(fakeMessageBuilder.setNativeSpellCheckServiceDefined(any(Boolean.class)))
+        .thenReturn(fakeMessageBuilder);
+    when(fakeMessageBuilder.setPlatformBrightness(any(SettingsChannel.PlatformBrightness.class)))
+        .thenReturn(fakeMessageBuilder);
+    when(fakeMessageBuilder.setBrieflyShowPassword(any(Boolean.class)))
+        .thenReturn(fakeMessageBuilder);
+    when(fakeMessageBuilder.setUse24HourFormat(any(Boolean.class)))
+        .thenAnswer(
+            new Answer<SettingsChannel.MessageBuilder>() {
+              @Override
+              public SettingsChannel.MessageBuilder answer(InvocationOnMock invocation)
+                  throws Throwable {
+                reportedUse24HourFormat.set((Boolean) invocation.getArguments()[0]);
+                return fakeMessageBuilder;
+              }
+            });
+    when(fakeSettingsChannel.startMessage()).thenReturn(fakeMessageBuilder);
+    when(flutterEngine.getSettingsChannel()).thenReturn(fakeSettingsChannel);
+
+    Uri time1224Uri = Settings.System.getUriFor(Settings.System.TIME_12_24);
+    ShadowContentResolver shadowContentResolver = Shadow.extract(contentResolver);
+    assertTrue(shadowContentResolver.getContentObservers(time1224Uri).isEmpty());
+
+    flutterView.attachToFlutterEngine(flutterEngine);
+    assertFalse(reportedUse24HourFormat.get());
+    assertFalse(shadowContentResolver.getContentObservers(time1224Uri).isEmpty());
+
+    // Switch to 24-hour format; Settings.System.putString notifies registered observers through
+    // ContentResolver.
+    Settings.System.putString(contentResolver, Settings.System.TIME_12_24, "24");
+    shadowOf(Looper.getMainLooper()).idle();
+
+    assertTrue(reportedUse24HourFormat.get());
+    verify(fakeMessageBuilder, times(2)).send();
+
+    flutterView.detachFromFlutterEngine();
+    assertTrue(shadowContentResolver.getContentObservers(time1224Uri).isEmpty());
+
+    // Subsequent changes after detach should not dispatch updates.
+    Settings.System.putString(contentResolver, Settings.System.TIME_12_24, "12");
+    shadowOf(Looper.getMainLooper()).idle();
+
+    assertTrue(reportedUse24HourFormat.get());
+    verify(fakeMessageBuilder, times(2)).send();
+  }
+
   public void ViewportMetrics_initializedPhysicalTouchSlop() {
     FlutterView flutterView = new FlutterView(ctx);
     FlutterEngine flutterEngine = spy(new FlutterEngine(ctx, mockFlutterLoader, mockFlutterJni));
@@ -1153,7 +1281,7 @@ public class FlutterViewTest {
   // set to -1 values, so it is clear if the wrong algorithm is used.
   @Test
   @TargetApi(30)
-  @Config(sdk = 30)
+  @Config(sdk = API_LEVELS.API_30)
   public void setPaddingTopToZeroForFullscreenMode() {
     FlutterView flutterView = new FlutterView(ctx);
     FlutterEngine flutterEngine = spy(new FlutterEngine(ctx, mockFlutterLoader, mockFlutterJni));
@@ -1190,7 +1318,7 @@ public class FlutterViewTest {
   @Test
   @TargetApi(28)
   @Config(
-      sdk = 28,
+      sdk = API_LEVELS.API_28,
       shadows = {
         FlutterViewTest.ShadowFullscreenView.class,
       })
@@ -1229,6 +1357,52 @@ public class FlutterViewTest {
     // Verify.
     verify(flutterRenderer, times(1)).setViewportMetrics(viewportMetricsCaptor.capture());
     validateViewportMetricPadding(viewportMetricsCaptor, 100, 0, 100, 0);
+  }
+
+  @Test
+  @TargetApi(31)
+  @Config(minSdk = API_LEVELS.API_31)
+  public void itSetsDisplayCornerRadii() {
+    FlutterView flutterView = new FlutterView(ctx);
+    FlutterEngine flutterEngine = spy(new FlutterEngine(ctx, mockFlutterLoader, mockFlutterJni));
+    FlutterRenderer flutterRenderer = spy(new FlutterRenderer(mockFlutterJni));
+    when(flutterEngine.getRenderer()).thenReturn(flutterRenderer);
+
+    // When the new FlutterView is attached to the engine without any system insets, the corner
+    // radii default to -1.
+    flutterView.attachToFlutterEngine(flutterEngine);
+    ArgumentCaptor<FlutterRenderer.ViewportMetrics> viewportMetricsCaptor =
+        ArgumentCaptor.forClass(FlutterRenderer.ViewportMetrics.class);
+    verify(flutterRenderer).setViewportMetrics(viewportMetricsCaptor.capture());
+    assertEquals(-1, viewportMetricsCaptor.getValue().displayCornerRadiusTopLeft);
+    assertEquals(-1, viewportMetricsCaptor.getValue().displayCornerRadiusTopRight);
+    assertEquals(-1, viewportMetricsCaptor.getValue().displayCornerRadiusBottomRight);
+    assertEquals(-1, viewportMetricsCaptor.getValue().displayCornerRadiusBottomLeft);
+
+    // Simulate the system applying a window inset.
+    WindowInsets windowInsets =
+        new WindowInsets.Builder()
+            .setRoundedCorner(
+                RoundedCorner.POSITION_TOP_LEFT,
+                new RoundedCorner(RoundedCorner.POSITION_TOP_LEFT, 1, 1, 1))
+            .setRoundedCorner(
+                RoundedCorner.POSITION_TOP_RIGHT,
+                new RoundedCorner(RoundedCorner.POSITION_TOP_RIGHT, 2, 2, 2))
+            .setRoundedCorner(
+                RoundedCorner.POSITION_BOTTOM_RIGHT,
+                new RoundedCorner(RoundedCorner.POSITION_BOTTOM_RIGHT, 3, 3, 3))
+            .setRoundedCorner(
+                RoundedCorner.POSITION_BOTTOM_LEFT,
+                new RoundedCorner(RoundedCorner.POSITION_BOTTOM_LEFT, 4, 4, 4))
+            .build();
+    flutterView.onApplyWindowInsets(windowInsets);
+
+    // Verify.
+    verify(flutterRenderer, times(3)).setViewportMetrics(viewportMetricsCaptor.capture());
+    assertEquals(1, viewportMetricsCaptor.getValue().displayCornerRadiusTopLeft);
+    assertEquals(2, viewportMetricsCaptor.getValue().displayCornerRadiusTopRight);
+    assertEquals(3, viewportMetricsCaptor.getValue().displayCornerRadiusBottomRight);
+    assertEquals(4, viewportMetricsCaptor.getValue().displayCornerRadiusBottomLeft);
   }
 
   // TODO(mattcarroll): turn this into an e2e test. GitHub #42990
@@ -1330,10 +1504,49 @@ public class FlutterViewTest {
     assertEquals(SettingsChannel.PlatformBrightness.light, reportedBrightness.get());
   }
 
+  @Test
+  public void onMeasure_whenWrapContent_sendsCorrectViewportMetrics() {
+    FlutterSurfaceView flutterSurfaceView = spy(new FlutterSurfaceView(ctx));
+    FlutterView flutterView = new FlutterView(ctx, flutterSurfaceView);
+    flutterView.isContentSizingEnabled = true;
+    FlutterEngine flutterEngine = spy(new FlutterEngine(ctx, mockFlutterLoader, mockFlutterJni));
+    FlutterRenderer flutterRenderer = spy(new FlutterRenderer(mockFlutterJni));
+    when(flutterEngine.getRenderer()).thenReturn(flutterRenderer);
+    flutterView.onMeasure(
+        View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+        View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+
+    flutterView.onSizeChanged(1, 1, 0, 0);
+    flutterView.attachToFlutterEngine(flutterEngine);
+
+    ArgumentCaptor<FlutterRenderer.ViewportMetrics> viewportMetricsCaptor =
+        ArgumentCaptor.forClass(FlutterRenderer.ViewportMetrics.class);
+    verify(flutterRenderer, times(1)).setViewportMetrics(viewportMetricsCaptor.capture());
+    FlutterRenderer.ViewportMetrics metrics = viewportMetricsCaptor.getValue();
+    assertEquals(0, metrics.minWidth);
+    assertEquals(FlutterView.CONTENT_SIZING_MAX, metrics.maxWidth);
+    assertEquals(0, metrics.minHeight);
+    assertEquals(FlutterView.CONTENT_SIZING_MAX, metrics.maxHeight);
+  }
+
+  @Test
+  public void resizeEngineView_resizesTheSurfaceView() {
+    FlutterSurfaceView flutterSurfaceView = spy(new FlutterSurfaceView(ctx));
+    FlutterView flutterView = new FlutterView(ctx, flutterSurfaceView);
+    FlutterEngine flutterEngine = spy(new FlutterEngine(ctx, mockFlutterLoader, mockFlutterJni));
+    FlutterRenderer flutterRenderer = spy(new FlutterRenderer(mockFlutterJni));
+    when(flutterEngine.getRenderer()).thenReturn(flutterRenderer);
+    flutterView.attachToFlutterEngine(flutterEngine);
+
+    clearInvocations(flutterSurfaceView);
+    flutterView.flutterUiResizeListener.resizeEngineView(100, 200);
+    verify(flutterSurfaceView, times(1)).setLayoutParams(any());
+  }
+
   @SuppressWarnings("deprecation")
   private void setExpectedDisplayRotation(int rotation) {
     ShadowDisplay myDisplay =
-        Shadows.shadowOf(
+        Shadow.extract(
             ((DisplayManager) ctx.getSystemService(Context.DISPLAY_SERVICE)).getDisplay(0));
     myDisplay.setRotation(rotation);
   }
@@ -1404,5 +1617,33 @@ public class FlutterViewTest {
     public int getWindowSystemUiVisibility() {
       return View.SYSTEM_UI_FLAG_FULLSCREEN;
     }
+  }
+
+  /**
+   * Test that autofill methods do nothing when TextInputPlugin is null. This verifies that no
+   * NullPointerException is thrown and the plugin methods are not called.
+   */
+  @Test
+  public void autofill_doesNothingWhenTextInputPluginIsNull() throws Exception {
+    // Setup: Create FlutterView without attaching to engine
+    // This simulates the case where textInputPlugin is null (e.g., when
+    // attachToEngineAutomatically is false)
+    FlutterView flutterView = new FlutterView(ctx);
+
+    // Verify textInputPlugin is null (not initialized)
+    Field textInputPluginField = FlutterView.class.getDeclaredField("textInputPlugin");
+    textInputPluginField.setAccessible(true);
+    assertNull(textInputPluginField.get(flutterView));
+
+    // Test onProvideAutofillVirtualStructure - should not throw NPE
+    ViewStructure structure = mock(ViewStructure.class);
+    int flags = 0;
+    flutterView.onProvideAutofillVirtualStructure(structure, flags);
+    // No exception should be thrown
+
+    // Test autofill - should not throw NPE
+    SparseArray<AutofillValue> values = mock(SparseArray.class);
+    flutterView.autofill(values);
+    // No exception should be thrown
   }
 }

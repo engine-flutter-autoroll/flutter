@@ -16,10 +16,11 @@ namespace testing {
 class MockDirectManipulationOwner : public DirectManipulationOwner {
  public:
   explicit MockDirectManipulationOwner(FlutterWindow* window)
-      : DirectManipulationOwner(window){};
+      : DirectManipulationOwner(window) {};
   virtual ~MockDirectManipulationOwner() = default;
 
   MOCK_METHOD(void, SetContact, (UINT contact_id), (override));
+  MOCK_METHOD(void, Update, (), (override));
 
  private:
   FML_DISALLOW_COPY_AND_ASSIGN(MockDirectManipulationOwner);

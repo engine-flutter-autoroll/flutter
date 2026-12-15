@@ -17,10 +17,8 @@
                 "--unoptimized",
                 "--prebuilt-dart-sdk",
                 "--asan",
-                "--lsan",
                 "--dart-debug",
-                "--rbe",
-                "--no-goma"
+                "--rbe"
             ],
             "name": "ci/host_debug_unopt",
             "description": "Builds a debug mode unopt Linux engine. Builds and runs many tests and lints.",
@@ -29,7 +27,7 @@
                 "targets": [
                     "flutter/tools/font_subset",
                     "flutter:unittests",
-                    "flutter/build/dart:copy_dart_sdk",
+                    "flutter/build/dart:dart_sdk",
                     "flutter/shell/platform/common/client_wrapper:client_wrapper_unittests",
                     "flutter/shell/platform/common:common_cpp_core_unittests",
                     "flutter/shell/platform/common:common_cpp_unittests",
@@ -61,7 +59,6 @@
                     "name": "test: Host_Tests_for_host_debug_unopt",
                     "script": "flutter/testing/run_tests.py",
                     "parameters": [
-                        "--quiet",
                         "--logs-dir",
                         "${FLUTTER_LOGS_DIR}",
                         "--variant",
@@ -82,11 +79,11 @@
                 },
                 {
                     "language": "dart",
-                    "name": "test: observatory and service protocol",
-                    "script": "flutter/shell/testing/observatory/test.dart",
+                    "name": "test: service protocol",
+                    "script": "flutter/shell/testing/vm_service/test.dart",
                     "parameters": [
                         "out/ci/host_debug_unopt/flutter_tester",
-                        "flutter/shell/testing/observatory/empty_main.dart"
+                        "flutter/shell/testing/vm_service/empty_main.dart"
                     ]
                 },
                 {
@@ -103,7 +100,8 @@
                     "language": "python3",
                     "script": "flutter/tools/gn_test.py"
                 }
-            ]
+            ],
+            "timeout": 120
         },
         {
             "archives": [],
@@ -114,7 +112,6 @@
             ],
             "gclient_variables": {
                 "download_android_deps": false,
-                "download_jdk": false,
                 "use_rbe": true
             },
             "gn": [
@@ -125,7 +122,6 @@
                 "--target-dir",
                 "ci/host_debug_unopt_impeller_tests",
                 "--rbe",
-                "--no-goma",
                 "--use-glfw-swiftshader"
             ],
             "name": "ci/host_debug_unopt_impeller_tests",
@@ -149,6 +145,18 @@
                         "impeller",
                         "--engine-capture-core-dump"
                     ]
+                },
+                {
+                    "language": "python3",
+                    "name": "Impeller Vulkan synchronization validation tests",
+                    "script": "flutter/testing/run_tests.py",
+                    "parameters": [
+                        "--variant",
+                        "ci/host_debug_unopt_impeller_tests",
+                        "--type",
+                        "impeller-vulkan-sync-validation",
+                        "--engine-capture-core-dump"
+                    ]
                 }
             ]
         },
@@ -168,8 +176,7 @@
                 "--target-dir",
                 "ci/android_embedder_debug_unopt",
                 "--unoptimized",
-                "--rbe",
-                "--no-goma"
+                "--rbe"
             ],
             "name": "ci/android_embedder_debug_unopt",
             "description": "Builds embedder artifacts targeting 32-bit arm Android.",
@@ -196,8 +203,7 @@
                 "--android-cpu=arm64",
                 "--no-lto",
                 "--enable-vulkan-validation-layers",
-                "--rbe",
-                "--no-goma"
+                "--rbe"
             ],
             "name": "ci/android_debug_arm64_validation_layers",
             "description": "Builds a debug mode engine targeting 64-bit arm Android with Vulkan validation layers.",
@@ -228,8 +234,7 @@
                 "ci/android_debug_unopt",
                 "--android",
                 "--unoptimized",
-                "--rbe",
-                "--no-goma"
+                "--rbe"
             ],
             "name": "ci/android_debug_unopt",
             "description": "Builds a debug mode unopt engine targeting 32-bit arm Android. Runs host-side Java unit tests and malioc.",
@@ -237,8 +242,7 @@
                 "config": "ci/android_debug_unopt",
                 "targets": [
                     "flutter/impeller",
-                    "flutter/shell/platform/android:android_jar",
-                    "flutter/shell/platform/android:robolectric_tests"
+                    "flutter/shell/platform/android:android_jar"
                 ]
             },
             "tests": [
@@ -281,12 +285,44 @@
             },
             "gn": [
                 "--target-dir",
+                "ci/host_release_licenses",
+                "--runtime-mode",
+                "release",
+                "--no-lto",
+                "--rbe"
+            ],
+            "name": "ci/host_release_licenses",
+            "description": "Runs the license_cpp script.",
+            "ninja": {
+                "config": "ci/host_release_licenses",
+                "targets": [
+                    "flutter/tools/licenses_cpp",
+                    "flutter/tools/licenses_cpp:licenses_cpp_testrunner"
+                ]
+            },
+            "tests": [
+                {
+                    "name": "Run license_cpp unittests",
+                    "script": "out/ci/host_release_licenses/licenses_cpp_testrunner"
+                }
+            ]
+        },
+        {
+            "cas_archive": false,
+            "drone_dimensions": [
+                "device_type=none",
+                "os=Linux"
+            ],
+            "gclient_variables": {
+                "use_rbe": true
+            },
+            "gn": [
+                "--target-dir",
                 "ci/android_debug_test",
                 "--android",
                 "--android-cpu=arm",
                 "--no-lto",
-                "--rbe",
-                "--no-goma"
+                "--rbe"
             ],
             "name": "ci/android_debug_test",
             "description": "Produces debug mode artifacts to target 32-bit arm Android from a Linux host.",
@@ -297,8 +333,7 @@
                     "flutter/sky/dist:zip_old_location",
                     "flutter/lib/gpu/dist:zip_old_location",
                     "flutter/shell/platform/android:embedding_jars",
-                    "flutter/shell/platform/android:abi_jars",
-                    "flutter/shell/platform/android:robolectric_tests"
+                    "flutter/shell/platform/android:abi_jars"
                 ]
             },
             "tests": [
@@ -326,7 +361,6 @@
             ],
             "gclient_variables": {
                 "download_android_deps": false,
-                "download_jdk": false,
                 "use_rbe": true
             },
             "gn": [
@@ -336,8 +370,8 @@
                 "debug",
                 "--no-prebuilt-dart-sdk",
                 "--build-embedder-examples",
-                "--rbe",
-                "--no-goma"
+                "--no-lto",
+                "--rbe"
             ],
             "name": "ci/host_debug_no_prebuilt_dart_sdk",
             "description": "Produces debug mode Linux host-side tooling for Linux without use of prebuilt dart sdk artifacts.",

@@ -75,12 +75,16 @@ public class PlatformViewsChannel {
             case "synchronizeToNativeViewHierarchy":
               synchronizeToNativeViewHierarchy(call, result);
               break;
+            case "rejectGesture":
+              rejectGesture(call, result);
+              break;
             default:
               result.notImplemented();
           }
         }
 
         private void create(@NonNull MethodCall call, @NonNull MethodChannel.Result result) {
+
           final Map<String, Object> createArgs = call.arguments();
           // TODO(egarciad): Remove the "hybrid" case.
           final boolean usesPlatformViewLayer =
@@ -89,18 +93,27 @@ public class PlatformViewsChannel {
               createArgs.containsKey("params")
                   ? ByteBuffer.wrap((byte[]) createArgs.get("params"))
                   : null;
+
           try {
-            if (usesPlatformViewLayer) {
+            if (handler.isHcppEnabled()) {
+              Log.i(TAG, "Using HCPP platform view rendering strategy.");
               final PlatformViewCreationRequest request =
-                  new PlatformViewCreationRequest(
+                  PlatformViewCreationRequest.createHCPPRequest(
                       (int) createArgs.get("id"),
                       (String) createArgs.get("viewType"),
-                      0,
-                      0,
-                      0,
-                      0,
                       (int) createArgs.get("direction"),
-                      PlatformViewCreationRequest.RequestedDisplayMode.HYBRID_ONLY,
+                      additionalParams);
+              handler.createPlatformViewHcpp(request);
+              result.success(null);
+              return;
+            }
+            Log.i(TAG, "Using legacy platform view rendering strategy.");
+            if (usesPlatformViewLayer) {
+              final PlatformViewCreationRequest request =
+                  PlatformViewCreationRequest.createHybridCompositionRequest(
+                      (int) createArgs.get("id"),
+                      (String) createArgs.get("viewType"),
+                      (int) createArgs.get("direction"),
                       additionalParams);
               handler.createForPlatformViewLayer(request);
               result.success(null);
@@ -108,14 +121,8 @@ public class PlatformViewsChannel {
               final boolean hybridFallback =
                   createArgs.containsKey("hybridFallback")
                       && (boolean) createArgs.get("hybridFallback");
-              final PlatformViewCreationRequest.RequestedDisplayMode displayMode =
-                  hybridFallback
-                      ? PlatformViewCreationRequest.RequestedDisplayMode
-                          .TEXTURE_WITH_HYBRID_FALLBACK
-                      : PlatformViewCreationRequest.RequestedDisplayMode
-                          .TEXTURE_WITH_VIRTUAL_FALLBACK;
               final PlatformViewCreationRequest request =
-                  new PlatformViewCreationRequest(
+                  PlatformViewCreationRequest.createTLHCWithFallbackRequest(
                       (int) createArgs.get("id"),
                       (String) createArgs.get("viewType"),
                       createArgs.containsKey("top") ? (double) createArgs.get("top") : 0.0,
@@ -123,7 +130,7 @@ public class PlatformViewsChannel {
                       (double) createArgs.get("width"),
                       (double) createArgs.get("height"),
                       (int) createArgs.get("direction"),
-                      displayMode,
+                      hybridFallback,
                       additionalParams);
               long textureId = handler.createForTextureLayer(request);
               if (textureId == PlatformViewsHandler.NON_TEXTURE_FALLBACK) {
@@ -169,8 +176,8 @@ public class PlatformViewsChannel {
                     result.error("error", "Failed to resize the platform view", null);
                   } else {
                     final Map<String, Object> response = new HashMap<>();
-                    response.put("width", (double) bufferSize.width);
-                    response.put("height", (double) bufferSize.height);
+                    response.put("width", bufferSize.width);
+                    response.put("height", bufferSize.height);
                     result.success(response);
                   }
                 });
@@ -254,6 +261,19 @@ public class PlatformViewsChannel {
             result.error("error", detailedExceptionString(exception), null);
           }
         }
+
+        private void rejectGesture(@NonNull MethodCall call, @NonNull MethodChannel.Result result) {
+          final Map<String, Object> args = call.arguments();
+          final int viewId = (int) args.get("id");
+          final Number gestureIdNumber = (Number) args.get("gestureId");
+          final long gestureId = gestureIdNumber != null ? gestureIdNumber.longValue() : 0;
+          try {
+            handler.onRejectGesture(viewId, gestureId);
+            result.success(null);
+          } catch (IllegalStateException exception) {
+            result.error("error", detailedExceptionString(exception), null);
+          }
+        }
       };
 
   /**
@@ -293,7 +313,7 @@ public class PlatformViewsChannel {
      * This can only be returned if the {@code PlatformViewCreationRequest} sets
      * {@code TEXTURE_WITH_HYBRID_FALLBACK} as the requested display mode.
      */
-    static final long NON_TEXTURE_FALLBACK = -2;
+    long NON_TEXTURE_FALLBACK = -2;
 
     /**
      * The Flutter application would like to display a new Android {@code View}, i.e., platform
@@ -305,6 +325,11 @@ public class PlatformViewsChannel {
      * @param request The metadata sent from the framework.
      */
     void createForPlatformViewLayer(@NonNull PlatformViewCreationRequest request);
+
+    /** Returns true if creation of HC++ platform views is currently supported. */
+    boolean isHcppEnabled();
+
+    void createPlatformViewHcpp(@NonNull PlatformViewCreationRequest request);
 
     /**
      * The Flutter application would like to display a new Android {@code View}, i.e., platform
@@ -361,94 +386,17 @@ public class PlatformViewsChannel {
      * to true.
      */
     void synchronizeToNativeViewHierarchy(boolean yes);
-  }
-
-  /** Request sent from Flutter to create a new platform view. */
-  public static class PlatformViewCreationRequest {
-    /** Platform view display modes that can be requested at creation time. */
-    public enum RequestedDisplayMode {
-      /** Use Texture Layer if possible, falling back to Virtual Display if not. */
-      TEXTURE_WITH_VIRTUAL_FALLBACK,
-      /** Use Texture Layer if possible, falling back to Hybrid Composition if not. */
-      TEXTURE_WITH_HYBRID_FALLBACK,
-      /** Use Hybrid Composition in all cases. */
-      HYBRID_ONLY,
-    }
-
-    /** The ID of the platform view as seen by the Flutter side. */
-    public final int viewId;
-
-    /** The type of Android {@code View} to create for this platform view. */
-    @NonNull public final String viewType;
-
-    /** The density independent width to display the platform view. */
-    public final double logicalWidth;
-
-    /** The density independent height to display the platform view. */
-    public final double logicalHeight;
-
-    /** The density independent top position to display the platform view. */
-    public final double logicalTop;
-
-    /** The density independent left position to display the platform view. */
-    public final double logicalLeft;
 
     /**
-     * The layout direction of the new platform view.
+     * Flutter has won the gesture arena and rejected the platform view.
      *
-     * <p>See {@link android.view.View#LAYOUT_DIRECTION_LTR} and {@link
-     * android.view.View#LAYOUT_DIRECTION_RTL}
+     * @param viewId The ID of the platform view that lost the gesture.
+     * @param gestureId The identifier (motionEventId / embedderId) of the specific gesture that was
+     *     won by Flutter. If non-zero, this corresponds to the MotionEvent tracked by
+     *     MotionEventTracker. If non-matching or zero, embedders safely fall back to standard
+     *     buffered dispatch.
      */
-    public final int direction;
-
-    public final RequestedDisplayMode displayMode;
-
-    /** Custom parameters that are unique to the desired platform view. */
-    @Nullable public final ByteBuffer params;
-
-    /** Creates a request to construct a platform view. */
-    public PlatformViewCreationRequest(
-        int viewId,
-        @NonNull String viewType,
-        double logicalTop,
-        double logicalLeft,
-        double logicalWidth,
-        double logicalHeight,
-        int direction,
-        @Nullable ByteBuffer params) {
-      this(
-          viewId,
-          viewType,
-          logicalTop,
-          logicalLeft,
-          logicalWidth,
-          logicalHeight,
-          direction,
-          RequestedDisplayMode.TEXTURE_WITH_VIRTUAL_FALLBACK,
-          params);
-    }
-
-    /** Creates a request to construct a platform view with the given display mode. */
-    public PlatformViewCreationRequest(
-        int viewId,
-        @NonNull String viewType,
-        double logicalTop,
-        double logicalLeft,
-        double logicalWidth,
-        double logicalHeight,
-        int direction,
-        RequestedDisplayMode displayMode,
-        @Nullable ByteBuffer params) {
-      this.viewId = viewId;
-      this.viewType = viewType;
-      this.logicalTop = logicalTop;
-      this.logicalLeft = logicalLeft;
-      this.logicalWidth = logicalWidth;
-      this.logicalHeight = logicalHeight;
-      this.direction = direction;
-      this.displayMode = displayMode;
-      this.params = params;
-    }
+    default void onRejectGesture(int viewId, long gestureId) {}
   }
 
   /** Request sent from Flutter to resize a platform view. */
@@ -472,12 +420,12 @@ public class PlatformViewsChannel {
   /** The platform view buffer size. */
   public static class PlatformViewBufferSize {
     /** The width of the screen buffer. */
-    public final int width;
+    public final double width;
 
     /** The height of the screen buffer. */
-    public final int height;
+    public final double height;
 
-    public PlatformViewBufferSize(int width, int height) {
+    public PlatformViewBufferSize(double width, double height) {
       this.width = width;
       this.height = height;
     }
@@ -486,82 +434,5 @@ public class PlatformViewsChannel {
   /** Allows to notify when a platform view buffer has been resized. */
   public interface PlatformViewBufferResized {
     void run(@Nullable PlatformViewBufferSize bufferSize);
-  }
-
-  /** The state of a touch event in Flutter within a platform view. */
-  public static class PlatformViewTouch {
-    /** The ID of the platform view as seen by the Flutter side. */
-    public final int viewId;
-
-    /** The amount of time that the touch has been pressed. */
-    @NonNull public final Number downTime;
-    /** TODO(mattcarroll): javadoc */
-    @NonNull public final Number eventTime;
-
-    public final int action;
-    /** The number of pointers (e.g, fingers) involved in the touch event. */
-    public final int pointerCount;
-    /**
-     * Properties for each pointer, encoded in a raw format. Expected to be formatted as a
-     * List[List[Integer]], where each inner list has two items: - An id, at index 0, corresponding
-     * to {@link android.view.MotionEvent.PointerProperties#id} - A tool type, at index 1,
-     * corresponding to {@link android.view.MotionEvent.PointerProperties#toolType}.
-     */
-    @NonNull public final Object rawPointerPropertiesList;
-    /** Coordinates for each pointer, encoded in a raw format. */
-    @NonNull public final Object rawPointerCoords;
-    /** TODO(mattcarroll): javadoc */
-    public final int metaState;
-    /** TODO(mattcarroll): javadoc */
-    public final int buttonState;
-    /** Coordinate precision along the x-axis. */
-    public final float xPrecision;
-    /** Coordinate precision along the y-axis. */
-    public final float yPrecision;
-    /** TODO(mattcarroll): javadoc */
-    public final int deviceId;
-    /** TODO(mattcarroll): javadoc */
-    public final int edgeFlags;
-    /** TODO(mattcarroll): javadoc */
-    public final int source;
-    /** TODO(mattcarroll): javadoc */
-    public final int flags;
-    /** TODO(iskakaushik): javadoc */
-    public final long motionEventId;
-
-    public PlatformViewTouch(
-        int viewId,
-        @NonNull Number downTime,
-        @NonNull Number eventTime,
-        int action,
-        int pointerCount,
-        @NonNull Object rawPointerPropertiesList,
-        @NonNull Object rawPointerCoords,
-        int metaState,
-        int buttonState,
-        float xPrecision,
-        float yPrecision,
-        int deviceId,
-        int edgeFlags,
-        int source,
-        int flags,
-        long motionEventId) {
-      this.viewId = viewId;
-      this.downTime = downTime;
-      this.eventTime = eventTime;
-      this.action = action;
-      this.pointerCount = pointerCount;
-      this.rawPointerPropertiesList = rawPointerPropertiesList;
-      this.rawPointerCoords = rawPointerCoords;
-      this.metaState = metaState;
-      this.buttonState = buttonState;
-      this.xPrecision = xPrecision;
-      this.yPrecision = yPrecision;
-      this.deviceId = deviceId;
-      this.edgeFlags = edgeFlags;
-      this.source = source;
-      this.flags = flags;
-      this.motionEventId = motionEventId;
-    }
   }
 }

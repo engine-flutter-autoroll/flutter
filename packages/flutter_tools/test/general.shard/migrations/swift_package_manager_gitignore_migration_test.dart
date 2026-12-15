@@ -32,11 +32,8 @@ void main() {
       mockProject = FakeFlutterProject(fileSystem: memoryFileSystem);
     });
 
-    testWithoutContext('skipped if .gitignore file is missing', () {
-      final SwiftPackageManagerGitignoreMigration migration = SwiftPackageManagerGitignoreMigration(
-        mockProject,
-        testLogger,
-      );
+    test('skipped if .gitignore file is missing', () {
+      final migration = SwiftPackageManagerGitignoreMigration(mockProject, testLogger);
       migration.migrate();
       expect(gitignoreFile.existsSync(), isFalse);
 
@@ -47,17 +44,14 @@ void main() {
       expect(testLogger.warningText, isEmpty);
     });
 
-    testWithoutContext('skipped if nothing to migrate', () {
-      const String gitignoreFileContents = 'Nothing to migrate';
+    test('skipped if nothing to migrate', () {
+      const gitignoreFileContents = 'Nothing to migrate';
 
       gitignoreFile.writeAsStringSync(gitignoreFileContents);
 
       final DateTime updatedAt = gitignoreFile.lastModifiedSync();
 
-      final SwiftPackageManagerGitignoreMigration migration = SwiftPackageManagerGitignoreMigration(
-        mockProject,
-        testLogger,
-      );
+      final migration = SwiftPackageManagerGitignoreMigration(mockProject, testLogger);
       migration.migrate();
 
       expect(gitignoreFile.lastModifiedSync(), updatedAt);
@@ -65,8 +59,8 @@ void main() {
       expect(testLogger.warningText, isEmpty);
     });
 
-    testWithoutContext('skipped if already migrated', () {
-      const String gitignoreFileContents = '''
+    test('skipped if already migrated', () {
+      const gitignoreFileContents = '''
 .build/
 .swiftpm/
 ''';
@@ -75,10 +69,7 @@ void main() {
 
       final DateTime updatedAt = gitignoreFile.lastModifiedSync();
 
-      final SwiftPackageManagerGitignoreMigration migration = SwiftPackageManagerGitignoreMigration(
-        mockProject,
-        testLogger,
-      );
+      final migration = SwiftPackageManagerGitignoreMigration(mockProject, testLogger);
       migration.migrate();
 
       expect(gitignoreFile.lastModifiedSync(), updatedAt);
@@ -86,7 +77,7 @@ void main() {
       expect(testLogger.warningText, isEmpty);
     });
 
-    testWithoutContext('migrates project to ignore Swift Package Manager build directories', () {
+    test('migrates project to ignore Swift Package Manager build directories', () {
       gitignoreFile.writeAsStringSync(
         '.DS_Store\n'
         '.atom/\n'
@@ -96,10 +87,7 @@ void main() {
         'migrate_working_dir/\n',
       );
 
-      final SwiftPackageManagerGitignoreMigration migration = SwiftPackageManagerGitignoreMigration(
-        mockProject,
-        testLogger,
-      );
+      final migration = SwiftPackageManagerGitignoreMigration(mockProject, testLogger);
       migration.migrate();
 
       expect(

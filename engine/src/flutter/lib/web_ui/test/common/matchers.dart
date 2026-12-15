@@ -5,13 +5,12 @@
 /// Provides utilities for testing engine code.
 library matchers;
 
+import 'dart:js_interop';
 import 'dart:math' as math;
 
 import 'package:html/dom.dart' as html;
 import 'package:html/parser.dart' as html;
-
 import 'package:test/test.dart';
-
 import 'package:ui/src/engine.dart';
 import 'package:ui/ui.dart';
 
@@ -21,38 +20,6 @@ import 'package:ui/ui.dart';
 /// precision loss in calculations. Differences below this threshold are safe
 /// to disregard.
 const double precisionErrorTolerance = 1e-10;
-
-/// Enumerates all persisted surfaces in the tree rooted at [root].
-///
-/// If [root] is `null` returns all surfaces from the last rendered scene.
-///
-/// Surfaces are returned in a depth-first order.
-Iterable<PersistedSurface> enumerateSurfaces([PersistedSurface? root]) {
-  root ??= SurfaceSceneBuilder.debugLastFrameScene;
-  final List<PersistedSurface> surfaces = <PersistedSurface>[root!];
-
-  root.visitChildren((PersistedSurface surface) {
-    surfaces.addAll(enumerateSurfaces(surface));
-  });
-
-  return surfaces;
-}
-
-/// Enumerates all pictures nested under [root].
-///
-/// If [root] is `null` returns all pictures from the last rendered scene.
-Iterable<PersistedPicture> enumeratePictures([PersistedSurface? root]) {
-  root ??= SurfaceSceneBuilder.debugLastFrameScene;
-  return enumerateSurfaces(root).whereType<PersistedPicture>();
-}
-
-/// Enumerates all offset surfaces nested under [root].
-///
-/// If [root] is `null` returns all pictures from the last rendered scene.
-Iterable<PersistedOffset> enumerateOffsets([PersistedSurface? root]) {
-  root ??= SurfaceSceneBuilder.debugLastFrameScene;
-  return enumerateSurfaces(root).whereType<PersistedOffset>();
-}
 
 /// Computes the distance between two values.
 ///
@@ -110,7 +77,7 @@ double _rectDistance(Rect a, Rect b) {
 }
 
 double _sizeDistance(Size a, Size b) {
-  final Offset delta = (b - a) as Offset; // ignore: unnecessary_parenthesis
+  final delta = (b - a) as Offset;
   return delta.distance;
 }
 
@@ -238,13 +205,13 @@ Matcher hasHtml(String htmlPattern) {
   if (originalDom.children.isEmpty) {
     fail(
       'Test HTML pattern is empty.\n'
-      'The pattern must contain exacly one top-level element, but was: $htmlPattern',
+      'The pattern must contain exactly one top-level element, but was: $htmlPattern',
     );
   }
   if (originalDom.children.length > 1) {
     fail(
       'Test HTML pattern has more than one top-level element.\n'
-      'The pattern must contain exacly one top-level element, but was: $htmlPattern',
+      'The pattern must contain exactly one top-level element, but was: $htmlPattern',
     );
   }
   return HtmlPatternMatcher(originalDom.children.single);
@@ -290,23 +257,29 @@ class HtmlPatternMatcher extends Matcher {
   final html.Element pattern;
 
   @override
-  bool matches(final Object? object, Map<Object?, Object?> matchState) {
-    if (object is! DomElement) {
+  bool matches(Object? object, Map<Object?, Object?> matchState) {
+    // TODO(srujzs): Replace this with `!object.isJSAny` once we have that API
+    // in `dart:js_interop`.
+    // https://github.com/dart-lang/sdk/issues/56905
+    // ignore: invalid_runtime_check_with_js_interop_types
+    if (object is! JSAny || !object.isA<DomElement>()) {
       return false;
     }
 
-    final List<String> mismatches = <String>[];
+    final mismatches = <String>[];
     matchState['mismatches'] = mismatches;
 
-    final html.Element element = html.parseFragment(object.outerHTML).children.single;
-    matchElements(_Breadcrumbs.root, mismatches, element, pattern);
+    final html.Element element = html
+        .parseFragment((object as DomElement).outerHTML)
+        .children
+        .single;
+    _matchElements(_Breadcrumbs.root, mismatches, element, pattern);
     return mismatches.isEmpty;
   }
 
   static bool _areTagsEqual(html.Element a, html.Element b) {
-    const Map<String, String> synonyms = <String, String>{
+    const synonyms = <String, String>{
       'sem': 'flt-semantics',
-      'sem-c': 'flt-semantics-container',
       'sem-img': 'flt-semantics-img',
       'sem-tf': 'flt-semantics-text-field',
     };
@@ -325,7 +298,7 @@ class HtmlPatternMatcher extends Matcher {
     return aName == bName;
   }
 
-  void matchElements(
+  void _matchElements(
     _Breadcrumbs parent,
     List<String> mismatches,
     html.Element element,
@@ -342,24 +315,32 @@ class HtmlPatternMatcher extends Matcher {
       return;
     }
 
-    matchAttributes(breadcrumb, mismatches, element, pattern);
-    matchChildren(breadcrumb, mismatches, element, pattern);
+    _matchAttributes(breadcrumb, mismatches, element, pattern);
+    _matchChildren(breadcrumb, mismatches, element, pattern);
   }
 
-  void matchAttributes(
+  void _matchAttributes(
     _Breadcrumbs parent,
     List<String> mismatches,
     html.Element element,
     html.Element pattern,
   ) {
     for (final MapEntry<Object, String> attribute in pattern.attributes.entries) {
-      final String expectedName = attribute.key as String;
+      final (String expectedName, bool expectMissing) = _parseExpectedAttributeName(
+        attribute.key as String,
+      );
       final String expectedValue = attribute.value;
       final _Breadcrumbs breadcrumb = parent.attribute(expectedName);
 
       if (expectedName == 'style') {
         // Style is a complex attribute that deserves a special comparison algorithm.
-        matchStyle(parent, mismatches, element, pattern);
+        _matchStyle(parent, mismatches, element, pattern);
+      } else if (expectMissing) {
+        if (element.attributes.containsKey(expectedName)) {
+          mismatches.add(
+            '$breadcrumb: expected attribute $expectedName="${element.attributes[expectedName]}" to be missing but it was present.',
+          );
+        }
       } else {
         if (!element.attributes.containsKey(expectedName)) {
           mismatches.add('$breadcrumb: attribute $expectedName="$expectedValue" missing.');
@@ -376,8 +357,15 @@ class HtmlPatternMatcher extends Matcher {
     }
   }
 
+  (String name, bool expectMissing) _parseExpectedAttributeName(String attributeName) {
+    if (attributeName.endsWith('--missing')) {
+      return (attributeName.substring(0, attributeName.indexOf('--missing')), true);
+    }
+    return (attributeName, false);
+  }
+
   static Map<String, String> parseStyle(html.Element element) {
-    final Map<String, String> result = <String, String>{};
+    final result = <String, String>{};
 
     final String rawStyle = element.attributes['style']!;
     for (final String attribute in rawStyle.split(';')) {
@@ -390,7 +378,7 @@ class HtmlPatternMatcher extends Matcher {
     return result;
   }
 
-  void matchStyle(
+  void _matchStyle(
     _Breadcrumbs parent,
     List<String> mismatches,
     html.Element element,
@@ -419,8 +407,8 @@ class HtmlPatternMatcher extends Matcher {
   // `white-space: pre` white space does matter, but Flutter Web doesn't use
   // them, at least not in tests, so it's OK to ignore.
   List<html.Node> _cleanUpNodeList(html.NodeList nodeList) {
-    final List<html.Node> cleanNodes = <html.Node>[];
-    for (int i = 0; i < nodeList.length; i++) {
+    final cleanNodes = <html.Node>[];
+    for (var i = 0; i < nodeList.length; i++) {
       final html.Node node = nodeList[i];
       assert(
         node is html.Element || node is html.Text,
@@ -445,7 +433,7 @@ class HtmlPatternMatcher extends Matcher {
     return cleanNodes;
   }
 
-  void matchChildren(
+  void _matchChildren(
     _Breadcrumbs parent,
     List<String> mismatches,
     html.Element element,
@@ -461,12 +449,12 @@ class HtmlPatternMatcher extends Matcher {
       return;
     }
 
-    for (int i = 0; i < expectedChildNodes.length; i++) {
+    for (var i = 0; i < expectedChildNodes.length; i++) {
       final html.Node expectedChild = expectedChildNodes[i];
       final html.Node actualChild = actualChildNodes[i];
 
       if (expectedChild is html.Element && actualChild is html.Element) {
-        matchElements(parent, mismatches, actualChild, expectedChild);
+        _matchElements(parent, mismatches, actualChild, expectedChild);
       } else if (expectedChild is html.Text && actualChild is html.Text) {
         if (expectedChild.data != actualChild.data) {
           mismatches.add(
@@ -504,11 +492,25 @@ class HtmlPatternMatcher extends Matcher {
     mismatchDescription.add('${(object as DomElement).outerHTML!}\n\n');
     mismatchDescription.add('Specifically:\n');
 
-    final List<String> mismatches = matchState['mismatches']! as List<String>;
-    for (final String mismatch in mismatches) {
+    final mismatches = matchState['mismatches']! as List<String>;
+    for (final mismatch in mismatches) {
       mismatchDescription.add(' - $mismatch\n');
     }
 
     return mismatchDescription;
   }
+}
+
+Matcher listEqual(List<int> source, {int tolerance = 0}) {
+  return predicate((List<int> target) {
+    if (source.length != target.length) {
+      return false;
+    }
+    for (var i = 0; i < source.length; i += 1) {
+      if ((source[i] - target[i]).abs() > tolerance) {
+        return false;
+      }
+    }
+    return true;
+  }, source.toString());
 }

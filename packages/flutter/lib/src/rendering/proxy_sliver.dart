@@ -43,6 +43,14 @@ abstract class RenderProxySliver extends RenderSliver
   }
 
   @override
+  Rect get semanticBounds {
+    if (child != null) {
+      return child!.semanticBounds;
+    }
+    return super.semanticBounds;
+  }
+
+  @override
   void setupParentData(RenderObject child) {
     if (child.parentData is! SliverPhysicalParentData) {
       child.parentData = SliverPhysicalParentData();
@@ -86,7 +94,7 @@ abstract class RenderProxySliver extends RenderSliver
 
   @override
   void applyPaintTransform(RenderObject child, Matrix4 transform) {
-    final SliverPhysicalParentData childParentData = child.parentData! as SliverPhysicalParentData;
+    final childParentData = child.parentData! as SliverPhysicalParentData;
     childParentData.applyPaintTransform(transform);
   }
 }
@@ -107,11 +115,10 @@ class RenderSliverOpacity extends RenderProxySliver {
   /// The [opacity] argument must be between 0.0 and 1.0, inclusive.
   RenderSliverOpacity({
     double opacity = 1.0,
-    bool alwaysIncludeSemantics = false,
+    this._alwaysIncludeSemantics = false,
     RenderSliver? sliver,
   }) : assert(opacity >= 0.0 && opacity <= 1.0),
        _opacity = opacity,
-       _alwaysIncludeSemantics = alwaysIncludeSemantics,
        _alpha = ui.Color.getAlphaFromOpacity(opacity) {
     child = sliver;
   }
@@ -136,7 +143,7 @@ class RenderSliverOpacity extends RenderProxySliver {
       return;
     }
     final bool didNeedCompositing = alwaysNeedsCompositing;
-    final bool wasVisible = _alpha != 0;
+    final wasVisible = _alpha != 0;
     _opacity = value;
     _alpha = ui.Color.getAlphaFromOpacity(_opacity);
     if (didNeedCompositing != alwaysNeedsCompositing) {
@@ -214,20 +221,9 @@ class RenderSliverOpacity extends RenderProxySliver {
 /// collected.
 ///
 /// {@macro flutter.widgets.IgnorePointer.semantics}
-///
-/// {@macro flutter.widgets.IgnorePointer.ignoringSemantics}
 class RenderSliverIgnorePointer extends RenderProxySliver {
   /// Creates a render object that is invisible to hit testing.
-  RenderSliverIgnorePointer({
-    RenderSliver? sliver,
-    bool ignoring = true,
-    @Deprecated(
-      'Create a custom sliver ignore pointer widget instead. '
-      'This feature was deprecated after v3.8.0-12.0.pre.',
-    )
-    bool? ignoringSemantics,
-  }) : _ignoring = ignoring,
-       _ignoringSemantics = ignoringSemantics {
+  RenderSliverIgnorePointer({RenderSliver? sliver, this._ignoring = true}) {
     child = sliver;
   }
 
@@ -244,26 +240,6 @@ class RenderSliverIgnorePointer extends RenderProxySliver {
       return;
     }
     _ignoring = value;
-    if (ignoringSemantics == null) {
-      markNeedsSemanticsUpdate();
-    }
-  }
-
-  /// Whether the semantics of this render object is ignored when compiling the
-  /// semantics tree.
-  ///
-  /// {@macro flutter.widgets.IgnorePointer.ignoringSemantics}
-  @Deprecated(
-    'Create a custom sliver ignore pointer widget instead. '
-    'This feature was deprecated after v3.8.0-12.0.pre.',
-  )
-  bool? get ignoringSemantics => _ignoringSemantics;
-  bool? _ignoringSemantics;
-  set ignoringSemantics(bool? value) {
-    if (value == _ignoringSemantics) {
-      return;
-    }
-    _ignoringSemantics = value;
     markNeedsSemanticsUpdate();
   }
 
@@ -282,32 +258,15 @@ class RenderSliverIgnorePointer extends RenderProxySliver {
   }
 
   @override
-  void visitChildrenForSemantics(RenderObjectVisitor visitor) {
-    if (_ignoringSemantics ?? false) {
-      return;
-    }
-    super.visitChildrenForSemantics(visitor);
-  }
-
-  @override
   void describeSemanticsConfiguration(SemanticsConfiguration config) {
     super.describeSemanticsConfiguration(config);
-    // Do not block user interactions if _ignoringSemantics is false; otherwise,
-    // delegate to absorbing
-    config.isBlockingUserActions = ignoring && (_ignoringSemantics ?? true);
+    config.isBlockingUserActions = ignoring;
   }
 
   @override
   void debugFillProperties(DiagnosticPropertiesBuilder properties) {
     super.debugFillProperties(properties);
     properties.add(DiagnosticsProperty<bool>('ignoring', ignoring));
-    properties.add(
-      DiagnosticsProperty<bool>(
-        'ignoringSemantics',
-        ignoringSemantics,
-        description: ignoringSemantics == null ? null : 'implicitly $ignoringSemantics',
-      ),
-    );
   }
 }
 
@@ -316,7 +275,7 @@ class RenderSliverIgnorePointer extends RenderProxySliver {
 /// without taking any room in the parent.
 class RenderSliverOffstage extends RenderProxySliver {
   /// Creates an offstage render object.
-  RenderSliverOffstage({bool offstage = true, RenderSliver? sliver}) : _offstage = offstage {
+  RenderSliverOffstage({this._offstage = true, RenderSliver? sliver}) {
     child = sliver;
   }
 
@@ -470,6 +429,33 @@ class RenderSliverConstrainedCrossAxis extends RenderProxySliver {
     final SliverGeometry childLayoutGeometry = child!.geometry!;
     geometry = childLayoutGeometry.copyWith(
       crossAxisExtent: min(_maxExtent, constraints.crossAxisExtent),
+    );
+  }
+}
+
+/// Add annotations to the [SemanticsNode] for this subtree.
+class RenderSliverSemanticsAnnotations extends RenderProxySliver with SemanticsAnnotationsMixin {
+  /// Creates a render object that attaches a semantic annotation.
+  ///
+  /// If the [SemanticsProperties.attributedLabel] is not null, the [textDirection] must also not be null.
+  RenderSliverSemanticsAnnotations({
+    RenderSliver? child,
+    required SemanticsProperties properties,
+    bool container = false,
+    bool explicitChildNodes = false,
+    bool excludeSemantics = false,
+    bool blockUserActions = false,
+    Locale? localeForSubtree,
+    TextDirection? textDirection,
+  }) : super(child) {
+    initSemanticsAnnotations(
+      properties: properties,
+      container: container,
+      explicitChildNodes: explicitChildNodes,
+      excludeSemantics: excludeSemantics,
+      blockUserActions: blockUserActions,
+      localeForSubtree: localeForSubtree,
+      textDirection: textDirection,
     );
   }
 }

@@ -20,7 +20,7 @@ Future<void> main() async {
       await inDirectory(tempDir, () async {
         section('Test iOS module template');
 
-        final Directory moduleProjectDir = Directory(path.join(tempDir.path, 'hello_module'));
+        final moduleProjectDir = Directory(path.join(tempDir.path, 'hello_module'));
         await flutter(
           'create',
           options: <String>[
@@ -37,7 +37,7 @@ Future<void> main() async {
 
         section('Test app template');
 
-        final Directory projectDir = Directory(path.join(tempDir.path, 'hello_project'));
+        final projectDir = Directory(path.join(tempDir.path, 'hello_project'));
         await flutter(
           'create',
           options: <String>['--org', 'io.flutter.devicelab', 'hello_project'],
@@ -51,7 +51,8 @@ Future<void> main() async {
       return TaskResult.success(null);
     } on TaskResult catch (taskResult) {
       return taskResult;
-    } catch (e) {
+    } catch (e, stackTrace) {
+      print('Task exception stack trace:\n$stackTrace');
       return TaskResult.failure(e.toString());
     } finally {
       rmTree(tempDir);
@@ -62,7 +63,7 @@ Future<void> main() async {
 Future<void> _addPlugin(Directory projectDir) async {
   section('Add plugins');
 
-  final File pubspec = File(path.join(projectDir.path, 'pubspec.yaml'));
+  final pubspec = File(path.join(projectDir.path, 'pubspec.yaml'));
   String content = pubspec.readAsStringSync();
   content = content.replaceFirst(
     '\ndependencies:\n',
@@ -78,17 +79,18 @@ Future<void> _testBuildIosFramework(Directory projectDir, {bool isModule = false
   // This builds all build modes' frameworks by default
   section('Build iOS app');
 
-  const String outputDirectoryName = 'flutter-frameworks';
+  const outputDirectoryName = 'flutter-frameworks';
 
   await inDirectory(projectDir, () async {
     await flutter(
       'build',
       options: <String>[
         'ios-framework',
-        '--verbose',
         '--output=$outputDirectoryName',
         '--obfuscate',
         '--split-debug-info=symbols',
+        '--codesign-identity',
+        '-',
       ],
     );
   });
@@ -142,13 +144,13 @@ Future<void> _testBuildIosFramework(Directory projectDir, {bool isModule = false
 
   final String aotSymbols = await dumpSymbolTable(debugAppFrameworkPath);
 
-  if (aotSymbols.contains('architecture') || aotSymbols.contains('_kDartVmSnapshot')) {
+  if (aotSymbols.contains('architecture') || aotSymbols.contains('_kDartSnapshot')) {
     throw TaskResult.failure('Debug App.framework contains AOT');
   }
 
   section('Check profile, release builds has Dart AOT dylib');
 
-  for (final String mode in <String>['Profile', 'Release']) {
+  for (final mode in <String>['Profile', 'Release']) {
     final String appFrameworkPath = path.join(
       outputPath,
       mode,
@@ -162,7 +164,7 @@ Future<void> _testBuildIosFramework(Directory projectDir, {bool isModule = false
 
     final String aotSymbols = await dumpSymbolTable(appFrameworkPath);
 
-    if (!aotSymbols.contains('_kDartVmSnapshot')) {
+    if (!aotSymbols.contains('_kDartSnapshot')) {
       throw TaskResult.failure('$mode App.framework missing Dart AOT');
     }
 
@@ -215,7 +217,7 @@ Future<void> _testBuildIosFramework(Directory projectDir, {bool isModule = false
 
   section("Check all modes' engine dylib");
 
-  for (final String mode in <String>['Debug', 'Profile', 'Release']) {
+  for (final mode in <String>['Debug', 'Profile', 'Release']) {
     checkFileExists(
       path.join(
         outputPath,
@@ -253,7 +255,7 @@ Future<void> _testBuildIosFramework(Directory projectDir, {bool isModule = false
 
   section('Check all modes have plugins');
 
-  for (final String mode in <String>['Debug', 'Profile', 'Release']) {
+  for (final mode in <String>['Debug', 'Profile', 'Release']) {
     final String pluginFrameworkPath = path.join(
       outputPath,
       mode,
@@ -337,7 +339,7 @@ Future<void> _testBuildIosFramework(Directory projectDir, {bool isModule = false
 
   section('Check all modes have generated plugin registrant');
 
-  for (final String mode in <String>['Debug', 'Profile', 'Release']) {
+  for (final mode in <String>['Debug', 'Profile', 'Release']) {
     if (!isModule) {
       continue;
     }
@@ -374,10 +376,22 @@ Future<void> _testBuildIosFramework(Directory projectDir, {bool isModule = false
     checkFileExists(simulatorHeaderPath);
   }
 
+  section('Check all XCFrameworks are codesigned');
+  for (final mode in <String>['Debug', 'Profile', 'Release']) {
+    final String modePath = path.join(outputPath, mode);
+    await _checkCodeSignature(path.join(modePath, 'Flutter.xcframework'));
+    await _checkCodeSignature(path.join(modePath, 'App.xcframework'));
+    await _checkCodeSignature(path.join(modePath, 'connectivity.xcframework'));
+    await _checkCodeSignature(path.join(modePath, 'Reachability.xcframework'));
+    if (isModule) {
+      await _checkCodeSignature(path.join(modePath, 'FlutterPluginRegistrant.xcframework'));
+    }
+  }
+
   // This builds all build modes' frameworks by default
   section('Build podspec and static plugins');
 
-  const String cocoapodsOutputDirectoryName = 'flutter-frameworks-cocoapods';
+  const cocoapodsOutputDirectoryName = 'flutter-frameworks-cocoapods';
 
   await inDirectory(projectDir, () async {
     await flutter(
@@ -388,12 +402,13 @@ Future<void> _testBuildIosFramework(Directory projectDir, {bool isModule = false
         '--force', // Allow podspec creation on master.
         '--output=$cocoapodsOutputDirectoryName',
         '--static',
+        '--no-codesign',
       ],
     );
   });
 
   final String cocoapodsOutputPath = path.join(projectDir.path, cocoapodsOutputDirectoryName);
-  for (final String mode in <String>['Debug', 'Profile', 'Release']) {
+  for (final mode in <String>['Debug', 'Profile', 'Release']) {
     checkFileExists(path.join(cocoapodsOutputPath, mode, 'Flutter.podspec'));
     await _checkDylib(
       path.join(cocoapodsOutputPath, mode, 'App.xcframework', 'ios-arm64', 'App.framework', 'App'),
@@ -412,9 +427,8 @@ Future<void> _testBuildIosFramework(Directory projectDir, {bool isModule = false
       await _checkDsym(path.join(appFrameworkDsymPath, 'Contents', 'Resources', 'DWARF', 'App'));
     }
 
-    if (Directory(
-          path.join(cocoapodsOutputPath, mode, 'FlutterPluginRegistrant.xcframework'),
-        ).existsSync() !=
+    if (Directory(path.join(cocoapodsOutputPath, mode, 'FlutterPluginRegistrant.xcframework'))
+            .existsSync() !=
         isModule) {
       throw TaskResult.failure('Unexpected FlutterPluginRegistrant.xcframework.');
     }
@@ -463,17 +477,18 @@ Future<void> _testBuildMacOSFramework(Directory projectDir) async {
   // This builds all build modes' frameworks by default
   section('Build macOS frameworks');
 
-  const String outputDirectoryName = 'flutter-frameworks';
+  const outputDirectoryName = 'flutter-frameworks';
 
   await inDirectory(projectDir, () async {
     await flutter(
       'build',
       options: <String>[
         'macos-framework',
-        '--verbose',
         '--output=$outputDirectoryName',
         '--obfuscate',
         '--split-debug-info=symbols',
+        '--codesign-identity',
+        '-',
       ],
     );
   });
@@ -535,13 +550,13 @@ Future<void> _testBuildMacOSFramework(Directory projectDir) async {
 
   final String aotSymbols = await dumpSymbolTable(debugAppFrameworkPath);
 
-  if (aotSymbols.contains('architecture') || aotSymbols.contains('_kDartVmSnapshot')) {
+  if (aotSymbols.contains('architecture') || aotSymbols.contains('_kDartSnapshot')) {
     throw TaskResult.failure('Debug App.framework contains AOT');
   }
 
   section('Check profile, release builds has Dart AOT dylib');
 
-  for (final String mode in <String>['Profile', 'Release']) {
+  for (final mode in <String>['Profile', 'Release']) {
     final String appFrameworkPath = path.join(
       outputPath,
       mode,
@@ -555,7 +570,7 @@ Future<void> _testBuildMacOSFramework(Directory projectDir) async {
 
     final String aotSymbols = await dumpSymbolTable(appFrameworkPath);
 
-    if (!aotSymbols.contains('_kDartVmSnapshot')) {
+    if (!aotSymbols.contains('_kDartSnapshot')) {
       throw TaskResult.failure('$mode App.framework missing Dart AOT');
     }
 
@@ -598,7 +613,7 @@ Future<void> _testBuildMacOSFramework(Directory projectDir) async {
 
   section("Check all modes' engine dylib");
 
-  for (final String mode in <String>['Debug', 'Profile', 'Release']) {
+  for (final mode in <String>['Debug', 'Profile', 'Release']) {
     final String engineBinary = path.join(
       outputPath,
       mode,
@@ -624,7 +639,7 @@ Future<void> _testBuildMacOSFramework(Directory projectDir) async {
 
   section('Check all modes have plugins');
 
-  for (final String mode in <String>['Debug', 'Profile', 'Release']) {
+  for (final mode in <String>['Debug', 'Profile', 'Release']) {
     final String pluginFrameworkPath = path.join(
       outputPath,
       mode,
@@ -702,10 +717,19 @@ Future<void> _testBuildMacOSFramework(Directory projectDir) async {
     );
   }
 
+  section('Check all XCFrameworks are codesigned');
+  for (final mode in <String>['Debug', 'Profile', 'Release']) {
+    final String modePath = path.join(outputPath, mode);
+    await _checkCodeSignature(path.join(modePath, 'FlutterMacOS.xcframework'));
+    await _checkCodeSignature(path.join(modePath, 'App.xcframework'));
+    await _checkCodeSignature(path.join(modePath, 'connectivity_macos.xcframework'));
+    await _checkCodeSignature(path.join(modePath, 'Reachability.xcframework'));
+  }
+
   // This builds all build modes' frameworks by default
   section('Build podspec and static plugins');
 
-  const String cocoapodsOutputDirectoryName = 'flutter-frameworks-cocoapods';
+  const cocoapodsOutputDirectoryName = 'flutter-frameworks-cocoapods';
 
   await inDirectory(projectDir, () async {
     await flutter(
@@ -716,12 +740,13 @@ Future<void> _testBuildMacOSFramework(Directory projectDir) async {
         '--force', // Allow podspec creation on master.
         '--output=$cocoapodsOutputDirectoryName',
         '--static',
+        '--no-codesign',
       ],
     );
   });
 
   final String cocoapodsOutputPath = path.join(projectDir.path, cocoapodsOutputDirectoryName);
-  for (final String mode in <String>['Debug', 'Profile', 'Release']) {
+  for (final mode in <String>['Debug', 'Profile', 'Release']) {
     checkFileExists(path.join(cocoapodsOutputPath, mode, 'FlutterMacOS.podspec'));
     await _checkDylib(
       path.join(
@@ -776,12 +801,12 @@ Future<void> _testBuildMacOSFramework(Directory projectDir) async {
 
   section('Validate embed FlutterMacOS.framework with CocoaPods');
 
-  final File podspec = File(path.join(cocoapodsOutputPath, 'Debug', 'FlutterMacOS.podspec'));
+  final podspec = File(path.join(cocoapodsOutputPath, 'Debug', 'FlutterMacOS.podspec'));
 
   podspec.writeAsStringSync(podspec.readAsStringSync().replaceFirst('null.null.0', '0.0.0'));
 
-  final Directory macosDirectory = Directory(path.join(projectDir.path, 'macos'));
-  final File podfile = File(path.join(macosDirectory.path, 'Podfile'));
+  final macosDirectory = Directory(path.join(projectDir.path, 'macos'));
+  final podfile = File(path.join(macosDirectory.path, 'Podfile'));
   final String currentPodfile = podfile.readAsStringSync();
 
   // Temporarily test Add-to-App Cocoapods podspec for framework
@@ -811,7 +836,7 @@ Future<void> _testBuildFrameworksWithoutPlugins(
   Directory projectDir, {
   required String platform,
 }) async {
-  const String noPluginsOutputDir = 'flutter-frameworks-no-plugins';
+  const noPluginsOutputDir = 'flutter-frameworks-no-plugins';
 
   await inDirectory(projectDir, () async {
     await flutter(
@@ -822,12 +847,13 @@ Future<void> _testBuildFrameworksWithoutPlugins(
         '--force', // Allow podspec creation on master.
         '--output=$noPluginsOutputDir',
         '--no-plugins',
+        '--no-codesign',
       ],
     );
   });
 
   final String noPluginsOutputPath = path.join(projectDir.path, noPluginsOutputDir);
-  for (final String mode in <String>['Debug', 'Profile', 'Release']) {
+  for (final mode in <String>['Debug', 'Profile', 'Release']) {
     checkFileExists(
       path.join(noPluginsOutputPath, mode, 'Flutter${platform == 'macos' ? 'MacOS' : ''}.podspec'),
     );
@@ -842,7 +868,7 @@ Future<void> _testBuildFrameworksWithoutPlugins(
 }
 
 Future<void> _testStaticAndNoPlugins(Directory projectDir) async {
-  const String noPluginsOutputDir = 'flutter-frameworks-no-plugins-static';
+  const noPluginsOutputDir = 'flutter-frameworks-no-plugins-static';
   final ProcessResult result = await inDirectory(projectDir, () async {
     return executeFlutter(
       'build',
@@ -853,6 +879,7 @@ Future<void> _testStaticAndNoPlugins(Directory projectDir) async {
         '--output=$noPluginsOutputDir',
         '--no-plugins',
         '--static',
+        '--no-codesign',
       ],
       canFail: true,
     );
@@ -860,7 +887,7 @@ Future<void> _testStaticAndNoPlugins(Directory projectDir) async {
   if (result.exitCode == 0) {
     throw TaskResult.failure('Build framework command did not exit with error as expected');
   }
-  final String output = '${result.stdout}\n${result.stderr}';
+  final output = '${result.stdout}\n${result.stderr}';
   if (!output.contains('--static cannot be used with the --no-plugins flag')) {
     throw TaskResult.failure(output);
   }
@@ -884,6 +911,14 @@ Future<void> _checkStatic(String pathToLibrary) async {
   final String binaryFileType = await fileType(pathToLibrary);
   if (!binaryFileType.contains('current ar archive random library')) {
     throw TaskResult.failure('$pathToLibrary is not a static library, found: $binaryFileType');
+  }
+}
+
+Future<void> _checkCodeSignature(String pathToArtifact) async {
+  final stderrBuffer = StringBuffer();
+  await eval('codesign', <String>['-dv', pathToArtifact], canFail: true, stderr: stderrBuffer);
+  if (stderrBuffer.toString().contains('not signed at all')) {
+    throw TaskResult.failure('$pathToArtifact is not signed');
   }
 }
 

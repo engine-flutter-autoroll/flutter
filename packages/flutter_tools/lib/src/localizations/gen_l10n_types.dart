@@ -2,6 +2,7 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+import 'package:analyzer/dart/ast/token.dart';
 import 'package:intl/locale.dart';
 
 import '../base/common.dart';
@@ -28,7 +29,7 @@ import 'message_parser.dart';
 // * <https://pub.dev/packages/intl>
 // * <https://pub.dev/documentation/intl/latest/intl/DateFormat-class.html>
 // * <https://api.dartlang.org/stable/2.7.0/dart-core/DateTime-class.html>
-const Set<String> validDateFormats = <String>{
+const validDateFormats = <String>{
   'd',
   'E',
   'EEEE',
@@ -72,7 +73,7 @@ const Set<String> validDateFormats = <String>{
   's',
 };
 
-const String _dateFormatPartsDelimiter = '+';
+const _dateFormatPartsDelimiter = '+';
 
 // The set of number formats that can be automatically localized.
 //
@@ -90,7 +91,7 @@ const String _dateFormatPartsDelimiter = '+';
 //
 // * <https://pub.dev/packages/intl>
 // * <https://pub.dev/documentation/intl/latest/intl/NumberFormat-class.html>
-const Set<String> _validNumberFormats = <String>{
+const _validNumberFormats = <String>{
   'compact',
   'compactCurrency',
   'compactSimpleCurrency',
@@ -116,7 +117,7 @@ const Set<String> _validNumberFormats = <String>{
 //
 // Example of code that uses positional parameters:
 // final NumberFormat format = NumberFormat.scientificPattern(localeName);
-const Set<String> _numberFormatsWithNamedParameters = <String>{
+const _numberFormatsWithNamedParameters = <String>{
   'compact',
   'compactCurrency',
   'compactSimpleCurrency',
@@ -156,19 +157,6 @@ class L10nParserException extends L10nException {
   final int charNumber;
 }
 
-class L10nMissingPlaceholderException extends L10nParserException {
-  L10nMissingPlaceholderException(
-    super.error,
-    super.fileName,
-    super.messageId,
-    super.messageString,
-    super.charNumber,
-    this.placeholderName,
-  );
-
-  final String placeholderName;
-}
-
 // One optional named parameter to be used by a NumberFormat.
 //
 // Some of the NumberFormat factory constructors have optional named parameters.
@@ -194,6 +182,22 @@ class OptionalParameter {
 
   final String name;
   final Object value;
+}
+
+/// Whether [name] is a Dart reserved word.
+bool isDartReservedWord(String name) => Keyword.keywords[name]?.isReservedWord ?? false;
+
+final _validPlaceholderNameRegExp = RegExp(r'^[a-zA-Z_$][a-zA-Z0-9_$]*$');
+
+void _validatePlaceholderName(String resourceId, String name) {
+  if (name == '_' || isDartReservedWord(name) || !_validPlaceholderNameRegExp.hasMatch(name)) {
+    throw L10nException(
+      'Invalid placeholder name "$name" in message "$resourceId". '
+      'Placeholder names must be valid Dart identifiers: they cannot be empty, '
+      'be a single underscore, start with a number, contain non-alphanumeric '
+      'characters, or be a Dart reserved word.',
+    );
+  }
 }
 
 // One message parameter: one placeholder from an @foo entry in the template ARB file.
@@ -232,7 +236,7 @@ class OptionalParameter {
 class Placeholder {
   Placeholder(this.resourceId, this.name, Map<String, Object?> attributes)
     : example = _stringAttribute(resourceId, name, attributes, 'example'),
-      type = _stringAttribute(resourceId, name, attributes, 'type'),
+      type = _typeAttribute(resourceId, name, attributes),
       format = _stringAttribute(resourceId, name, attributes, 'format'),
       optionalParameters = _optionalParameters(resourceId, name, attributes),
       isCustomDateFormat = _boolAttribute(resourceId, name, attributes, 'isCustomDateFormat');
@@ -258,6 +262,44 @@ class Placeholder {
   // 'format' can contain a number of date time formats separated by `dateFormatPartsDelimiter`.
   List<String> get dateFormatParts => format?.split(_dateFormatPartsDelimiter) ?? <String>[];
   bool get hasValidDateFormat => dateFormatParts.every(validDateFormats.contains);
+
+  // Matches valid Dart type syntax:
+  // - Optional library or namespace prefixes, e.g. `prefix.`, `package.prefix.`
+  // - Leading Dart identifier for the type name (letters, numbers, underscores, $)
+  // - Optional generic type arguments enclosed in angle brackets, restricted to valid type characters (letters, numbers, underscores, $, commas, spaces, nested angle brackets, and ?)
+  // - Optional trailing nullability operator `?`
+  //
+  // Enforcing full-string anchoring and disallowing wildcard characters prevents code injection
+  // from crafted ARB placeholder types attempting to break out of generated method parameter declarations.
+  static final RegExp _validTypeRegExp = RegExp(
+    r'^([a-zA-Z_$][a-zA-Z0-9_$]*\.)*[a-zA-Z_$][a-zA-Z0-9_$]*(\s*<[a-zA-Z0-9_$,\s<>?]+>)?\??$',
+  );
+
+  /// Validates that [type] represents a syntactically valid Dart type identifier.
+  static bool _isValidType(String type) {
+    if (type.isEmpty) {
+      return false;
+    }
+    return _validTypeRegExp.hasMatch(type);
+  }
+
+  /// Parses and validates the "type" attribute for placeholder [name].
+  ///
+  /// Throws an [L10nException] if the type is present but does not conform to
+  /// valid Dart type syntax.
+  static String? _typeAttribute(String resourceId, String name, Map<String, Object?> attributes) {
+    final String? type = _stringAttribute(resourceId, name, attributes, 'type');
+    if (type == null) {
+      return null;
+    }
+    if (!_isValidType(type)) {
+      throw L10nException(
+        'Invalid placeholder type "$type" for placeholder "$name" in message "$resourceId". '
+        'Placeholder types must be valid Dart type names.',
+      );
+    }
+    return type;
+  }
 
   static String? _stringAttribute(
     String resourceId,
@@ -363,35 +405,34 @@ class Message {
        messages = <LocaleInfo, String?>{},
        parsedMessages = <LocaleInfo, Node?>{} {
     // Filenames for error handling.
-    final Map<LocaleInfo, String> filenames = <LocaleInfo, String>{};
+    final filenames = <LocaleInfo, String>{};
     // Collect all translations from allBundles and parse them.
     for (final AppResourceBundle bundle in allBundles.bundles) {
       filenames[bundle.locale] = bundle.file.basename;
       final String? translation = bundle.translationFor(resourceId);
       messages[bundle.locale] = translation;
 
-      localePlaceholders[bundle.locale] =
-          templateBundle.locale == bundle.locale
-              ? templatePlaceholders
-              : _placeholders(bundle.resources, resourceId, false);
+      localePlaceholders[bundle.locale] = templateBundle.locale == bundle.locale
+          ? templatePlaceholders
+          : _placeholders(bundle.resources, resourceId, false);
 
       List<String>? validPlaceholders;
       if (useRelaxedSyntax) {
-        validPlaceholders =
-            templatePlaceholders.entries.map((MapEntry<String, Placeholder> e) => e.key).toList();
+        validPlaceholders = templatePlaceholders.entries
+            .map((MapEntry<String, Placeholder> e) => e.key)
+            .toList();
       }
       try {
-        parsedMessages[bundle.locale] =
-            translation == null
-                ? null
-                : Parser(
-                  resourceId,
-                  bundle.file.basename,
-                  translation,
-                  useEscaping: useEscaping,
-                  placeholders: validPlaceholders,
-                  logger: logger,
-                ).parse();
+        parsedMessages[bundle.locale] = translation == null
+            ? null
+            : Parser(
+                resourceId,
+                bundle.file.basename,
+                translation,
+                useEscaping: useEscaping,
+                placeholders: validPlaceholders,
+                logger: logger,
+              ).parse();
       } on L10nParserException catch (error) {
         logger?.printError(error.toString());
         // Treat it as an untranslated message in case we can't parse.
@@ -401,6 +442,9 @@ class Message {
     }
     // Infer the placeholders
     _inferPlaceholders();
+    for (final String name in templatePlaceholders.keys) {
+      _validatePlaceholderName(resourceId, name);
+    }
   }
 
   final String resourceId;
@@ -505,7 +549,7 @@ class Message {
     }
     if (allPlaceholdersMap is! Map<String, Object?>) {
       throw L10nException(
-        'The "placeholders" attribute for message $resourceId, is not '
+        'The "placeholders" attribute for message "$resourceId", is not '
         'properly formatted. Ensure that it is a map with string valued keys.',
       );
     }
@@ -531,7 +575,7 @@ class Message {
   // For undeclared placeholders, create a new placeholder.
   void _inferPlaceholders() {
     // We keep the undeclared placeholders separate so that we can sort them alphabetically afterwards.
-    final Map<String, Placeholder> undeclaredPlaceholders = <String, Placeholder>{};
+    final undeclaredPlaceholders = <String, Placeholder>{};
     // Helper for getting placeholder by name.
     for (final LocaleInfo locale in parsedMessages.keys) {
       Placeholder? getPlaceholder(String name) =>
@@ -541,7 +585,7 @@ class Message {
       if (parsedMessages[locale] == null) {
         continue;
       }
-      final List<Node> traversalStack = <Node>[parsedMessages[locale]!];
+      final traversalStack = <Node>[parsedMessages[locale]!];
       while (traversalStack.isNotEmpty) {
         final Node node = traversalStack.removeLast();
         if (<ST>[
@@ -584,7 +628,9 @@ class Message {
       return x && !y && !z || !x && y && !z || !x && !y && z || !x && !y && !z;
     }
 
-    for (final Placeholder placeholder in templatePlaceholders.values) {
+    for (final Placeholder placeholder in templatePlaceholders.values.followedBy(
+      localePlaceholders.values.expand((Map<String, Placeholder> e) => e.values),
+    )) {
       if (!atMostOneOf(placeholder.isPlural, placeholder.isDateTime, placeholder.isSelect)) {
         throw L10nException('Placeholder is used as plural/select/datetime in certain languages.');
       } else if (placeholder.isPlural) {
@@ -632,43 +678,47 @@ class AppResourceBundle {
       );
     }
 
-    String? localeString = resources['@@locale'] as String?;
+    var localeString = resources['@@locale'] as String?;
 
     // Look for the first instance of an ISO 639-1 language code, matching exactly.
     final String fileName = file.fileSystem.path.basenameWithoutExtension(file.path);
 
-    for (int index = 0; index < fileName.length; index += 1) {
-      // If an underscore was found, check if locale string follows.
-      if (fileName[index] == '_') {
-        // If Locale.tryParse fails, it returns null.
-        final Locale? parserResult = Locale.tryParse(fileName.substring(index + 1));
-        // If the parserResult is not an actual locale identifier, end the loop.
-        if (parserResult != null && _iso639Languages.contains(parserResult.languageCode)) {
-          // The parsed result uses dashes ('-'), but we want underscores ('_').
-          final String parserLocaleString = parserResult.toString().replaceAll('-', '_');
+    // Try to parse a locale from the filename.
+    String? fileNameLocale;
 
-          if (localeString == null) {
-            // If @@locale was not defined, use the filename locale suffix.
-            localeString = parserLocaleString;
-          } else {
-            // If the localeString was defined in @@locale and in the filename, verify to
-            // see if the parsed locale matches, throw an error if it does not. This
-            // prevents developers from confusing issues when both @@locale and
-            // "_{locale}" is specified in the filename.
-            if (localeString != parserLocaleString) {
-              throw L10nException(
-                'The locale specified in @@locale and the arb filename do not match. \n'
-                'Please make sure that they match, since this prevents any confusion \n'
-                'with which locale to use. Otherwise, specify the locale in either the \n'
-                'filename or the @@locale key only.\n'
-                'Current @@locale value: $localeString\n'
-                'Current filename extension: $parserLocaleString',
-              );
-            }
+    // First, try parsing the whole filename as a locale.
+    Locale? parserResult = Locale.tryParse(fileName);
+    if (parserResult != null && _iso639Languages.contains(parserResult.languageCode)) {
+      fileNameLocale = parserResult.toString().replaceAll('-', '_');
+    } else {
+      // If that fails, look for underscores and try parsing after each one.
+      for (var index = 0; index < fileName.length; index += 1) {
+        if (fileName[index] == '_') {
+          parserResult = Locale.tryParse(fileName.substring(index + 1));
+          if (parserResult != null && _iso639Languages.contains(parserResult.languageCode)) {
+            // The parsed result uses dashes ('-'), but we want underscores ('_').
+            fileNameLocale = parserResult.toString().replaceAll('-', '_');
+            break;
           }
-          break;
         }
       }
+    }
+
+    if (localeString != null) {
+      // If @@locale is provided, check if there's a conflicting locale in the filename.
+      if (fileNameLocale != null && localeString != fileNameLocale) {
+        throw L10nException(
+          'The locale specified in @@locale and the arb filename do not match. \n'
+          'Please make sure that they match, since this prevents any confusion \n'
+          'with which locale to use. Otherwise, specify the locale in either the \n'
+          'filename or the @@locale key only.\n'
+          'Current @@locale value: $localeString\n'
+          'Current filename extension: $fileNameLocale',
+        );
+      }
+    } else {
+      // If @@locale is not provided, use the locale parsed from the filename.
+      localeString = fileNameLocale;
     }
 
     if (localeString == null) {
@@ -715,9 +765,9 @@ class AppResourceBundleCollection {
   factory AppResourceBundleCollection(Directory directory) {
     // Assuming that the caller has verified that the directory is readable.
 
-    final RegExp filenameRE = RegExp(r'(\w+)\.arb$');
-    final Map<LocaleInfo, AppResourceBundle> localeToBundle = <LocaleInfo, AppResourceBundle>{};
-    final Map<String, List<LocaleInfo>> languageToLocales = <String, List<LocaleInfo>>{};
+    final filenameRE = RegExp(r'(\w+)\.arb$');
+    final localeToBundle = <LocaleInfo, AppResourceBundle>{};
+    final languageToLocales = <String, List<LocaleInfo>>{};
     // We require the list of files to be sorted so that
     // "languageToLocales[bundle.locale.languageCode]" is not null
     // by the time we handle locales with country codes.
@@ -728,8 +778,8 @@ class AppResourceBundleCollection {
             .where((File e) => filenameRE.hasMatch(e.path))
             .toList()
           ..sort(sortFilesByPath);
-    for (final File file in files) {
-      final AppResourceBundle bundle = AppResourceBundle(file);
+    for (final file in files) {
+      final bundle = AppResourceBundle(file);
       if (localeToBundle[bundle.locale] != null) {
         throw L10nException(
           "Multiple arb files with the same '${bundle.locale}' locale detected. \n"
@@ -742,10 +792,9 @@ class AppResourceBundleCollection {
     }
 
     languageToLocales.forEach((String language, List<LocaleInfo> listOfCorrespondingLocales) {
-      final List<String> localeStrings =
-          listOfCorrespondingLocales.map((LocaleInfo locale) {
-            return locale.toString();
-          }).toList();
+      final List<String> localeStrings = listOfCorrespondingLocales.map((LocaleInfo locale) {
+        return locale.toString();
+      }).toList();
       if (!localeStrings.contains(language)) {
         throw L10nException(
           'Arb file for a fallback, $language, does not exist, even though \n'
@@ -786,7 +835,7 @@ class AppResourceBundleCollection {
 }
 
 // A set containing all the ISO630-1 languages. This list was pulled from https://datahub.io/core/language-codes.
-final Set<String> _iso639Languages = <String>{
+final _iso639Languages = <String>{
   'aa',
   'ab',
   'ae',

@@ -68,9 +68,8 @@ class _DrawerDemoState extends State<DrawerDemo> with TickerProviderStateMixin {
 
   void _showNotImplementedMessage() {
     Navigator.pop(context); // Dismiss the drawer.
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(const SnackBar(content: Text("The drawer's items don't do anything")));
+    ScaffoldMessenger.of(context)
+        .showSnackBar(const SnackBar(content: Text("The drawer's items don't do anything")));
   }
 
   @override
@@ -152,14 +151,13 @@ class _DrawerDemoState extends State<DrawerDemo> with TickerProviderStateMixin {
                           child: Column(
                             mainAxisSize: MainAxisSize.min,
                             crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children:
-                                _drawerContents.map<Widget>((String id) {
-                                  return ListTile(
-                                    leading: CircleAvatar(child: Text(id)),
-                                    title: Text('Drawer item $id'),
-                                    onTap: _showNotImplementedMessage,
-                                  );
-                                }).toList(),
+                            children: _drawerContents.map<Widget>((String id) {
+                              return ListTile(
+                                leading: CircleAvatar(child: Text(id)),
+                                title: Text('Drawer item $id'),
+                                onTap: _showNotImplementedMessage,
+                              );
+                            }).toList(),
                           ),
                         ),
                         // The drawer's "details" view.

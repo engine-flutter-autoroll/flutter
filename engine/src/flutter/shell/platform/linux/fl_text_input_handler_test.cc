@@ -9,10 +9,10 @@
 #include "flutter/shell/platform/linux/fl_text_input_handler.h"
 #include "flutter/shell/platform/linux/testing/fl_mock_binary_messenger.h"
 #include "flutter/shell/platform/linux/testing/fl_test.h"
-#include "flutter/shell/platform/linux/testing/mock_im_context.h"
-#include "flutter/shell/platform/linux/testing/mock_text_input_view_delegate.h"
+#include "flutter/shell/platform/linux/testing/mock_gtk.h"
 #include "flutter/testing/testing.h"
 
+#include "flutter/shell/platform/linux/testing/linux_test.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 
@@ -151,46 +151,35 @@ static void send_key_event(FlTextInputHandler* handler,
   fl_text_input_handler_filter_keypress(handler, key_event);
 }
 
-TEST(FlTextInputHandlerTest, MessageHandler) {
-  g_autoptr(FlMockBinaryMessenger) messenger = fl_mock_binary_messenger_new();
-  ::testing::NiceMock<flutter::testing::MockIMContext> context;
-  ::testing::NiceMock<flutter::testing::MockTextInputViewDelegate> delegate;
+class FlTextInputHandlerTest : public flutter::testing::LinuxTest {
+ protected:
+  void SetUp() override {
+    messenger = fl_mock_binary_messenger_new();
+    handler = fl_text_input_handler_new(FL_BINARY_MESSENGER(messenger));
+  }
 
-  g_autoptr(FlTextInputHandler) handler = fl_text_input_handler_new(
-      FL_BINARY_MESSENGER(messenger), context, delegate);
-  EXPECT_NE(handler, nullptr);
+  ~FlTextInputHandlerTest() {
+    fl_binary_messenger_shutdown(FL_BINARY_MESSENGER(messenger));
+    g_clear_object(&handler);
+    g_clear_object(&messenger);
+  }
 
+  FlMockBinaryMessenger* messenger = nullptr;
+  FlTextInputHandler* handler = nullptr;
+  ::testing::NiceMock<flutter::testing::MockGtk> mock_gtk;
+};
+
+TEST_F(FlTextInputHandlerTest, MessageHandler) {
   EXPECT_TRUE(
       fl_mock_binary_messenger_has_handler(messenger, "flutter/textinput"));
-
-  fl_binary_messenger_shutdown(FL_BINARY_MESSENGER(messenger));
 }
 
-TEST(FlTextInputHandlerTest, SetClient) {
-  g_autoptr(FlMockBinaryMessenger) messenger = fl_mock_binary_messenger_new();
-  ::testing::NiceMock<flutter::testing::MockIMContext> context;
-  ::testing::NiceMock<flutter::testing::MockTextInputViewDelegate> delegate;
-
-  g_autoptr(FlTextInputHandler) handler = fl_text_input_handler_new(
-      FL_BINARY_MESSENGER(messenger), context, delegate);
-  EXPECT_NE(handler, nullptr);
-
+TEST_F(FlTextInputHandlerTest, SetClient) {
   set_client(messenger, {.client_id = 1});
-
-  fl_binary_messenger_shutdown(FL_BINARY_MESSENGER(messenger));
 }
 
-TEST(FlTextInputHandlerTest, Show) {
-  g_autoptr(FlMockBinaryMessenger) messenger = fl_mock_binary_messenger_new();
-  ::testing::NiceMock<flutter::testing::MockIMContext> context;
-  ::testing::NiceMock<flutter::testing::MockTextInputViewDelegate> delegate;
-
-  g_autoptr(FlTextInputHandler) handler = fl_text_input_handler_new(
-      FL_BINARY_MESSENGER(messenger), context, delegate);
-  EXPECT_NE(handler, nullptr);
-
-  EXPECT_CALL(context,
-              gtk_im_context_focus_in(::testing::Eq<GtkIMContext*>(context)));
+TEST_F(FlTextInputHandlerTest, Show) {
+  EXPECT_CALL(mock_gtk, gtk_im_context_focus_in);
 
   gboolean called = FALSE;
   fl_mock_binary_messenger_invoke_json_method(
@@ -209,21 +198,10 @@ TEST(FlTextInputHandlerTest, Show) {
       },
       &called);
   EXPECT_TRUE(called);
-
-  fl_binary_messenger_shutdown(FL_BINARY_MESSENGER(messenger));
 }
 
-TEST(FlTextInputHandlerTest, Hide) {
-  g_autoptr(FlMockBinaryMessenger) messenger = fl_mock_binary_messenger_new();
-  ::testing::NiceMock<flutter::testing::MockIMContext> context;
-  ::testing::NiceMock<flutter::testing::MockTextInputViewDelegate> delegate;
-
-  g_autoptr(FlTextInputHandler) handler = fl_text_input_handler_new(
-      FL_BINARY_MESSENGER(messenger), context, delegate);
-  EXPECT_NE(handler, nullptr);
-
-  EXPECT_CALL(context,
-              gtk_im_context_focus_out(::testing::Eq<GtkIMContext*>(context)));
+TEST_F(FlTextInputHandlerTest, Hide) {
+  EXPECT_CALL(mock_gtk, gtk_im_context_focus_out);
 
   gboolean called = FALSE;
   fl_mock_binary_messenger_invoke_json_method(
@@ -242,19 +220,9 @@ TEST(FlTextInputHandlerTest, Hide) {
       },
       &called);
   EXPECT_TRUE(called);
-
-  fl_binary_messenger_shutdown(FL_BINARY_MESSENGER(messenger));
 }
 
-TEST(FlTextInputHandlerTest, ClearClient) {
-  g_autoptr(FlMockBinaryMessenger) messenger = fl_mock_binary_messenger_new();
-  ::testing::NiceMock<flutter::testing::MockIMContext> context;
-  ::testing::NiceMock<flutter::testing::MockTextInputViewDelegate> delegate;
-
-  g_autoptr(FlTextInputHandler) handler = fl_text_input_handler_new(
-      FL_BINARY_MESSENGER(messenger), context, delegate);
-  EXPECT_NE(handler, nullptr);
-
+TEST_F(FlTextInputHandlerTest, ClearClient) {
   gboolean called = FALSE;
   fl_mock_binary_messenger_invoke_json_method(
       messenger, "flutter/textinput", "TextInput.clearClient", nullptr,
@@ -272,19 +240,9 @@ TEST(FlTextInputHandlerTest, ClearClient) {
       },
       &called);
   EXPECT_TRUE(called);
-
-  fl_binary_messenger_shutdown(FL_BINARY_MESSENGER(messenger));
 }
 
-TEST(FlTextInputHandlerTest, PerformAction) {
-  g_autoptr(FlMockBinaryMessenger) messenger = fl_mock_binary_messenger_new();
-  ::testing::NiceMock<flutter::testing::MockIMContext> context;
-  ::testing::NiceMock<flutter::testing::MockTextInputViewDelegate> delegate;
-
-  g_autoptr(FlTextInputHandler) handler = fl_text_input_handler_new(
-      FL_BINARY_MESSENGER(messenger), context, delegate);
-  EXPECT_NE(handler, nullptr);
-
+TEST_F(FlTextInputHandlerTest, PerformAction) {
   set_client(messenger, {
                             .client_id = 1,
                             .input_type = "TextInputType.multiline",
@@ -332,20 +290,10 @@ TEST(FlTextInputHandlerTest, PerformAction) {
 
   send_key_event(handler, GDK_KEY_Return);
   EXPECT_EQ(call_count, 2);
-
-  fl_binary_messenger_shutdown(FL_BINARY_MESSENGER(messenger));
 }
 
 // Regression test for https://github.com/flutter/flutter/issues/125879.
-TEST(FlTextInputHandlerTest, MultilineWithSendAction) {
-  g_autoptr(FlMockBinaryMessenger) messenger = fl_mock_binary_messenger_new();
-  ::testing::NiceMock<flutter::testing::MockIMContext> context;
-  ::testing::NiceMock<flutter::testing::MockTextInputViewDelegate> delegate;
-
-  g_autoptr(FlTextInputHandler) handler = fl_text_input_handler_new(
-      FL_BINARY_MESSENGER(messenger), context, delegate);
-  EXPECT_NE(handler, nullptr);
-
+TEST_F(FlTextInputHandlerTest, MultilineWithSendAction) {
   set_client(messenger, {
                             .client_id = 1,
                             .input_type = "TextInputType.multiline",
@@ -392,19 +340,9 @@ TEST(FlTextInputHandlerTest, MultilineWithSendAction) {
 
   send_key_event(handler, GDK_KEY_Return);
   EXPECT_EQ(call_count, 1);
-
-  fl_binary_messenger_shutdown(FL_BINARY_MESSENGER(messenger));
 }
 
-TEST(FlTextInputHandlerTest, MoveCursor) {
-  g_autoptr(FlMockBinaryMessenger) messenger = fl_mock_binary_messenger_new();
-  ::testing::NiceMock<flutter::testing::MockIMContext> context;
-  ::testing::NiceMock<flutter::testing::MockTextInputViewDelegate> delegate;
-
-  g_autoptr(FlTextInputHandler) handler = fl_text_input_handler_new(
-      FL_BINARY_MESSENGER(messenger), context, delegate);
-  EXPECT_NE(handler, nullptr);
-
+TEST_F(FlTextInputHandlerTest, MoveCursor) {
   set_client(messenger, {.client_id = 1});
   set_editing_state(messenger, {
                                    .text = "Flutter",
@@ -458,19 +396,9 @@ TEST(FlTextInputHandlerTest, MoveCursor) {
   send_key_event(handler, GDK_KEY_Home);
   send_key_event(handler, GDK_KEY_End);
   EXPECT_EQ(call_count, 2);
-
-  fl_binary_messenger_shutdown(FL_BINARY_MESSENGER(messenger));
 }
 
-TEST(FlTextInputHandlerTest, Select) {
-  g_autoptr(FlMockBinaryMessenger) messenger = fl_mock_binary_messenger_new();
-  ::testing::NiceMock<flutter::testing::MockIMContext> context;
-  ::testing::NiceMock<flutter::testing::MockTextInputViewDelegate> delegate;
-
-  g_autoptr(FlTextInputHandler) handler = fl_text_input_handler_new(
-      FL_BINARY_MESSENGER(messenger), context, delegate);
-  EXPECT_NE(handler, nullptr);
-
+TEST_F(FlTextInputHandlerTest, Select) {
   set_client(messenger, {.client_id = 1});
   set_editing_state(messenger, {
                                    .text = "Flutter",
@@ -524,24 +452,13 @@ TEST(FlTextInputHandlerTest, Select) {
   send_key_event(handler, GDK_KEY_End, GDK_SHIFT_MASK);
   send_key_event(handler, GDK_KEY_Home, GDK_SHIFT_MASK);
   EXPECT_EQ(call_count, 2);
-
-  fl_binary_messenger_shutdown(FL_BINARY_MESSENGER(messenger));
 }
 
-TEST(FlTextInputHandlerTest, Composing) {
-  g_autoptr(FlMockBinaryMessenger) messenger = fl_mock_binary_messenger_new();
-  ::testing::NiceMock<flutter::testing::MockIMContext> context;
-  ::testing::NiceMock<flutter::testing::MockTextInputViewDelegate> delegate;
-
-  g_autoptr(FlTextInputHandler) handler = fl_text_input_handler_new(
-      FL_BINARY_MESSENGER(messenger), context, delegate);
-  EXPECT_NE(handler, nullptr);
-
+TEST_F(FlTextInputHandlerTest, Composing) {
   // update
-  EXPECT_CALL(context,
-              gtk_im_context_get_preedit_string(
-                  ::testing::Eq<GtkIMContext*>(context),
-                  ::testing::A<gchar**>(), ::testing::_, ::testing::A<gint*>()))
+  EXPECT_CALL(mock_gtk, gtk_im_context_get_preedit_string(
+                            ::testing::_, ::testing::A<gchar**>(), ::testing::_,
+                            ::testing::A<gint*>()))
       .WillOnce(
           ::testing::DoAll(::testing::SetArgPointee<1>(g_strdup("Flutter")),
                            ::testing::SetArgPointee<3>(0)));
@@ -601,24 +518,18 @@ TEST(FlTextInputHandlerTest, Composing) {
       },
       &call_count);
 
-  g_signal_emit_by_name(context, "preedit-start", nullptr);
-  g_signal_emit_by_name(context, "preedit-changed", nullptr);
-  g_signal_emit_by_name(context, "commit", "engine", nullptr);
-  g_signal_emit_by_name(context, "preedit-end", nullptr);
+  g_signal_emit_by_name(fl_text_input_handler_get_im_context(handler),
+                        "preedit-start", nullptr);
+  g_signal_emit_by_name(fl_text_input_handler_get_im_context(handler),
+                        "preedit-changed", nullptr);
+  g_signal_emit_by_name(fl_text_input_handler_get_im_context(handler), "commit",
+                        "engine", nullptr);
+  g_signal_emit_by_name(fl_text_input_handler_get_im_context(handler),
+                        "preedit-end", nullptr);
   EXPECT_EQ(call_count, 3);
-
-  fl_binary_messenger_shutdown(FL_BINARY_MESSENGER(messenger));
 }
 
-TEST(FlTextInputHandlerTest, SurroundingText) {
-  g_autoptr(FlMockBinaryMessenger) messenger = fl_mock_binary_messenger_new();
-  ::testing::NiceMock<flutter::testing::MockIMContext> context;
-  ::testing::NiceMock<flutter::testing::MockTextInputViewDelegate> delegate;
-
-  g_autoptr(FlTextInputHandler) handler = fl_text_input_handler_new(
-      FL_BINARY_MESSENGER(messenger), context, delegate);
-  EXPECT_NE(handler, nullptr);
-
+TEST_F(FlTextInputHandlerTest, SurroundingText) {
   set_client(messenger, {.client_id = 1});
   set_editing_state(messenger, {
                                    .text = "Flutter",
@@ -627,12 +538,12 @@ TEST(FlTextInputHandlerTest, SurroundingText) {
                                });
 
   // retrieve
-  EXPECT_CALL(context, gtk_im_context_set_surrounding(
-                           ::testing::Eq<GtkIMContext*>(context),
-                           ::testing::StrEq("Flutter"), 7, 3));
+  EXPECT_CALL(mock_gtk, gtk_im_context_set_surrounding(
+                            ::testing::_, ::testing::StrEq("Flutter"), -1, 3));
 
   gboolean retrieved = false;
-  g_signal_emit_by_name(context, "retrieve-surrounding", &retrieved, nullptr);
+  g_signal_emit_by_name(fl_text_input_handler_get_im_context(handler),
+                        "retrieve-surrounding", &retrieved, nullptr);
   EXPECT_TRUE(retrieved);
 
   int call_count = 0;
@@ -668,23 +579,19 @@ TEST(FlTextInputHandlerTest, SurroundingText) {
       &call_count);
 
   gboolean deleted = false;
-  g_signal_emit_by_name(context, "delete-surrounding", 1, 2, &deleted, nullptr);
+  g_signal_emit_by_name(fl_text_input_handler_get_im_context(handler),
+                        "delete-surrounding", 1, 2, &deleted, nullptr);
   EXPECT_TRUE(deleted);
   EXPECT_EQ(call_count, 1);
-
-  fl_binary_messenger_shutdown(FL_BINARY_MESSENGER(messenger));
 }
 
-TEST(FlTextInputHandlerTest, SetMarkedTextRect) {
-  g_autoptr(FlMockBinaryMessenger) messenger = fl_mock_binary_messenger_new();
-  ::testing::NiceMock<flutter::testing::MockIMContext> context;
-  ::testing::NiceMock<flutter::testing::MockTextInputViewDelegate> delegate;
+TEST_F(FlTextInputHandlerTest, SetMarkedTextRect) {
+  GtkWidget* window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+  g_object_ref_sink(window);
+  fl_text_input_handler_set_widget(handler, window);
 
-  g_autoptr(FlTextInputHandler) handler = fl_text_input_handler_new(
-      FL_BINARY_MESSENGER(messenger), context, delegate);
-  EXPECT_NE(handler, nullptr);
-
-  g_signal_emit_by_name(context, "preedit-start", nullptr);
+  g_signal_emit_by_name(fl_text_input_handler_get_im_context(handler),
+                        "preedit-start", nullptr);
 
   // set editable size and transform
   g_autoptr(FlValue) size_and_transform = build_map({
@@ -729,20 +636,20 @@ TEST(FlTextInputHandlerTest, SetMarkedTextRect) {
       &called);
   EXPECT_TRUE(called);
 
-  EXPECT_CALL(delegate, fl_text_input_view_delegate_translate_coordinates(
-                            ::testing::Eq<FlTextInputViewDelegate*>(delegate),
-                            ::testing::Eq(27), ::testing::Eq(32), ::testing::_,
-                            ::testing::_))
-      .WillOnce(::testing::DoAll(::testing::SetArgPointee<3>(123),
-                                 ::testing::SetArgPointee<4>(456)));
+  EXPECT_CALL(mock_gtk, gtk_widget_translate_coordinates(
+                            ::testing::_, ::testing::_, ::testing::Eq(27),
+                            ::testing::Eq(32), ::testing::_, ::testing::_))
+      .WillOnce(::testing::DoAll(::testing::SetArgPointee<4>(123),
+                                 ::testing::SetArgPointee<5>(456),
+                                 ::testing::Return(true)));
 
-  EXPECT_CALL(context, gtk_im_context_set_cursor_location(
-                           ::testing::Eq<GtkIMContext*>(context),
-                           ::testing::Pointee(::testing::AllOf(
-                               ::testing::Field(&GdkRectangle::x, 123),
-                               ::testing::Field(&GdkRectangle::y, 456),
-                               ::testing::Field(&GdkRectangle::width, 0),
-                               ::testing::Field(&GdkRectangle::height, 0)))));
+  EXPECT_CALL(mock_gtk, gtk_im_context_set_cursor_location(
+                            ::testing::_,
+                            ::testing::Pointee(::testing::AllOf(
+                                ::testing::Field(&GdkRectangle::x, 123),
+                                ::testing::Field(&GdkRectangle::y, 456),
+                                ::testing::Field(&GdkRectangle::width, 0),
+                                ::testing::Field(&GdkRectangle::height, 0)))));
 
   // set marked text rect
   g_autoptr(FlValue) rect = build_map({
@@ -769,28 +676,45 @@ TEST(FlTextInputHandlerTest, SetMarkedTextRect) {
       &called);
   EXPECT_TRUE(called);
 
-  fl_binary_messenger_shutdown(FL_BINARY_MESSENGER(messenger));
+  fl_text_input_handler_set_widget(handler, nullptr);
+  g_object_unref(window);
 }
 
-TEST(FlTextInputHandlerTest, TextInputTypeNone) {
-  g_autoptr(FlMockBinaryMessenger) messenger = fl_mock_binary_messenger_new();
-  ::testing::NiceMock<flutter::testing::MockIMContext> context;
-  ::testing::NiceMock<flutter::testing::MockTextInputViewDelegate> delegate;
+// Updating the marked text rect with no widget set (e.g. after the view is
+// disposed) must not crash. https://github.com/flutter/flutter/issues/188657
+TEST_F(FlTextInputHandlerTest, SetMarkedTextRectWithoutWidget) {
+  g_signal_emit_by_name(fl_text_input_handler_get_im_context(handler),
+                        "preedit-start", nullptr);
 
-  g_autoptr(FlTextInputHandler) handler = fl_text_input_handler_new(
-      FL_BINARY_MESSENGER(messenger), context, delegate);
-  EXPECT_NE(handler, nullptr);
+  EXPECT_CALL(mock_gtk, gtk_widget_translate_coordinates).Times(0);
 
+  g_autoptr(FlValue) rect = build_map({
+      {"x", fl_value_new_float(1)},
+      {"y", fl_value_new_float(2)},
+      {"width", fl_value_new_float(3)},
+      {"height", fl_value_new_float(4)},
+  });
+  gboolean called = FALSE;
+  fl_mock_binary_messenger_invoke_json_method(
+      messenger, "flutter/textinput", "TextInput.setMarkedTextRect", rect,
+      [](FlMockBinaryMessenger* messenger, FlMethodResponse* response,
+         gpointer user_data) {
+        gboolean* called = static_cast<gboolean*>(user_data);
+        *called = TRUE;
+        EXPECT_TRUE(FL_IS_METHOD_SUCCESS_RESPONSE(response));
+      },
+      &called);
+  EXPECT_TRUE(called);
+}
+
+TEST_F(FlTextInputHandlerTest, TextInputTypeNone) {
   set_client(messenger, {
                             .client_id = 1,
                             .input_type = "TextInputType.none",
                         });
 
-  EXPECT_CALL(context,
-              gtk_im_context_focus_in(::testing::Eq<GtkIMContext*>(context)))
-      .Times(0);
-  EXPECT_CALL(context,
-              gtk_im_context_focus_out(::testing::Eq<GtkIMContext*>(context)));
+  EXPECT_CALL(mock_gtk, gtk_im_context_focus_in).Times(0);
+  EXPECT_CALL(mock_gtk, gtk_im_context_focus_out);
 
   gboolean called = FALSE;
   fl_mock_binary_messenger_invoke_json_method(
@@ -809,19 +733,9 @@ TEST(FlTextInputHandlerTest, TextInputTypeNone) {
       },
       &called);
   EXPECT_TRUE(called);
-
-  fl_binary_messenger_shutdown(FL_BINARY_MESSENGER(messenger));
 }
 
-TEST(FlTextInputHandlerTest, TextEditingDelta) {
-  g_autoptr(FlMockBinaryMessenger) messenger = fl_mock_binary_messenger_new();
-  ::testing::NiceMock<flutter::testing::MockIMContext> context;
-  ::testing::NiceMock<flutter::testing::MockTextInputViewDelegate> delegate;
-
-  g_autoptr(FlTextInputHandler) handler = fl_text_input_handler_new(
-      FL_BINARY_MESSENGER(messenger), context, delegate);
-  EXPECT_NE(handler, nullptr);
-
+TEST_F(FlTextInputHandlerTest, TextEditingDelta) {
   set_client(messenger, {
                             .client_id = 1,
                             .enable_delta_model = true,
@@ -874,32 +788,22 @@ TEST(FlTextInputHandlerTest, TextEditingDelta) {
 
   send_key_event(handler, GDK_KEY_Home);
   EXPECT_EQ(call_count, 1);
-
-  fl_binary_messenger_shutdown(FL_BINARY_MESSENGER(messenger));
 }
 
-TEST(FlTextInputHandlerTest, ComposingDelta) {
-  g_autoptr(FlMockBinaryMessenger) messenger = fl_mock_binary_messenger_new();
-  ::testing::NiceMock<flutter::testing::MockIMContext> context;
-  ::testing::NiceMock<flutter::testing::MockTextInputViewDelegate> delegate;
-
-  g_autoptr(FlTextInputHandler) handler = fl_text_input_handler_new(
-      FL_BINARY_MESSENGER(messenger), context, delegate);
-  EXPECT_NE(handler, nullptr);
-
+TEST_F(FlTextInputHandlerTest, ComposingDelta) {
   // set config
   set_client(messenger, {
                             .client_id = 1,
                             .enable_delta_model = true,
                         });
 
-  g_signal_emit_by_name(context, "preedit-start", nullptr);
+  g_signal_emit_by_name(fl_text_input_handler_get_im_context(handler),
+                        "preedit-start", nullptr);
 
   // update
-  EXPECT_CALL(context,
-              gtk_im_context_get_preedit_string(
-                  ::testing::Eq<GtkIMContext*>(context),
-                  ::testing::A<gchar**>(), ::testing::_, ::testing::A<gint*>()))
+  EXPECT_CALL(mock_gtk, gtk_im_context_get_preedit_string(
+                            ::testing::_, ::testing::A<gchar**>(), ::testing::_,
+                            ::testing::A<gint*>()))
       .WillOnce(
           ::testing::DoAll(::testing::SetArgPointee<1>(g_strdup("Flutter ")),
                            ::testing::SetArgPointee<3>(8)));
@@ -982,23 +886,16 @@ TEST(FlTextInputHandlerTest, ComposingDelta) {
       },
       &call_count);
 
-  g_signal_emit_by_name(context, "preedit-changed", nullptr);
-  g_signal_emit_by_name(context, "commit", "Flutter engine", nullptr);
-  g_signal_emit_by_name(context, "preedit-end", nullptr);
+  g_signal_emit_by_name(fl_text_input_handler_get_im_context(handler),
+                        "preedit-changed", nullptr);
+  g_signal_emit_by_name(fl_text_input_handler_get_im_context(handler), "commit",
+                        "Flutter engine", nullptr);
+  g_signal_emit_by_name(fl_text_input_handler_get_im_context(handler),
+                        "preedit-end", nullptr);
   EXPECT_EQ(call_count, 3);
-
-  fl_binary_messenger_shutdown(FL_BINARY_MESSENGER(messenger));
 }
 
-TEST(FlTextInputHandlerTest, NonComposingDelta) {
-  g_autoptr(FlMockBinaryMessenger) messenger = fl_mock_binary_messenger_new();
-  ::testing::NiceMock<flutter::testing::MockIMContext> context;
-  ::testing::NiceMock<flutter::testing::MockTextInputViewDelegate> delegate;
-
-  g_autoptr(FlTextInputHandler) handler = fl_text_input_handler_new(
-      FL_BINARY_MESSENGER(messenger), context, delegate);
-  EXPECT_NE(handler, nullptr);
-
+TEST_F(FlTextInputHandlerTest, NonComposingDelta) {
   // set config
   set_client(messenger, {
                             .client_id = 1,
@@ -1173,14 +1070,239 @@ TEST(FlTextInputHandlerTest, NonComposingDelta) {
       },
       &call_count);
 
-  g_signal_emit_by_name(context, "commit", "F", nullptr);
-  g_signal_emit_by_name(context, "commit", "l", nullptr);
-  g_signal_emit_by_name(context, "commit", "u", nullptr);
-  g_signal_emit_by_name(context, "commit", "t", nullptr);
-  g_signal_emit_by_name(context, "commit", "t", nullptr);
-  g_signal_emit_by_name(context, "commit", "e", nullptr);
-  g_signal_emit_by_name(context, "commit", "r", nullptr);
+  g_signal_emit_by_name(fl_text_input_handler_get_im_context(handler), "commit",
+                        "F", nullptr);
+  g_signal_emit_by_name(fl_text_input_handler_get_im_context(handler), "commit",
+                        "l", nullptr);
+  g_signal_emit_by_name(fl_text_input_handler_get_im_context(handler), "commit",
+                        "u", nullptr);
+  g_signal_emit_by_name(fl_text_input_handler_get_im_context(handler), "commit",
+                        "t", nullptr);
+  g_signal_emit_by_name(fl_text_input_handler_get_im_context(handler), "commit",
+                        "t", nullptr);
+  g_signal_emit_by_name(fl_text_input_handler_get_im_context(handler), "commit",
+                        "e", nullptr);
+  g_signal_emit_by_name(fl_text_input_handler_get_im_context(handler), "commit",
+                        "r", nullptr);
   EXPECT_EQ(call_count, 7);
+}
 
-  fl_binary_messenger_shutdown(FL_BINARY_MESSENGER(messenger));
+TEST_F(FlTextInputHandlerTest, InputPurposeNumber) {
+  EXPECT_CALL(mock_gtk,
+              g_object_set(::testing::_, ::testing::StrEq("input-purpose"),
+                           GTK_INPUT_PURPOSE_NUMBER));
+  EXPECT_CALL(mock_gtk,
+              g_object_set(::testing::_, ::testing::StrEq("input-hints"),
+                           GTK_INPUT_HINT_NONE));
+
+  set_client(messenger, {
+                            .client_id = 1,
+                            .input_type = "TextInputType.number",
+                        });
+}
+
+TEST_F(FlTextInputHandlerTest, InputPurposePhone) {
+  EXPECT_CALL(mock_gtk,
+              g_object_set(::testing::_, ::testing::StrEq("input-purpose"),
+                           GTK_INPUT_PURPOSE_PHONE));
+  EXPECT_CALL(mock_gtk,
+              g_object_set(::testing::_, ::testing::StrEq("input-hints"),
+                           GTK_INPUT_HINT_NONE));
+
+  set_client(messenger, {
+                            .client_id = 1,
+                            .input_type = "TextInputType.phone",
+                        });
+}
+
+TEST_F(FlTextInputHandlerTest, InputPurposeEmail) {
+  EXPECT_CALL(mock_gtk,
+              g_object_set(::testing::_, ::testing::StrEq("input-purpose"),
+                           GTK_INPUT_PURPOSE_EMAIL));
+  EXPECT_CALL(mock_gtk,
+              g_object_set(::testing::_, ::testing::StrEq("input-hints"),
+                           GTK_INPUT_HINT_NONE));
+
+  set_client(messenger, {
+                            .client_id = 1,
+                            .input_type = "TextInputType.emailAddress",
+                        });
+}
+
+TEST_F(FlTextInputHandlerTest, InputPurposeUrl) {
+  EXPECT_CALL(mock_gtk,
+              g_object_set(::testing::_, ::testing::StrEq("input-purpose"),
+                           GTK_INPUT_PURPOSE_URL));
+  EXPECT_CALL(mock_gtk,
+              g_object_set(::testing::_, ::testing::StrEq("input-hints"),
+                           GTK_INPUT_HINT_NONE));
+
+  set_client(messenger, {
+                            .client_id = 1,
+                            .input_type = "TextInputType.url",
+                        });
+}
+
+TEST_F(FlTextInputHandlerTest, InputPurposePassword) {
+  EXPECT_CALL(mock_gtk,
+              g_object_set(::testing::_, ::testing::StrEq("input-purpose"),
+                           GTK_INPUT_PURPOSE_PASSWORD));
+  EXPECT_CALL(mock_gtk,
+              g_object_set(::testing::_, ::testing::StrEq("input-hints"),
+                           GTK_INPUT_HINT_NONE));
+
+  set_client(messenger, {
+                            .client_id = 1,
+                            .input_type = "TextInputType.visiblePassword",
+                        });
+}
+
+TEST_F(FlTextInputHandlerTest, InputPurposeName) {
+  EXPECT_CALL(mock_gtk,
+              g_object_set(::testing::_, ::testing::StrEq("input-purpose"),
+                           GTK_INPUT_PURPOSE_NAME));
+  EXPECT_CALL(mock_gtk,
+              g_object_set(::testing::_, ::testing::StrEq("input-hints"),
+                           GTK_INPUT_HINT_UPPERCASE_WORDS));
+
+  set_client(messenger, {
+                            .client_id = 1,
+                            .input_type = "TextInputType.name",
+                        });
+}
+
+TEST_F(FlTextInputHandlerTest, InputHintsAddress) {
+  EXPECT_CALL(mock_gtk,
+              g_object_set(::testing::_, ::testing::StrEq("input-purpose"),
+                           GTK_INPUT_PURPOSE_FREE_FORM));
+  EXPECT_CALL(mock_gtk,
+              g_object_set(::testing::_, ::testing::StrEq("input-hints"),
+                           GTK_INPUT_HINT_UPPERCASE_WORDS));
+
+  set_client(messenger, {
+                            .client_id = 1,
+                            .input_type = "TextInputType.address",
+                        });
+}
+
+TEST_F(FlTextInputHandlerTest, InputHintsMultiline) {
+  EXPECT_CALL(mock_gtk,
+              g_object_set(::testing::_, ::testing::StrEq("input-purpose"),
+                           GTK_INPUT_PURPOSE_FREE_FORM));
+  EXPECT_CALL(
+      mock_gtk,
+      g_object_set(::testing::_, ::testing::StrEq("input-hints"),
+                   static_cast<gint>(GTK_INPUT_HINT_SPELLCHECK |
+                                     GTK_INPUT_HINT_UPPERCASE_SENTENCES)));
+
+  set_client(messenger, {
+                            .client_id = 1,
+                            .input_type = "TextInputType.multiline",
+                        });
+}
+
+TEST_F(FlTextInputHandlerTest, InputHintsWebSearch) {
+  EXPECT_CALL(mock_gtk,
+              g_object_set(::testing::_, ::testing::StrEq("input-purpose"),
+                           GTK_INPUT_PURPOSE_FREE_FORM));
+  EXPECT_CALL(mock_gtk,
+              g_object_set(::testing::_, ::testing::StrEq("input-hints"),
+                           GTK_INPUT_HINT_LOWERCASE));
+
+  set_client(messenger, {
+                            .client_id = 1,
+                            .input_type = "TextInputType.webSearch",
+                        });
+}
+
+TEST_F(FlTextInputHandlerTest, InputHintsTwitter) {
+  EXPECT_CALL(mock_gtk,
+              g_object_set(::testing::_, ::testing::StrEq("input-purpose"),
+                           GTK_INPUT_PURPOSE_FREE_FORM));
+  EXPECT_CALL(
+      mock_gtk,
+      g_object_set(::testing::_, ::testing::StrEq("input-hints"),
+                   static_cast<gint>(GTK_INPUT_HINT_SPELLCHECK |
+                                     GTK_INPUT_HINT_UPPERCASE_SENTENCES)));
+
+  set_client(messenger, {
+                            .client_id = 1,
+                            .input_type = "TextInputType.twitter",
+                        });
+}
+
+TEST_F(FlTextInputHandlerTest, DefaultInputPurposeAndHints) {
+  EXPECT_CALL(mock_gtk,
+              g_object_set(::testing::_, ::testing::StrEq("input-purpose"),
+                           GTK_INPUT_PURPOSE_FREE_FORM));
+  EXPECT_CALL(mock_gtk,
+              g_object_set(::testing::_, ::testing::StrEq("input-hints"),
+                           GTK_INPUT_HINT_NONE));
+
+  set_client(messenger, {
+                            .client_id = 1,
+                            .input_type = "TextInputType.text",
+                        });
+}
+
+TEST_F(FlTextInputHandlerTest, UpdateConfig) {
+  set_client(messenger, {
+                            .client_id = 1,
+                            .input_action = "TextInputAction.none",
+                        });
+
+  // Update config with a different input action
+  gboolean called = FALSE;
+  g_autoptr(FlValue) config = build_map({
+      {"inputAction", fl_value_new_string("TextInputAction.send")},
+      {"inputType", build_map({
+                        {"name", fl_value_new_string("TextInputType.text")},
+                    })},
+      {"enableDeltaModel", fl_value_new_bool(false)},
+  });
+  fl_mock_binary_messenger_invoke_json_method(
+      messenger, "flutter/textinput", "TextInput.updateConfig", config,
+      [](FlMockBinaryMessenger* messenger, FlMethodResponse* response,
+         gpointer user_data) {
+        gboolean* called = static_cast<gboolean*>(user_data);
+        *called = TRUE;
+
+        EXPECT_TRUE(FL_IS_METHOD_SUCCESS_RESPONSE(response));
+
+        g_autoptr(FlValue) expected_result = fl_value_new_null();
+        EXPECT_TRUE(fl_value_equal(fl_method_success_response_get_result(
+                                       FL_METHOD_SUCCESS_RESPONSE(response)),
+                                   expected_result));
+      },
+      &called);
+  EXPECT_TRUE(called);
+
+  set_editing_state(messenger, {
+                                   .text = "Flutter",
+                                   .selection_base = 7,
+                                   .selection_extent = 7,
+                               });
+
+  // Verify the action was updated by checking perform action call
+  int call_count = 0;
+  fl_mock_binary_messenger_set_json_method_channel(
+      messenger, "flutter/textinput",
+      [](FlMockBinaryMessenger* messenger, GTask* task, const gchar* name,
+         FlValue* args, gpointer user_data) {
+        int* call_count = static_cast<int*>(user_data);
+
+        EXPECT_STREQ(name, "TextInputClient.performAction");
+        g_autoptr(FlValue) expected_args = build_list({
+            fl_value_new_int(1),  // client_id
+            fl_value_new_string("TextInputAction.send"),
+        });
+        EXPECT_TRUE(fl_value_equal(args, expected_args));
+        (*call_count)++;
+
+        return FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
+      },
+      &call_count);
+
+  send_key_event(handler, GDK_KEY_Return);
+  EXPECT_EQ(call_count, 1);
 }

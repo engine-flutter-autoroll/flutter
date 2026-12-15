@@ -8,9 +8,12 @@ import("//flutter/build/bin_to_obj.gni")
 import("//flutter/build/zip_bundle.gni")
 import("//flutter/common/config.gni")
 import("//flutter/impeller/tools/impeller.gni")
+import("//flutter/lib/snapshot/gen_snapshot.gni")
 import("//flutter/shell/config.gni")
 import("//flutter/shell/gpu/gpu.gni")
 import("//flutter/shell/version/version.gni")
+import("//flutter/testing/symbols/check_forbidden_native_symbols.gni")
+import("//flutter/testing/testing.gni")
 import("//flutter/vulkan/config.gni")
 
 shell_gpu_configuration("android_gpu_configuration") {
@@ -28,7 +31,7 @@ source_set("image_generator") {
 
   deps = [
     "//flutter/fml",
-    "//flutter/lib/ui:ui",
+    "//flutter/lib/ui",
     "//flutter/skia",
   ]
 
@@ -38,31 +41,52 @@ source_set("image_generator") {
   ]
 }
 
+test_fixtures("flutter_shell_native_fixtures") {
+  fixtures = []
+}
+
 executable("flutter_shell_native_unittests") {
   visibility = [ "*" ]
   testonly = true
   sources = [
+    "android_context_dynamic_impeller_unittests.cc",
     "android_context_gl_impeller_unittests.cc",
-    "android_context_gl_unittests.cc",
+    "android_image_generator_unittests.cc",
     "android_shell_holder_unittests.cc",
+    "android_surface_gl_impeller_unittests.cc",
     "apk_asset_provider_unittests.cc",
     "flutter_shell_native_unittests.cc",
     "image_lru_unittests.cc",
+    "platform_view_android_jni_impl_unittests.cc",
     "platform_view_android_unittests.cc",
+    "surface_texture_blit_sync_vk_unittests.cc",
+    "surface_texture_external_texture_unittests.cc",
+    "surface_texture_external_texture_vk_impeller_unittests.cc",
   ]
+  if (!slimpeller) {
+    sources += [ "android_context_gl_unittests.cc" ]
+  }
   public_configs = [ "//flutter:config" ]
+  defines = [ "TESTING" ]
   deps = [
+    ":flutter_shell_native_fixtures",
     ":flutter_shell_native_src",
     "//flutter/fml",
+    "//flutter/impeller/renderer/backend/vulkan:mock_vulkan",
+    "//flutter/impeller/renderer/testing:mocks",
     "//flutter/shell/platform/android/jni:jni_mock",
+    "//flutter/shell/platform/android/jni:mock_jni_env",
+    "//flutter/testing:testing_lib",
     "//flutter/third_party/googletest:gmock",
     "//flutter/third_party/googletest:gtest",
   ]
 }
 
+_flutter_shell_native_output_name = "flutter"
+
 shared_library("flutter_shell_native") {
   inputs = [ "android_exports.lst" ]
-  output_name = "flutter"
+  output_name = _flutter_shell_native_output_name
   deps = [ ":flutter_shell_native_src" ]
   ldflags = [ "-Wl,--version-script=" +
               rebase_path("android_exports.lst", root_build_dir) ]
@@ -80,10 +104,10 @@ source_set("flutter_shell_native_src") {
   visibility = [ ":*" ]
 
   sources = [
+    "android_context_dynamic_impeller.cc",
+    "android_context_dynamic_impeller.h",
     "android_context_gl_impeller.cc",
     "android_context_gl_impeller.h",
-    "android_context_gl_skia.cc",
-    "android_context_gl_skia.h",
     "android_context_vk_impeller.cc",
     "android_context_vk_impeller.h",
     "android_display.cc",
@@ -94,12 +118,10 @@ source_set("flutter_shell_native_src") {
     "android_environment_gl.h",
     "android_shell_holder.cc",
     "android_shell_holder.h",
+    "android_surface_dynamic_impeller.cc",
+    "android_surface_dynamic_impeller.h",
     "android_surface_gl_impeller.cc",
     "android_surface_gl_impeller.h",
-    "android_surface_gl_skia.cc",
-    "android_surface_gl_skia.h",
-    "android_surface_software.cc",
-    "android_surface_software.h",
     "android_surface_vk_impeller.cc",
     "android_surface_vk_impeller.h",
     "apk_asset_provider.cc",
@@ -112,8 +134,6 @@ source_set("flutter_shell_native_src") {
     "image_external_texture_gl.h",
     "image_external_texture_gl_impeller.cc",
     "image_external_texture_gl_impeller.h",
-    "image_external_texture_gl_skia.cc",
-    "image_external_texture_gl_skia.h",
     "image_external_texture_vk_impeller.cc",
     "image_external_texture_vk_impeller.h",
     "image_lru.cc",
@@ -127,17 +147,32 @@ source_set("flutter_shell_native_src") {
     "platform_view_android.h",
     "platform_view_android_jni_impl.cc",
     "platform_view_android_jni_impl.h",
+    "surface_texture_blit_sync_vk.cc",
+    "surface_texture_blit_sync_vk.h",
     "surface_texture_external_texture.cc",
     "surface_texture_external_texture.h",
     "surface_texture_external_texture_gl_impeller.cc",
     "surface_texture_external_texture_gl_impeller.h",
-    "surface_texture_external_texture_gl_skia.cc",
-    "surface_texture_external_texture_gl_skia.h",
     "surface_texture_external_texture_vk_impeller.cc",
     "surface_texture_external_texture_vk_impeller.h",
     "vsync_waiter_android.cc",
     "vsync_waiter_android.h",
   ]
+
+  if (!slimpeller) {
+    sources += [
+      "android_context_gl_skia.cc",
+      "android_context_gl_skia.h",
+      "android_surface_gl_skia.cc",
+      "android_surface_gl_skia.h",
+      "android_surface_software.cc",
+      "android_surface_software.h",
+      "image_external_texture_gl_skia.cc",
+      "image_external_texture_gl_skia.h",
+      "surface_texture_external_texture_gl_skia.cc",
+      "surface_texture_external_texture_gl_skia.h",
+    ]
+  }
 
   sources += get_target_outputs(":icudtl_asm")
 
@@ -166,7 +201,7 @@ source_set("flutter_shell_native_src") {
     "//flutter/shell/platform/android/surface",
     "//flutter/shell/platform/android/surface:native_window",
     "//flutter/skia",
-    "//flutter/third_party/txt",
+    "//flutter/txt",
     "//flutter/vulkan",
   ]
 
@@ -190,7 +225,7 @@ action("gen_android_build_config_java") {
 
   args = [
     "--out",
-    rebase_path(build_config_java),
+    rebase_path(build_config_java, root_build_dir),
     "--runtime-mode",
     flutter_runtime_mode,
   ]
@@ -207,7 +242,9 @@ android_java_sources = [
   "io/flutter/Build.java",
   "io/flutter/FlutterInjector.java",
   "io/flutter/Log.java",
+  "io/flutter/app/FlutterApplication.java",
   "io/flutter/embedding/android/AndroidTouchProcessor.java",
+  "io/flutter/embedding/android/ContentSizingFlag.java",
   "io/flutter/embedding/android/ExclusiveAppComponent.java",
   "io/flutter/embedding/android/FlutterActivity.java",
   "io/flutter/embedding/android/FlutterActivityAndFragmentDelegate.java",
@@ -217,11 +254,13 @@ android_java_sources = [
   "io/flutter/embedding/android/FlutterFragment.java",
   "io/flutter/embedding/android/FlutterFragmentActivity.java",
   "io/flutter/embedding/android/FlutterImageView.java",
+  "io/flutter/embedding/android/FlutterMeasureSpec.java",
   "io/flutter/embedding/android/FlutterPlayStoreSplitApplication.java",
   "io/flutter/embedding/android/FlutterSurfaceView.java",
   "io/flutter/embedding/android/FlutterTextureView.java",
   "io/flutter/embedding/android/FlutterView.java",
   "io/flutter/embedding/android/FlutterViewDelegate.java",
+  "io/flutter/embedding/android/IntentUtils.java",
   "io/flutter/embedding/android/KeyChannelResponder.java",
   "io/flutter/embedding/android/KeyData.java",
   "io/flutter/embedding/android/KeyEmbedderResponder.java",
@@ -229,6 +268,7 @@ android_java_sources = [
   "io/flutter/embedding/android/KeyboardMap.java",
   "io/flutter/embedding/android/MotionEventTracker.java",
   "io/flutter/embedding/android/RenderMode.java",
+  "io/flutter/embedding/android/SurfaceHolderCallbackCompat.java",
   "io/flutter/embedding/android/TransparencyMode.java",
   "io/flutter/embedding/android/WindowInfoRepositoryCallbackAdapterWrapper.java",
   "io/flutter/embedding/engine/FlutterEngine.java",
@@ -245,6 +285,17 @@ android_java_sources = [
   "io/flutter/embedding/engine/dart/PlatformTaskQueue.java",
   "io/flutter/embedding/engine/deferredcomponents/DeferredComponentManager.java",
   "io/flutter/embedding/engine/deferredcomponents/PlayStoreDeferredComponentManager.java",
+  "io/flutter/embedding/engine/flags/FlutterEngineFlags.java",
+  "io/flutter/embedding/engine/flags/FlutterEngineFlagsProvider.java",
+  "io/flutter/embedding/engine/image/BitmapMetadataReader.java",
+  "io/flutter/embedding/engine/image/ExifMetadataReader.java",
+  "io/flutter/embedding/engine/image/FlutterImageDecoder.java",
+  "io/flutter/embedding/engine/image/ImageDecoderDefaultImpl.java",
+  "io/flutter/embedding/engine/image/ImageDecoderHeifApi36Impl.java",
+  "io/flutter/embedding/engine/image/ImageDecoderHeifPre36Impl.java",
+  "io/flutter/embedding/engine/image/ImageUtils.java",
+  "io/flutter/embedding/engine/image/MediaMetadataReader.java",
+  "io/flutter/embedding/engine/image/Metadata.java",
   "io/flutter/embedding/engine/loader/ApplicationInfoLoader.java",
   "io/flutter/embedding/engine/loader/FlutterApplicationInfo.java",
   "io/flutter/embedding/engine/loader/FlutterLoader.java",
@@ -269,6 +320,7 @@ android_java_sources = [
   "io/flutter/embedding/engine/plugins/util/GeneratedPluginRegister.java",
   "io/flutter/embedding/engine/renderer/FlutterRenderer.java",
   "io/flutter/embedding/engine/renderer/FlutterUiDisplayListener.java",
+  "io/flutter/embedding/engine/renderer/FlutterUiResizeListener.java",
   "io/flutter/embedding/engine/renderer/RenderSurface.java",
   "io/flutter/embedding/engine/renderer/SurfaceTextureSurfaceProducer.java",
   "io/flutter/embedding/engine/renderer/SurfaceTextureWrapper.java",
@@ -282,16 +334,18 @@ android_java_sources = [
   "io/flutter/embedding/engine/systemchannels/MouseCursorChannel.java",
   "io/flutter/embedding/engine/systemchannels/NavigationChannel.java",
   "io/flutter/embedding/engine/systemchannels/PlatformChannel.java",
+  "io/flutter/embedding/engine/systemchannels/PlatformViewCreationRequest.java",
+  "io/flutter/embedding/engine/systemchannels/PlatformViewTouch.java",
   "io/flutter/embedding/engine/systemchannels/PlatformViewsChannel.java",
   "io/flutter/embedding/engine/systemchannels/PlatformViewsChannel2.java",
   "io/flutter/embedding/engine/systemchannels/ProcessTextChannel.java",
   "io/flutter/embedding/engine/systemchannels/RestorationChannel.java",
   "io/flutter/embedding/engine/systemchannels/ScribeChannel.java",
+  "io/flutter/embedding/engine/systemchannels/SensitiveContentChannel.java",
   "io/flutter/embedding/engine/systemchannels/SettingsChannel.java",
   "io/flutter/embedding/engine/systemchannels/SpellCheckChannel.java",
   "io/flutter/embedding/engine/systemchannels/SystemChannel.java",
   "io/flutter/embedding/engine/systemchannels/TextInputChannel.java",
-  "io/flutter/plugin/common/ActivityLifecycleListener.java",
   "io/flutter/plugin/common/BasicMessageChannel.java",
   "io/flutter/plugin/common/BinaryCodec.java",
   "io/flutter/plugin/common/BinaryMessenger.java",
@@ -325,6 +379,7 @@ android_java_sources = [
   "io/flutter/plugin/platform/PlatformPlugin.java",
   "io/flutter/plugin/platform/PlatformView.java",
   "io/flutter/plugin/platform/PlatformViewFactory.java",
+  "io/flutter/plugin/platform/PlatformViewGestureTracker.java",
   "io/flutter/plugin/platform/PlatformViewRegistry.java",
   "io/flutter/plugin/platform/PlatformViewRegistryImpl.java",
   "io/flutter/plugin/platform/PlatformViewRenderTarget.java",
@@ -332,6 +387,7 @@ android_java_sources = [
   "io/flutter/plugin/platform/PlatformViewsAccessibilityDelegate.java",
   "io/flutter/plugin/platform/PlatformViewsController.java",
   "io/flutter/plugin/platform/PlatformViewsController2.java",
+  "io/flutter/plugin/platform/PlatformViewsControllerDelegator.java",
   "io/flutter/plugin/platform/SingleViewFakeWindowViewGroup.java",
   "io/flutter/plugin/platform/SingleViewPresentation.java",
   "io/flutter/plugin/platform/SingleViewWindowManager.java",
@@ -340,31 +396,48 @@ android_java_sources = [
   "io/flutter/plugin/platform/VirtualDisplayController.java",
   "io/flutter/plugin/platform/WindowManagerHandler.java",
   "io/flutter/plugin/text/ProcessTextPlugin.java",
+  "io/flutter/plugin/view/SensitiveContentPlugin.java",
   "io/flutter/util/HandlerCompat.java",
   "io/flutter/util/PathUtils.java",
   "io/flutter/util/Preconditions.java",
-  "io/flutter/util/Predicate.java",
   "io/flutter/util/TraceSection.java",
   "io/flutter/util/ViewUtils.java",
   "io/flutter/view/AccessibilityBridge.java",
+  "io/flutter/view/AccessibilityNodeConfigurator.java",
+  "io/flutter/view/AccessibilityStringBuilder.java",
   "io/flutter/view/AccessibilityViewEmbedder.java",
+  "io/flutter/view/BaseRoleConfigurator.java",
+  "io/flutter/view/ClassNameRoleConfigurator.java",
+  "io/flutter/view/ComboBoxRoleConfigurator.java",
   "io/flutter/view/FlutterCallbackInformation.java",
-  "io/flutter/view/FlutterRunArguments.java",
+  "io/flutter/view/MenuRoleConfigurator.java",
+  "io/flutter/view/ProgressBarRoleConfigurator.java",
+  "io/flutter/view/RoleConfiguratorFactory.java",
+  "io/flutter/view/SliderRoleConfigurator.java",
   "io/flutter/view/TextureRegistry.java",
   "io/flutter/view/VsyncWaiter.java",
 ]
 
+if (flutter_runtime_mode == "release" ||
+    flutter_runtime_mode == "jit_release") {
+  android_java_sources += [ "release/io/flutter/embedding/engine/flags/FlutterEngineFlagsProviderImpl.java" ]
+} else {
+  android_java_sources += [ "debug/io/flutter/embedding/engine/flags/FlutterEngineFlagsProviderImpl.java" ]
+}
+
 embedding_dependencies_jars = [
   "//flutter/third_party/android_embedding_dependencies/lib/activity-1.8.1.jar",
-  "//flutter/third_party/android_embedding_dependencies/lib/annotation-jvm-1.8.0.jar",
+  "//flutter/third_party/android_embedding_dependencies/lib/annotation-jvm-1.8.1.jar",
   "//flutter/third_party/android_embedding_dependencies/lib/annotation-experimental-1.4.0.jar",
   "//flutter/third_party/android_embedding_dependencies/lib/annotations-23.0.0.jar",
   "//flutter/third_party/android_embedding_dependencies/lib/collection-1.1.0.jar",
   "//flutter/third_party/android_embedding_dependencies/lib/core-1.13.1.jar",
-  "//flutter/third_party/android_embedding_dependencies/lib/core-1.10.3.jar",
+  "//flutter/third_party/android_embedding_dependencies/lib/core-common-2.0.3.jar",
   "//flutter/third_party/android_embedding_dependencies/lib/core-common-2.2.0.jar",
   "//flutter/third_party/android_embedding_dependencies/lib/core-runtime-2.2.0.jar",
   "//flutter/third_party/android_embedding_dependencies/lib/customview-1.0.0.jar",
+  "//flutter/third_party/android_embedding_dependencies/lib/exifinterface-1.4.1.jar",
+  "//flutter/third_party/android_embedding_dependencies/lib/feature-delivery-2.1.0.jar",
   "//flutter/third_party/android_embedding_dependencies/lib/fragment-1.7.1.jar",
   "//flutter/third_party/android_embedding_dependencies/lib/kotlin-stdlib-1.8.22.jar",
   "//flutter/third_party/android_embedding_dependencies/lib/kotlin-stdlib-common-1.8.22.jar",
@@ -386,6 +459,8 @@ embedding_dependencies_jars = [
   "//flutter/third_party/android_embedding_dependencies/lib/viewpager-1.0.0.jar",
   "//flutter/third_party/android_embedding_dependencies/lib/window-1.2.0.jar",
   "//flutter/third_party/android_embedding_dependencies/lib/window-java-1.2.0.jar",
+  "//flutter/third_party/android_embedding_dependencies/lib/play-services-basement-18.1.0.jar",
+  "//flutter/third_party/android_embedding_dependencies/lib/play-services-tasks-18.0.2.jar",
   "//flutter/third_party/android_embedding_dependencies/lib/relinker-1.4.5.jar",
 ]
 
@@ -396,14 +471,21 @@ action("check_imports") {
 
   stamp_file = "$root_out_dir/check_android_imports"
 
-  # File does not actually get created, but GN expects us to have an output here.
+  # File does not actually get created, but GN expects us to have an output
+  # here.
   outputs = [ stamp_file ]
 
   args = [
            "--stamp",
-           rebase_path(stamp_file),
+           rebase_path(stamp_file, root_build_dir),
            "--files",
-         ] + rebase_path(android_java_sources)
+         ] + rebase_path(android_java_sources, root_build_dir)
+}
+
+check_forbidden_native_symbols("check_native_symbols") {
+  deps = [ ":flutter_shell_native" ]
+  _out_dir = get_label_info(":flutter_shell_native", "root_out_dir")
+  library = "$_out_dir/lib$_flutter_shell_native_output_name.so"
 }
 
 action("flutter_shell_java") {
@@ -431,7 +513,7 @@ action("flutter_shell_java") {
              lambda_jar,
            ] + embedding_dependencies_jars
 
-  _rebased_current_path = rebase_path(".")
+  _rebased_current_path = rebase_path(".", root_build_dir)
   _rebased_jar_path = rebase_path(jar_path, root_build_dir)
   _rebased_source_jar_path = rebase_path(source_jar_path, root_build_dir)
   _rebased_depfile = rebase_path(depfile, root_build_dir)
@@ -514,8 +596,11 @@ action("android_jar") {
   ]
 
   deps = [
+    ":check_native_symbols",
     ":flutter_shell_java",
     ":flutter_shell_native",
+    ":pom_content_hash_embedding",
+    ":pom_content_hash_libflutter",
     ":pom_embedding",
     ":pom_libflutter",
   ]
@@ -578,9 +663,33 @@ action("pom_libflutter") {
 
   args = [
     "--destination",
-    rebase_path(root_build_dir),
+    rebase_path(root_build_dir, root_build_dir),
     "--engine-version",
     engine_version,
+    "--engine-artifact-id",
+    artifact_id,
+  ]
+}
+
+action("pom_content_hash_libflutter") {
+  script = "//flutter/tools/androidx/generate_pom_file.py"
+
+  inputs = [ "//flutter/tools/androidx/files.json" ]
+
+  artifact_id =
+      string_replace(android_app_abi, "-", "_") + "_" + flutter_runtime_mode
+
+  hash_dir = "$root_build_dir/content_hash"
+  outputs = [
+    "$hash_dir/$artifact_id.pom",
+    "$hash_dir/$artifact_id.maven-metadata.xml",
+  ]
+
+  args = [
+    "--destination",
+    rebase_path(hash_dir, root_build_dir),
+    "--engine-version",
+    content_hash,
     "--engine-artifact-id",
     artifact_id,
   ]
@@ -600,7 +709,7 @@ action("pom_embedding") {
 
   args = [
     "--destination",
-    rebase_path(root_build_dir),
+    rebase_path(root_build_dir, root_build_dir),
     "--engine-version",
     engine_version,
     "--engine-artifact-id",
@@ -610,9 +719,29 @@ action("pom_embedding") {
   ]
 }
 
-# TODO(jsimmons): remove this placeholder when it is no longer used by the LUCI recipes
-group("robolectric_tests") {
-  deps = [ ":android_jar" ]
+action("pom_content_hash_embedding") {
+  script = "//flutter/tools/androidx/generate_pom_file.py"
+
+  inputs = [ "//flutter/tools/androidx/files.json" ]
+
+  artifact_id = "flutter_embedding_$flutter_runtime_mode"
+
+  hash_dir = "$root_build_dir/content_hash"
+  outputs = [
+    "$hash_dir/$artifact_id.pom",
+    "$hash_dir/$artifact_id.maven-metadata.xml",
+  ]
+
+  args = [
+    "--destination",
+    rebase_path(hash_dir, root_build_dir),
+    "--engine-version",
+    content_hash,
+    "--engine-artifact-id",
+    artifact_id,
+    "--include-embedding-dependencies",
+    "true",
+  ]
 }
 
 zip_bundle("android_symbols") {
@@ -624,7 +753,10 @@ zip_bundle("android_symbols") {
     },
   ]
 
-  deps = [ ":flutter_shell_native" ]
+  deps = [
+    ":check_native_symbols",
+    ":flutter_shell_native",
+  ]
 }
 
 zip_bundle("flutter_jar_zip") {
@@ -646,13 +778,13 @@ action("gen_android_javadoc") {
   outputs = [ "$target_gen_dir/javadocs" ]
   args = [
     "--out-dir",
-    rebase_path(outputs[0]),
+    rebase_path(outputs[0], root_build_dir),
     "--android-source-root",
-    rebase_path("."),
+    rebase_path(".", root_build_dir),
     "--build-config-path",
-    rebase_path(target_gen_dir),
+    rebase_path(target_gen_dir, root_build_dir),
     "--src-dir",
-    rebase_path("//"),
+    rebase_path("//", root_build_dir),
     "--quiet",
   ]
 
@@ -680,11 +812,22 @@ generated_file("android_entitlement_config") {
 
 if (target_cpu != "x86") {
   zip_bundle("gen_snapshot") {
-    gen_snapshot_bin = "gen_snapshot"
     gen_snapshot_out_dir =
         get_label_info("$dart_src/runtime/bin:gen_snapshot($host_toolchain)",
                        "root_out_dir")
-    gen_snapshot_path = rebase_path("$gen_snapshot_out_dir/$gen_snapshot_bin")
+
+    # The source gen_snapshot binary from the build outputs.
+    gen_snapshot_src = rebase_path("$gen_snapshot_out_dir/gen_snapshot")
+
+    # The output gen_snapshot binary name in the archive.
+    gen_snapshot_dest = "gen_snapshot"
+
+    if (host_os == "mac") {
+      gen_snapshot_src = "$root_out_dir/universal/gen_snapshot"
+    } else if (host_os == "win") {
+      gen_snapshot_src = "$root_out_dir/gen_snapshot.exe"
+      gen_snapshot_dest = "gen_snapshot.exe"
+    }
 
     if (host_os == "linux") {
       output = "$android_zip_archive_dir/linux-x64.zip"
@@ -692,57 +835,16 @@ if (target_cpu != "x86") {
       output = "$android_zip_archive_dir/darwin-x64.zip"
     } else if (host_os == "win") {
       output = "$android_zip_archive_dir/windows-x64.zip"
-      gen_snapshot_bin = "gen_snapshot.exe"
-      gen_snapshot_path = rebase_path("$root_out_dir/$gen_snapshot_bin")
     }
 
     files = [
       {
-        source = gen_snapshot_path
-        destination = gen_snapshot_bin
+        source = gen_snapshot_src
+        destination = gen_snapshot_dest
       },
     ]
 
-    deps = [ "$dart_src/runtime/bin:gen_snapshot($host_toolchain)" ]
-
-    if (host_os == "mac") {
-      deps += [ ":android_entitlement_config" ]
-      files += [
-        {
-          source = "$target_gen_dir/android_entitlements.txt"
-          destination = "entitlements.txt"
-        },
-      ]
-    }
-  }
-
-  # TODO(godofredoc): Remove gen_snapshot and rename new_gen_snapshot when v2 migration is complete.
-  # BUG: https://github.com/flutter/flutter/issues/105351
-  zip_bundle("new_gen_snapshot") {
-    gen_snapshot_bin = "gen_snapshot"
-    gen_snapshot_out_dir =
-        get_label_info("$dart_src/runtime/bin:gen_snapshot($host_toolchain)",
-                       "root_out_dir")
-    gen_snapshot_path = rebase_path("$gen_snapshot_out_dir/$gen_snapshot_bin")
-
-    if (host_os == "linux") {
-      output = "$android_zip_archive_dir/$full_platform_name-$flutter_runtime_mode/linux-x64.zip"
-    } else if (host_os == "mac") {
-      output = "$android_zip_archive_dir/$full_platform_name-$flutter_runtime_mode/darwin-x64.zip"
-    } else if (host_os == "win") {
-      output = "$android_zip_archive_dir/$full_platform_name-$flutter_runtime_mode/windows-x64.zip"
-      gen_snapshot_bin = "gen_snapshot.exe"
-      gen_snapshot_path = rebase_path("$root_out_dir/$gen_snapshot_bin")
-    }
-
-    files = [
-      {
-        source = gen_snapshot_path
-        destination = gen_snapshot_bin
-      },
-    ]
-
-    deps = [ "$dart_src/runtime/bin:gen_snapshot($host_toolchain)" ]
+    deps = [ "//flutter/lib/snapshot:generate_snapshot_bins" ]
 
     if (host_os == "mac") {
       deps += [ ":android_entitlement_config" ]
@@ -756,7 +858,8 @@ if (target_cpu != "x86") {
   }
 }
 
-if (host_os == "linux" && (target_cpu == "x64" || target_cpu == "arm64")) {
+if (host_os == "linux" &&
+    (target_cpu == "x64" || target_cpu == "arm64" || target_cpu == "riscv64")) {
   zip_bundle("analyze_snapshot") {
     deps = [ "$dart_src/runtime/bin:analyze_snapshot($host_toolchain)" ]
 
@@ -765,8 +868,7 @@ if (host_os == "linux" && (target_cpu == "x64" || target_cpu == "arm64")) {
         get_label_info(
             "$dart_src/runtime/bin:analyze_snapshot($host_toolchain)",
             "root_out_dir")
-    analyze_snapshot_path =
-        rebase_path("$analyze_snapshot_out_dir/$analyze_snapshot_bin")
+    analyze_snapshot_path = "$analyze_snapshot_out_dir/$analyze_snapshot_bin"
 
     if (host_os == "linux") {
       output = "$android_zip_archive_dir/analyze-snapshot-linux-x64.zip"
@@ -775,38 +877,7 @@ if (host_os == "linux" && (target_cpu == "x64" || target_cpu == "arm64")) {
     } else if (host_os == "win") {
       output = "$android_zip_archive_dir/analyze-snapshot-windows-x64.zip"
       analyze_snapshot_bin = "analyze-snapshot.exe"
-      analyze_snapshot_path = rebase_path("$root_out_dir/$analyze_snapshot_bin")
-    }
-
-    files = [
-      {
-        source = analyze_snapshot_path
-        destination = analyze_snapshot_bin
-      },
-    ]
-  }
-
-  # TODO(godofredoc): Remove analyze_snapshot and rename new_analyze_snapshot when v2 migration is complete.
-  # BUG: https://github.com/flutter/flutter/issues/105351
-  zip_bundle("new_analyze_snapshot") {
-    deps = [ "$dart_src/runtime/bin:analyze_snapshot($host_toolchain)" ]
-
-    analyze_snapshot_bin = "analyze_snapshot"
-    analyze_snapshot_out_dir =
-        get_label_info(
-            "$dart_src/runtime/bin:analyze_snapshot($host_toolchain)",
-            "root_out_dir")
-    analyze_snapshot_path =
-        rebase_path("$analyze_snapshot_out_dir/$analyze_snapshot_bin")
-
-    if (host_os == "linux") {
-      output = "$android_zip_archive_dir/$full_platform_name-$flutter_runtime_mode/analyze-snapshot-linux-x64.zip"
-    } else if (host_os == "mac") {
-      output = "$android_zip_archive_dir/$full_platform_name-$flutter_runtime_mode/analyze-snapshot-darwin-x64.zip"
-    } else if (host_os == "win") {
-      output = "$android_zip_archive_dir/$full_platform_name-$flutter_runtime_mode/analyze-snapshot-windows-x64.zip"
-      analyze_snapshot_bin = "analyze-snapshot.exe"
-      analyze_snapshot_path = rebase_path("$root_out_dir/$analyze_snapshot_bin")
+      analyze_snapshot_path = "$root_out_dir/$analyze_snapshot_bin"
     }
 
     files = [
@@ -836,18 +907,26 @@ action("embedding_jars") {
 
   deps = [
     ":flutter_shell_java",
+    ":pom_content_hash_embedding",
     ":pom_embedding",
   ]
-  sources = [
+  base_sources = [
     "$root_out_dir/flutter_embedding_$flutter_runtime_mode.jar",
     "$root_out_dir/flutter_embedding_$flutter_runtime_mode.pom",
   ]
+  hash_dir = "$root_build_dir/content_hash"
+  hash_sources = [
+    "$hash_dir/flutter_embedding_$flutter_runtime_mode.pom",
+    "$root_out_dir/flutter_embedding_$flutter_runtime_mode.jar",
+  ]
+  sources = base_sources + hash_sources
+
   outputs = []
   args = []
   base_name = "$root_out_dir/zip_archives/download.flutter.io/io/flutter/" +
               "flutter_embedding_$flutter_runtime_mode/1.0.0-$engine_version/" +
               "flutter_embedding_$flutter_runtime_mode-1.0.0-${engine_version}"
-  foreach(source, sources) {
+  foreach(source, base_sources) {
     extension = get_path_info(source, "extension")
     name = get_path_info(source, "name")
     if (extension == "jar") {
@@ -858,17 +937,51 @@ action("embedding_jars") {
       args += [
         "-i",
         "${name}.jar",
-        rebase_path("${base_name}.jar"),
+        rebase_path("${base_name}.jar", root_build_dir),
         "-i",
         "${name}-sources.jar",
-        rebase_path("${base_name}-sources.jar"),
+        rebase_path("${base_name}-sources.jar", root_build_dir),
       ]
     } else {
       outputs += [ "${base_name}.${extension}" ]
       args += [
         "-i",
-        rebase_path(source),
-        rebase_path("${base_name}.${extension}"),
+        rebase_path(source, root_build_dir),
+        rebase_path("${base_name}.${extension}", root_build_dir),
+      ]
+    }
+  }
+
+  # NOTE(codefu): the URL having /*-$engine_version/ is expected; we want these
+  # files in one URL. The flutter-recipes duplicate them to content_hash as
+  # part of its upload step.
+  # More info here: https://github.com/flutter/flutter/issues/172259
+  hash_base_name =
+      "$root_out_dir/zip_archives/download.flutter.io/io/flutter/" +
+      "flutter_embedding_$flutter_runtime_mode/1.0.0-$engine_version/" +
+      "flutter_embedding_$flutter_runtime_mode-1.0.0-${content_hash}"
+  foreach(source, hash_sources) {
+    extension = get_path_info(source, "extension")
+    name = get_path_info(source, "name")
+    if (extension == "jar") {
+      outputs += [
+        "${hash_base_name}.jar",
+        "${hash_base_name}-sources.jar",
+      ]
+      args += [
+        "-i",
+        "${name}.jar",
+        rebase_path("${hash_base_name}.jar", root_build_dir),
+        "-i",
+        "${name}-sources.jar",
+        rebase_path("${hash_base_name}-sources.jar", root_build_dir),
+      ]
+    } else {
+      outputs += [ "${hash_base_name}.${extension}" ]
+      args += [
+        "-i",
+        rebase_path(source, root_build_dir),
+        rebase_path("${hash_base_name}.${extension}", root_build_dir),
       ]
     }
   }
@@ -880,28 +993,54 @@ action("abi_jars") {
   script = "//flutter/build/android_artifacts.py"
   deps = [
     ":android_jar",
+    ":pom_content_hash_libflutter",
     ":pom_libflutter",
   ]
 
   artifact_id =
       string_replace(android_app_abi, "-", "_") + "_" + flutter_runtime_mode
-  sources = [
+  base_sources = [
     "$root_out_dir/${artifact_id}.jar",
     "$root_out_dir/${artifact_id}.pom",
   ]
+  hash_dir = "$root_build_dir/content_hash"
+  hash_sources = [
+    "$hash_dir/${artifact_id}.pom",
+    "$root_out_dir/${artifact_id}.jar",
+  ]
+  sources = base_sources + hash_sources
   outputs = []
   args = []
   base_name = "$root_out_dir/zip_archives/download.flutter.io/io/flutter/" +
               "${artifact_id}/1.0.0-$engine_version/" +
               "${artifact_id}-1.0.0-${engine_version}"
-  foreach(source, sources) {
+  foreach(source, base_sources) {
     extension = get_path_info(source, "extension")
     name = get_path_info(source, "name")
     outputs += [ "${base_name}.${extension}" ]
     args += [
       "-i",
-      rebase_path(source),
-      rebase_path("${base_name}.${extension}"),
+      rebase_path(source, root_build_dir),
+      rebase_path("${base_name}.${extension}", root_build_dir),
+    ]
+  }
+
+  # NOTE(codefu): the URL having /*-$engine_version/ is expected; we want these
+  # files in one URL. The flutter-recipes duplicate them to content_hash as
+  # part of its upload step.
+  # More info here: https://github.com/flutter/flutter/issues/172259
+  hash_base_name =
+      "$root_out_dir/zip_archives/download.flutter.io/io/flutter/" +
+      "${artifact_id}/1.0.0-$engine_version/" +
+      "${artifact_id}-1.0.0-${content_hash}"
+  foreach(source, hash_sources) {
+    extension = get_path_info(source, "extension")
+    name = get_path_info(source, "name")
+    outputs += [ "${hash_base_name}.${extension}" ]
+    args += [
+      "-i",
+      rebase_path(source, root_build_dir),
+      rebase_path("${hash_base_name}.${extension}", root_build_dir),
     ]
   }
 }

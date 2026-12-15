@@ -40,21 +40,33 @@ class MockWindow : public FlutterWindow {
   MOCK_METHOD(void, OnPaint, (), (override));
   MOCK_METHOD(void,
               OnPointerMove,
-              (double, double, FlutterPointerDeviceKind, int32_t, int),
+              (double,
+               double,
+               FlutterPointerDeviceKind,
+               int32_t,
+               uint64_t,
+               uint32_t,
+               uint32_t,
+               int),
               (override));
   MOCK_METHOD(void,
               OnPointerDown,
-              (double, double, FlutterPointerDeviceKind, int32_t, UINT),
+              (double,
+               double,
+               FlutterPointerDeviceKind,
+               int32_t,
+               uint64_t,
+               uint32_t,
+               uint32_t),
               (override));
   MOCK_METHOD(void,
               OnPointerUp,
-              (double, double, FlutterPointerDeviceKind, int32_t, UINT),
+              (double, double, FlutterPointerDeviceKind, int32_t, uint64_t),
               (override));
   MOCK_METHOD(void,
               OnPointerLeave,
               (double, double, FlutterPointerDeviceKind, int32_t),
               (override));
-  MOCK_METHOD(void, OnSetCursor, (), (override));
   MOCK_METHOD(void, OnText, (const std::u16string&), (override));
   MOCK_METHOD(void,
               OnKey,
@@ -77,6 +89,7 @@ class MockWindow : public FlutterWindow {
               OnImeComposition,
               (UINT const, WPARAM const, LPARAM const),
               (override));
+  MOCK_METHOD(FlutterEngineDisplayId, GetDisplayId, (), (override));
 
   MOCK_METHOD(void, OnThemeChange, (), (override));
 
@@ -93,8 +106,12 @@ class MockWindow : public FlutterWindow {
                             WPARAM const wparam,
                             LPARAM const lparam);
 
- protected:
-  LRESULT Win32DefWindowProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam);
+  MOCK_METHOD(LRESULT,
+              Win32DefWindowProc,
+              (HWND, UINT, WPARAM, LPARAM),
+              (override));
+
+  MOCK_METHOD(BOOL, Win32PeekMessage, (LPMSG, UINT, UINT, UINT), (override));
 
  private:
   FML_DISALLOW_COPY_AND_ASSIGN(MockWindow);

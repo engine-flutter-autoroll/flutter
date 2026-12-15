@@ -20,10 +20,10 @@ void main() {
       fileSystem = MemoryFileSystem.test();
     });
 
-    testWithoutContext('creates fingerprint with specified properties and files', () {
+    test('creates fingerprint with specified properties and files', () {
       fileSystem.file('a.dart').createSync();
 
-      final Fingerprinter fingerprinter = Fingerprinter(
+      final fingerprinter = Fingerprinter(
         fingerprintPath: 'out.fingerprint',
         paths: <String>['a.dart'],
         fileSystem: fileSystem,
@@ -33,10 +33,10 @@ void main() {
       expect(fingerprint, Fingerprint.fromBuildInputs(const <String>['a.dart'], fileSystem));
     });
 
-    testWithoutContext('creates fingerprint with file checksums', () {
+    test('creates fingerprint with file checksums', () {
       fileSystem.file('a.dart').createSync();
 
-      final Fingerprinter fingerprinter = Fingerprinter(
+      final fingerprinter = Fingerprinter(
         fingerprintPath: 'out.fingerprint',
         paths: <String>['a.dart'],
         fileSystem: fileSystem,
@@ -46,11 +46,11 @@ void main() {
       expect(fingerprint, Fingerprint.fromBuildInputs(const <String>['a.dart'], fileSystem));
     });
 
-    testWithoutContext('fingerprint does not match if not present', () {
+    test('fingerprint does not match if not present', () {
       fileSystem.file('a.dart').createSync();
       fileSystem.file('b.dart').createSync();
 
-      final Fingerprinter fingerprinter = Fingerprinter(
+      final fingerprinter = Fingerprinter(
         fingerprintPath: 'out.fingerprint',
         paths: <String>['a.dart', 'b.dart'],
         fileSystem: fileSystem,
@@ -59,12 +59,12 @@ void main() {
       expect(fingerprinter.doesFingerprintMatch(), isFalse);
     });
 
-    testWithoutContext('fingerprint does match if identical', () {
+    test('fingerprint does match if identical', () {
       fileSystem.file('a.dart').createSync();
       fileSystem.file('b.dart').createSync();
 
-      const String fingerprintPath = 'path/to/out.fingerprint';
-      final Fingerprinter fingerprinter = Fingerprinter(
+      const fingerprintPath = 'path/to/out.fingerprint';
+      final fingerprinter = Fingerprinter(
         fingerprintPath: fingerprintPath,
         paths: <String>['a.dart', 'b.dart'],
         fileSystem: fileSystem,
@@ -75,9 +75,9 @@ void main() {
       expect(fileSystem.file(fingerprintPath), exists);
     });
 
-    testWithoutContext('fails to write fingerprint if inputs are missing', () {
-      const String fingerprintPath = 'path/to/out.fingerprint';
-      final Fingerprinter fingerprinter = Fingerprinter(
+    test('fails to write fingerprint if inputs are missing', () {
+      const fingerprintPath = 'path/to/out.fingerprint';
+      final fingerprinter = Fingerprinter(
         fingerprintPath: fingerprintPath,
         paths: <String>['a.dart'],
         fileSystem: fileSystem,
@@ -95,7 +95,7 @@ void main() {
           fileSystem = MemoryFileSystem.test();
         });
 
-        testWithoutContext('throws if any input file does not exist', () {
+        test('throws if any input file does not exist', () {
           fileSystem.file('a.dart').createSync();
           expect(
             () => Fingerprint.fromBuildInputs(const <String>['a.dart', 'b.dart'], fileSystem),
@@ -103,10 +103,10 @@ void main() {
           );
         });
 
-        testWithoutContext('populates checksums for valid files', () {
+        test('populates checksums for valid files', () {
           fileSystem.file('a.dart').writeAsStringSync('This is a');
           fileSystem.file('b.dart').writeAsStringSync('This is b');
-          final Fingerprint fingerprint = Fingerprint.fromBuildInputs(const <String>[
+          final fingerprint = Fingerprint.fromBuildInputs(const <String>[
             'a.dart',
             'b.dart',
           ], fileSystem);
@@ -114,7 +114,7 @@ void main() {
           final Map<String, dynamic>? jsonObject = castStringKeyedMap(
             json.decode(fingerprint.toJson()),
           );
-          final Map<String, dynamic> files = jsonObject!['files'] as Map<String, dynamic>;
+          final files = jsonObject!['files'] as Map<String, dynamic>;
           expect(files, hasLength(2));
           expect(files['a.dart'], '8a21a15fad560b799f6731d436c1b698');
           expect(files['b.dart'], '6f144e08b58cd0925328610fad7ac07c');
@@ -122,28 +122,28 @@ void main() {
       });
 
       group('fromJson', () {
-        testWithoutContext('throws if JSON is invalid', () {
+        test('throws if JSON is invalid', () {
           expect(() => Fingerprint.fromJson('<xml></xml>'), throwsA(anything));
         });
 
-        testWithoutContext('creates fingerprint from valid JSON', () {
+        test('creates fingerprint from valid JSON', () {
           final String jsonString = json.encode(<String, dynamic>{
             'files': <String, dynamic>{
               'a.dart': '8a21a15fad560b799f6731d436c1b698',
               'b.dart': '6f144e08b58cd0925328610fad7ac07c',
             },
           });
-          final Fingerprint fingerprint = Fingerprint.fromJson(jsonString);
+          final fingerprint = Fingerprint.fromJson(jsonString);
           final Map<String, dynamic>? content = castStringKeyedMap(
             json.decode(fingerprint.toJson()),
           );
-          final Map<String, dynamic> files = content!['files'] as Map<String, dynamic>;
+          final files = content!['files'] as Map<String, dynamic>;
           expect(content, hasLength(1));
           expect(files, hasLength(2));
           expect(files['a.dart'], '8a21a15fad560b799f6731d436c1b698');
           expect(files['b.dart'], '6f144e08b58cd0925328610fad7ac07c');
         });
-        testWithoutContext('treats missing properties and files entries as if empty', () {
+        test('treats missing properties and files entries as if empty', () {
           final String jsonString = json.encode(<String, dynamic>{});
           expect(
             Fingerprint.fromJson(jsonString),
@@ -153,14 +153,14 @@ void main() {
       });
 
       group('operator ==', () {
-        testWithoutContext('reports not equal if file checksums do not match', () {
-          final Map<String, dynamic> a = <String, dynamic>{
+        test('reports not equal if file checksums do not match', () {
+          final a = <String, dynamic>{
             'files': <String, dynamic>{
               'a.dart': '8a21a15fad560b799f6731d436c1b698',
               'b.dart': '6f144e08b58cd0925328610fad7ac07c',
             },
           };
-          final Map<String, dynamic> b = Map<String, dynamic>.of(a);
+          final b = Map<String, dynamic>.of(a);
           b['files'] = <String, dynamic>{
             'a.dart': '8a21a15fad560b799f6731d436c1b698',
             'b.dart': '6f144e08b58cd0925328610fad7ac07d',
@@ -171,14 +171,14 @@ void main() {
           );
         });
 
-        testWithoutContext('reports not equal if file paths do not match', () {
-          final Map<String, dynamic> a = <String, dynamic>{
+        test('reports not equal if file paths do not match', () {
+          final a = <String, dynamic>{
             'files': <String, dynamic>{
               'a.dart': '8a21a15fad560b799f6731d436c1b698',
               'b.dart': '6f144e08b58cd0925328610fad7ac07c',
             },
           };
-          final Map<String, dynamic> b = Map<String, dynamic>.of(a);
+          final b = Map<String, dynamic>.of(a);
           b['files'] = <String, dynamic>{
             'a.dart': '8a21a15fad560b799f6731d436c1b698',
             'c.dart': '6f144e08b58cd0925328610fad7ac07d',
@@ -189,8 +189,8 @@ void main() {
           );
         });
 
-        testWithoutContext('reports equal if properties and file checksums match', () {
-          final Map<String, dynamic> a = <String, dynamic>{
+        test('reports equal if properties and file checksums match', () {
+          final a = <String, dynamic>{
             'files': <String, dynamic>{
               'a.dart': '8a21a15fad560b799f6731d436c1b698',
               'b.dart': '6f144e08b58cd0925328610fad7ac07c',
@@ -203,9 +203,9 @@ void main() {
         });
       });
       group('hashCode', () {
-        testWithoutContext('is consistent with equals, even if map entries are reordered', () {
-          final Fingerprint a = Fingerprint.fromJson('{"properties":{"a":"A","b":"B"},"files":{}}');
-          final Fingerprint b = Fingerprint.fromJson('{"properties":{"b":"B","a":"A"},"files":{}}');
+        test('is consistent with equals, even if map entries are reordered', () {
+          final a = Fingerprint.fromJson('{"properties":{"a":"A","b":"B"},"files":{}}');
+          final b = Fingerprint.fromJson('{"properties":{"b":"B","a":"A"},"files":{}}');
           expect(a, b);
           expect(a.hashCode, b.hashCode);
         });

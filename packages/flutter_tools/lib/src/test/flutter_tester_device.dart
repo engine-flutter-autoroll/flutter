@@ -8,16 +8,15 @@ import 'dart:io' as io; // flutter_ignore: dart_io_import;
 import 'package:meta/meta.dart';
 import 'package:process/process.dart';
 import 'package:stream_channel/stream_channel.dart';
-import 'package:vm_service/vm_service.dart' as vm_service;
 
+import '../artifacts.dart';
 import '../base/dds.dart';
-import '../base/file_system.dart';
 import '../base/io.dart';
 import '../base/logger.dart';
 import '../base/platform.dart';
-import '../convert.dart';
+import '../base/utils.dart';
+import '../context/tool_context.dart';
 import '../device.dart';
-import '../globals.dart' as globals;
 import '../native_assets.dart';
 import '../project.dart';
 import '../resident_runner.dart';
@@ -29,10 +28,7 @@ import 'test_device.dart';
 class FlutterTesterTestDevice extends TestDevice {
   FlutterTesterTestDevice({
     required this.id,
-    required this.platform,
-    required this.fileSystem,
-    required this.processManager,
-    required this.logger,
+    required super.toolContext,
     required this.flutterTesterBinPath,
     required this.debuggingOptions,
     required this.enableVmService,
@@ -45,15 +41,12 @@ class FlutterTesterTestDevice extends TestDevice {
     required this.fontConfigManager,
     required this.nativeAssetsBuilder,
   }) : assert(!debuggingOptions.startPaused || enableVmService),
-       _gotProcessVmServiceUri =
-           enableVmService ? Completer<Uri?>() : (Completer<Uri?>()..complete());
+       _gotProcessVmServiceUri = enableVmService
+           ? Completer<Uri?>()
+           : (Completer<Uri?>()..complete());
 
   /// Used for logging to identify the test that is currently being executed.
   final int id;
-  final Platform platform;
-  final FileSystem fileSystem;
-  final ProcessManager processManager;
-  final Logger logger;
   final String flutterTesterBinPath;
   final DebuggingOptions debuggingOptions;
   final bool enableVmService;
@@ -66,9 +59,9 @@ class FlutterTesterTestDevice extends TestDevice {
   final FontConfigManager fontConfigManager;
   final TestCompilerNativeAssetsBuilder? nativeAssetsBuilder;
 
-  late final DartDevelopmentService _ddsLauncher = DartDevelopmentService(logger: logger);
+  late final _ddsLauncher = DartDevelopmentService(logger: toolContext.logger);
   final Completer<Uri?> _gotProcessVmServiceUri;
-  final Completer<int> _exitCode = Completer<int>();
+  final _exitCode = Completer<int>();
 
   Process? _process;
   HttpServer? _server;
@@ -84,11 +77,18 @@ class FlutterTesterTestDevice extends TestDevice {
     assert(_process == null);
     assert(_server == null);
 
+    final ToolContext(
+      :Artifacts artifacts,
+      :Logger logger,
+      :Platform platform,
+      :ProcessManager processManager,
+    ) = toolContext;
+
     // Prepare our WebSocket server to talk to the engine subprocess.
     // Let the server choose an unused port.
     _server = await bind(host, /*port*/ 0);
     logger.printTrace('test $id: test harness socket server is running at port:${_server!.port}');
-    final List<String> command = <String>[
+    final command = <String>[
       flutterTesterBinPath,
       if (enableVmService) ...<String>[
         // Some systems drive the _FlutterPlatform class in an unusual way, where
@@ -103,6 +103,7 @@ class FlutterTesterTestDevice extends TestDevice {
         '--vm-service-port=${debuggingOptions.enableDds ? 0 : debuggingOptions.hostVmServicePort}',
         if (debuggingOptions.startPaused) '--start-paused',
         if (debuggingOptions.disableServiceAuthCodes) '--disable-service-auth-codes',
+        if (debuggingOptions.disableServiceOriginCheck) '--disable-service-origin-check',
       ] else
         '--disable-vm-service',
       if (host!.type == InternetAddressType.IPv6) '--ipv6',
@@ -112,13 +113,13 @@ class FlutterTesterTestDevice extends TestDevice {
       if (debuggingOptions.enableImpeller == ImpellerStatus.enabled)
         '--enable-impeller'
       else ...<String>['--enable-software-rendering', '--skia-deterministic-rendering'],
+      if (debuggingOptions.enableFlutterGpu) '--enable-flutter-gpu',
       if (debuggingOptions.enableDartProfiling) '--enable-dart-profiling',
       '--non-interactive',
       '--use-test-fonts',
       '--disable-asset-fonts',
       '--packages=${debuggingOptions.buildInfo.packageConfigPath}',
       if (testAssetDirectory != null) '--flutter-assets-dir=$testAssetDirectory',
-      if (debuggingOptions.nullAssertions) '--dart-flags=--null_assertions',
       ...debuggingOptions.dartEntrypointArgs,
       entrypointPath,
     ];
@@ -128,21 +129,20 @@ class FlutterTesterTestDevice extends TestDevice {
     //
     // If FLUTTER_TEST has not been set, assume from this context that this
     // call was invoked by the command 'flutter test'.
-    final String flutterTest =
-        platform.environment.containsKey('FLUTTER_TEST')
-            ? platform.environment['FLUTTER_TEST']!
-            : 'true';
-    final Map<String, String> environment = <String, String>{
+    final String flutterTest = platform.environment.containsKey('FLUTTER_TEST')
+        ? platform.environment['FLUTTER_TEST']!
+        : 'true';
+    final environment = <String, String>{
       'FLUTTER_TEST': flutterTest,
       'FONTCONFIG_FILE': fontConfigManager.fontConfigFile.path,
       'SERVER_PORT': _server!.port.toString(),
       'APP_NAME': flutterProject?.manifest.appName ?? '',
       if (debuggingOptions.enableImpeller == ImpellerStatus.enabled)
         'FLUTTER_TEST_IMPELLER': 'true',
-      if (testAssetDirectory != null) 'UNIT_TEST_ASSETS': testAssetDirectory!,
+      'UNIT_TEST_ASSETS': ?testAssetDirectory,
       if (platform.isWindows && nativeAssetsBuilder != null && flutterProject != null)
         'PATH':
-            '${nativeAssetsBuilder!.windowsBuildDirectory(flutterProject!)};${platform.environment['PATH']}',
+            '${nativeAssetsBuilder!.windowsBuildDirectory(flutterProject!, toolContext: toolContext)};${platform.environment['PATH']}',
     };
 
     logger.printTrace(
@@ -174,14 +174,20 @@ class FlutterTesterTestDevice extends TestDevice {
         );
 
         Uri? forwardingUri;
+        Uri? devToolsUri;
 
         if (debuggingOptions.enableDds) {
           logger.printTrace('test $id: Starting Dart Development Service');
           await _ddsLauncher.startDartDevelopmentServiceFromDebuggingOptions(
             detectedUri,
+            artifacts: artifacts,
+            appName:
+                'Kind: Flutter - Device: flutter tester - '
+                'Package: ${flutterProject?.manifest.appName ?? 'unknown'}',
             debuggingOptions: debuggingOptions,
           );
           forwardingUri = _ddsLauncher.uri;
+          devToolsUri = _ddsLauncher.devToolsUri;
           logger.printTrace(
             'test $id: Dart Development Service started at $forwardingUri, forwarding to VM service at $detectedUri.',
           );
@@ -196,21 +202,20 @@ class FlutterTesterTestDevice extends TestDevice {
           logger: logger,
         );
         logger.printTrace('test $id: Successfully connected to service protocol: $forwardingUri');
-        if (debuggingOptions.serveObservatory) {
-          try {
-            await vmService.callMethodWrapper('_serveObservatory');
-          } on vm_service.RPCError {
-            logger.printWarning('Unable to enable Observatory');
+        if (debuggingOptions.startPaused) {
+          await vmService.waitForUIIsolatePaused();
+          if (!machine!) {
+            logger.printStatus('The Dart VM service is listening on $forwardingUri');
+            if (devToolsUri != null) {
+              logger.printStatus(
+                'The Flutter DevTools debugger and profiler is available at: $devToolsUri',
+              );
+            }
+            logger.printStatus('');
+            logger.printStatus(
+              'The test process has been started. Set any relevant breakpoints and then resume the test in the debugger.',
+            );
           }
-        }
-
-        if (debuggingOptions.startPaused && !machine!) {
-          logger.printStatus('The Dart VM service is listening on $forwardingUri');
-          await _startDevTools(forwardingUri, _ddsLauncher);
-          logger.printStatus('');
-          logger.printStatus(
-            'The test process has been started. Set any relevant breakpoints and then resume the test in the debugger.',
-          );
         }
         _gotProcessVmServiceUri.complete(forwardingUri);
       },
@@ -226,6 +231,7 @@ class FlutterTesterTestDevice extends TestDevice {
 
   @override
   Future<void> kill() async {
+    final Logger logger = toolContext.logger;
     logger.printTrace('test $id: Terminating flutter_tester process');
     _process?.kill(io.ProcessSignal.sigkill);
 
@@ -242,7 +248,7 @@ class FlutterTesterTestDevice extends TestDevice {
     final int exitCode = await _exitCode.future;
 
     // On Windows, the [exitCode] and the terminating signal have no correlation.
-    if (platform.isWindows) {
+    if (toolContext.platform.isWindows) {
       return;
     }
 
@@ -262,27 +268,12 @@ class FlutterTesterTestDevice extends TestDevice {
     CompileExpression? compileExpression,
     required Logger logger,
   }) {
-    return connectToVmService(httpUri, compileExpression: compileExpression, logger: logger);
-  }
-
-  // TODO(bkonyi): remove when ready to serve DevTools from DDS.
-  Future<void> _startDevTools(Uri forwardingUri, DartDevelopmentService? dds) async {
-    _devToolsLauncher = DevtoolsLauncher.instance;
-    logger.printTrace('test $id: Serving DevTools...');
-    final DevToolsServerAddress? devToolsServerAddress = await _devToolsLauncher?.serve();
-
-    if (devToolsServerAddress == null) {
-      logger.printTrace('test $id: Failed to start DevTools');
-      return;
-    }
-    await _devToolsLauncher?.ready;
-    logger.printTrace('test $id: DevTools is being served at ${devToolsServerAddress.uri}');
-
-    final Uri devToolsUri = devToolsServerAddress.uri!.replace(
-      // Use query instead of queryParameters to avoid unnecessary encoding.
-      query: 'uri=$forwardingUri',
+    return connectToVmService(
+      httpUri,
+      compileExpression: compileExpression,
+      flutterVersion: toolContext.flutterVersion,
+      logger: logger,
     );
-    logger.printStatus('The Flutter DevTools debugger and profiler is available at: $devToolsUri');
   }
 
   /// Binds an [HttpServer] serving from `host` on `port`.
@@ -308,10 +299,9 @@ class FlutterTesterTestDevice extends TestDevice {
 
   @override
   String toString() {
-    final String status =
-        _process != null
-            ? 'pid: ${_process!.pid}, ${_exitCode.isCompleted ? 'exited' : 'running'}'
-            : 'not started';
+    final status = _process != null
+        ? 'pid: ${_process!.pid}, ${_exitCode.isCompleted ? 'exited' : 'running'}'
+        : 'not started';
     return 'Flutter Tester ($status) for test $id';
   }
 
@@ -319,15 +309,15 @@ class FlutterTesterTestDevice extends TestDevice {
     required Process process,
     required Future<void> Function(Uri uri) reportVmServiceUri,
   }) {
-    for (final Stream<List<int>> stream in <Stream<List<int>>>[process.stderr, process.stdout]) {
+    final Logger logger = toolContext.logger;
+    for (final stream in <Stream<List<int>>>[process.stderr, process.stdout]) {
       stream
-          .transform<String>(utf8.decoder)
-          .transform<String>(const LineSplitter())
+          .transform(utf8LineDecoder)
           .listen(
             (String line) async {
               logger.printTrace('test $id: Shell: $line');
 
-              final Match? match = globals.kVMServiceMessageRegExp.firstMatch(line);
+              final Match? match = kVMServiceMessageRegExp.firstMatch(line);
               if (match != null) {
                 try {
                   final Uri uri = Uri.parse(match[1]!);
@@ -363,7 +353,7 @@ String _getExitCodeMessage(int exitCode) {
 }
 
 StreamChannel<String> _webSocketToStreamChannel(WebSocket webSocket) {
-  final StreamChannelController<String> controller = StreamChannelController<String>();
+  final controller = StreamChannelController<String>();
 
   controller.local.stream.map<dynamic>((String message) => message as dynamic).pipe(webSocket);
   webSocket

@@ -69,11 +69,11 @@ const Map<CupertinoButtonSize, EdgeInsetsGeometry> kCupertinoButtonPadding =
 /// The border radius values for the different [CupertinoButtonSize]s.
 ///
 /// Based on the iOS (17) [Human Interface Guidelines](https://developer.apple.com/design/human-interface-guidelines/buttons#iOS-iPadOS).
-final Map<CupertinoButtonSize, BorderRadius> kCupertinoButtonSizeBorderRadius =
+const Map<CupertinoButtonSize, BorderRadius> kCupertinoButtonSizeBorderRadius =
     <CupertinoButtonSize, BorderRadius>{
-      CupertinoButtonSize.small: BorderRadius.circular(40),
-      CupertinoButtonSize.medium: BorderRadius.circular(40),
-      CupertinoButtonSize.large: BorderRadius.circular(12),
+      CupertinoButtonSize.small: BorderRadius.all(Radius.circular(40)),
+      CupertinoButtonSize.medium: BorderRadius.all(Radius.circular(40)),
+      CupertinoButtonSize.large: BorderRadius.all(Radius.circular(12)),
     };
 
 /// The minimum size of a [CupertinoButton] based on the [CupertinoButtonSize].
@@ -84,3 +84,11 @@ const Map<CupertinoButtonSize, double> kCupertinoButtonMinSize = <CupertinoButto
   CupertinoButtonSize.medium: 32,
   CupertinoButtonSize.large: 44,
 };
+
+/// The distance a button needs to be moved after being pressed for its opacity to change.
+///
+/// The opacity changes when the position moved is this distance away from the button.
+/// This variable is effective on mobile platforms. For desktop platforms, a distance of 0 is used.
+///
+/// This value was obtained through actual testing on an iOS 18.1 simulator.
+const double kCupertinoButtonTapMoveSlop = 70.0;

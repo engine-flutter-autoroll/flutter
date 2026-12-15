@@ -13,59 +13,15 @@ import 'package:ui/ui_web/src/ui_web.dart' as ui_web;
 
 import '../engine.dart';
 
-/// Requests that the browser schedule a frame.
-///
-/// This may be overridden in tests, for example, to pump fake frames.
-ui.VoidCallback? scheduleFrameCallback;
-
-/// Signature of functions added as a listener to high contrast changes
-typedef HighContrastListener = void Function(bool enabled);
 typedef _KeyDataResponseCallback = void Function(bool handled);
 
 const StandardMethodCodec standardCodec = StandardMethodCodec();
 const JSONMethodCodec jsonCodec = JSONMethodCodec();
 
-/// Determines if high contrast is enabled using media query 'forced-colors: active' for Windows
-class HighContrastSupport {
-  static HighContrastSupport instance = HighContrastSupport();
-  static const String _highContrastMediaQueryString = '(forced-colors: active)';
-
-  final List<HighContrastListener> _listeners = <HighContrastListener>[];
-
-  /// Reference to css media query that indicates whether high contrast is on.
-  final DomMediaQueryList _highContrastMediaQuery = domWindow.matchMedia(
-    _highContrastMediaQueryString,
-  );
-  late final DomEventListener _onHighContrastChangeListener = createDomEventListener(
-    _onHighContrastChange,
-  );
-
-  bool get isHighContrastEnabled => _highContrastMediaQuery.matches;
-
-  /// Adds function to the list of listeners on high contrast changes
-  void addListener(HighContrastListener listener) {
-    if (_listeners.isEmpty) {
-      _highContrastMediaQuery.addListener(_onHighContrastChangeListener);
-    }
-    _listeners.add(listener);
-  }
-
-  /// Removes function from the list of listeners on high contrast changes
-  void removeListener(HighContrastListener listener) {
-    _listeners.remove(listener);
-    if (_listeners.isEmpty) {
-      _highContrastMediaQuery.removeListener(_onHighContrastChangeListener);
-    }
-  }
-
-  JSVoid _onHighContrastChange(DomEvent event) {
-    final DomMediaQueryListEvent mqEvent = event as DomMediaQueryListEvent;
-    final bool isHighContrastEnabled = mqEvent.matches!;
-    for (final HighContrastListener listener in _listeners) {
-      listener(isHighContrastEnabled);
-    }
-  }
-}
+// An object to listen to values coming from media queries in the browser, like
+// prefers-color-scheme or prefers-reduced-motion
+@visibleForTesting
+final MediaQueryManager mediaQueries = MediaQueryManager();
 
 /// Platform event dispatcher.
 ///
@@ -75,31 +31,62 @@ class EnginePlatformDispatcher extends ui.PlatformDispatcher {
   /// Private constructor, since only dart:ui is supposed to create one of
   /// these.
   EnginePlatformDispatcher() {
-    _addBrightnessMediaQueryListener();
-    HighContrastSupport.instance.addListener(_updateHighContrast);
-    _addFontSizeObserver();
+    _registerMediaQueryListeners();
+    _addTypographySettingsObserver();
     _addLocaleChangedListener();
     registerHotRestartListener(dispose);
     _appLifecycleState.addListener(_setAppLifecycleState);
     _viewFocusBinding.init();
-    domDocument.body?.prepend(accessibilityPlaceholder);
     _onViewDisposedListener = viewManager.onViewDisposed.listen((_) {
       // Send a metrics changed event to the framework when a view is disposed.
       // View creation/resize is handled by the `_didResize` handler in the
       // EngineFlutterView itself.
       invokeOnMetricsChanged();
     });
+
+    /// Registers a navigation focus handler for assistive technology compatibility.
+    ///
+    /// In Flutter Web, screen readers and other assistive technologies don't naturally trigger
+    /// DOM focus events when activating navigation elements. This handler detects such activations
+    /// and ensures proper focus is set, enabling Flutter's focus restoration to work correctly
+    /// when users navigate between pages.
+    _addNavigationFocusHandler();
   }
 
   late StreamSubscription<int> _onViewDisposedListener;
 
+  final Arena frameArena = Arena();
+
+  /// The number of renders requested by the first frame that have not settled
+  /// yet.
+  ///
+  /// A multi-view app renders one scene per view, so the first frame is not
+  /// settled until all of them are. A render whose scene is superseded by a
+  /// newer one counts as settled, because the view will display the newer scene
+  /// instead.
+  int _pendingFirstFrameRenders = 0;
+
+  /// Whether the first frame is still being built, and can therefore still
+  /// request renders.
+  ///
+  /// This is false for the rest of the app's lifetime once the first frame ends,
+  /// so renders requested by later frames are not counted, even while the first
+  /// frame's own renders are still in flight.
+  bool _isBuildingFirstFrame = true;
+
+  /// Completes once every render the first frame requested has settled, and is
+  /// then set to null to stop tracking renders for the rest of the app's
+  /// lifetime.
+  ///
+  /// The framework reports its first frame from a post-frame callback, while web
+  /// renderers may still be rasterizing that frame asynchronously. The browser
+  /// event waits on this so it is not sent while the first frame is still
+  /// rasterizing.
+  Completer<void>? _firstFrameCompleter = Completer<void>();
+
   /// The [EnginePlatformDispatcher] singleton.
   static EnginePlatformDispatcher get instance => _instance;
   static final EnginePlatformDispatcher _instance = EnginePlatformDispatcher();
-
-  @visibleForTesting
-  final DomElement accessibilityPlaceholder =
-      EngineSemantics.instance.semanticsHelper.prepareAccessibilityPlaceholder();
 
   PlatformConfiguration configuration = PlatformConfiguration(
     locales: parseBrowserLanguages(),
@@ -109,21 +96,19 @@ class EnginePlatformDispatcher extends ui.PlatformDispatcher {
 
   /// Compute accessibility features based on the current value of high contrast flag
   static EngineAccessibilityFeatures computeAccessibilityFeatures() {
-    final EngineAccessibilityFeaturesBuilder builder = EngineAccessibilityFeaturesBuilder(0);
-    if (HighContrastSupport.instance.isHighContrastEnabled) {
+    final builder = EngineAccessibilityFeaturesBuilder();
+    if (_isHighContrastEnabled) {
       builder.highContrast = true;
     }
     return builder.build();
   }
 
   void dispose() {
-    _removeBrightnessMediaQueryListener();
-    _disconnectFontSizeObserver();
+    mediaQueries.detachAll();
+    _disconnectTypographySettingsObserver();
     _removeLocaleChangedListener();
-    HighContrastSupport.instance.removeListener(_updateHighContrast);
     _appLifecycleState.removeListener(_setAppLifecycleState);
     _viewFocusBinding.dispose();
-    accessibilityPlaceholder.remove();
     _onViewDisposedListener.cancel();
     viewManager.dispose();
   }
@@ -188,6 +173,9 @@ class EnginePlatformDispatcher extends ui.PlatformDispatcher {
   ///   by the platform.
   @override
   EngineFlutterWindow? get implicitView => viewManager[kImplicitViewId] as EngineFlutterWindow?;
+
+  @override
+  int? get engineId => null;
 
   /// A callback that is invoked whenever the platform's [devicePixelRatio],
   /// [physicalSize], [padding], [viewInsets], or [systemGestureInsets]
@@ -306,6 +294,14 @@ class EnginePlatformDispatcher extends ui.PlatformDispatcher {
     _viewsRenderedInCurrentFrame = <ui.FlutterView>{};
     invoke(_onDrawFrame, _onDrawFrameZone);
     _viewsRenderedInCurrentFrame = null;
+    frameArena.collect();
+    if (_isBuildingFirstFrame) {
+      // The first frame has requested every render it is ever going to request.
+      // A frame that rendered nothing is still a first frame, so there may be
+      // nothing left to wait for.
+      _isBuildingFirstFrame = false;
+      _completeFirstFrameIfRendered();
+    }
   }
 
   /// A callback that is invoked when pointer data is available.
@@ -480,16 +476,21 @@ class EnginePlatformDispatcher extends ui.PlatformDispatcher {
     ByteData? data,
     ui.PlatformMessageResponseCallback? callback,
   ) {
-    // In widget tests we want to bypass processing of platform messages.
-    bool returnImmediately = false;
+    var ignorePlatformMessages = false;
     assert(() {
-      if (ui_web.debugEmulateFlutterTesterEnvironment) {
-        returnImmediately = true;
-      }
+      ignorePlatformMessages = ui_web.TestEnvironment.instance.ignorePlatformMessages;
       return true;
     }());
 
-    if (returnImmediately) {
+    if (ignorePlatformMessages) {
+      // Emulate flutter_tester: platform messages get an empty (null) reply,
+      // as unhandled channels do on native. Schedule it on the root zone so the
+      // real event loop delivers it and it never becomes a FakeAsync timer;
+      // `callback` is already wrapped (_zonedPlatformMessageResponseCallback)
+      // to run in its registration zone.
+      if (callback != null) {
+        Zone.root.createTimer(Duration.zero, () => callback(null));
+      }
       return;
     }
 
@@ -497,7 +498,7 @@ class EnginePlatformDispatcher extends ui.PlatformDispatcher {
       print('Sent platform message on channel: "$name"');
     }
 
-    bool allowDebugEcho = false;
+    var allowDebugEcho = false;
     assert(() {
       allowDebugEcho = true;
       return true;
@@ -515,17 +516,13 @@ class EnginePlatformDispatcher extends ui.PlatformDispatcher {
         final MethodCall decoded = jsonCodec.decodeMethodCall(data);
         switch (decoded.method) {
           case 'Skia.setResourceCacheMaxBytes':
-            if (renderer is CanvasKitRenderer) {
-              assert(
-                decoded.arguments is int,
-                'Argument to Skia.setResourceCacheMaxBytes must be an int, but was ${(decoded.arguments as Object?).runtimeType}',
-              );
-              final int cacheSizeInBytes = decoded.arguments as int;
-              CanvasKitRenderer.instance.resourceCacheMaxBytes = cacheSizeInBytes;
-            }
+            assert(
+              decoded.arguments is int,
+              'Argument to Skia.setResourceCacheMaxBytes must be an int, but was ${(decoded.arguments as Object?).runtimeType}',
+            );
+            final cacheSizeInBytes = decoded.arguments as int;
+            renderer.resourceCacheMaxBytes = cacheSizeInBytes;
 
-            // Also respond in HTML mode. Otherwise, apps would have to detect
-            // CanvasKit vs HTML before invoking this method.
             replyToPlatformMessage(callback, jsonCodec.encodeSuccessEnvelope(<bool>[true]));
         }
         return;
@@ -554,12 +551,12 @@ class EnginePlatformDispatcher extends ui.PlatformDispatcher {
             }
             return;
           case 'HapticFeedback.vibrate':
-            final String? type = decoded.arguments as String?;
+            final type = decoded.arguments as String?;
             vibrate(_getHapticFeedbackDuration(type));
             replyToPlatformMessage(callback, jsonCodec.encodeSuccessEnvelope(true));
             return;
           case 'SystemChrome.setApplicationSwitcherDescription':
-            final Map<String, Object?> arguments = decoded.arguments as Map<String, Object?>;
+            final arguments = decoded.arguments as Map<String, Object?>;
             final String label = arguments['label'] as String? ?? '';
             // TODO(web): Stop setting the color from here, https://github.com/flutter/flutter/issues/123365
             final int primaryColor = arguments['primaryColor'] as int? ?? 0xFF000000;
@@ -568,13 +565,13 @@ class EnginePlatformDispatcher extends ui.PlatformDispatcher {
             replyToPlatformMessage(callback, jsonCodec.encodeSuccessEnvelope(true));
             return;
           case 'SystemChrome.setSystemUIOverlayStyle':
-            final Map<String, Object?> arguments = decoded.arguments as Map<String, Object?>;
-            final int? statusBarColor = arguments['statusBarColor'] as int?;
+            final arguments = decoded.arguments as Map<String, Object?>;
+            final statusBarColor = arguments['statusBarColor'] as int?;
             setThemeColor(statusBarColor == null ? null : ui.Color(statusBarColor));
             replyToPlatformMessage(callback, jsonCodec.encodeSuccessEnvelope(true));
             return;
           case 'SystemChrome.setPreferredOrientations':
-            final List<dynamic> arguments = decoded.arguments as List<dynamic>;
+            final arguments = decoded.arguments as List<dynamic>;
             ScreenOrientation.instance.setPreferredOrientation(arguments).then((bool success) {
               replyToPlatformMessage(callback, jsonCodec.encodeSuccessEnvelope(success));
             });
@@ -584,10 +581,13 @@ class EnginePlatformDispatcher extends ui.PlatformDispatcher {
             replyToPlatformMessage(callback, jsonCodec.encodeSuccessEnvelope(true));
             return;
           case 'Clipboard.setData':
-            ClipboardMessageHandler().setDataMethodCall(decoded, callback);
+            final arguments = decoded.arguments as Map<String, Object?>;
+            final text = arguments['text'] as String?;
+            ClipboardMessageHandler().setDataMethodCall(callback, text);
             return;
           case 'Clipboard.getData':
-            ClipboardMessageHandler().getDataMethodCall(callback);
+            final format = decoded.arguments as String?;
+            ClipboardMessageHandler().getDataMethodCall(callback, format);
             return;
           case 'Clipboard.hasStrings':
             ClipboardMessageHandler().hasStringsMethodCall(callback);
@@ -596,7 +596,7 @@ class EnginePlatformDispatcher extends ui.PlatformDispatcher {
 
       // Dispatched by the bindings to delay service worker initialization.
       case 'flutter/service_worker':
-        domWindow.dispatchEvent(createDomEvent('Event', 'flutter-first-frame'));
+        unawaited(_dispatchFirstFrameEventAfterRender());
         return;
 
       case 'flutter/textinput':
@@ -619,13 +619,13 @@ class EnginePlatformDispatcher extends ui.PlatformDispatcher {
 
       case 'flutter/mousecursor':
         final MethodCall decoded = standardCodec.decodeMethodCall(data);
-        final Map<dynamic, dynamic> arguments = decoded.arguments as Map<dynamic, dynamic>;
+        final arguments = decoded.arguments as Map<dynamic, dynamic>;
         switch (decoded.method) {
           case 'activateSystemCursor':
-            // TODO(mdebbar): Once the framework starts sending us a viewId, we
-            //                should use it to grab the correct view.
-            //                https://github.com/flutter/flutter/issues/140226
-            views.firstOrNull?.mouseCursor.activateSystemCursor(arguments.tryString('kind'));
+            final String? kind = arguments.tryString('kind');
+            for (final EngineFlutterView view in views) {
+              view.mouseCursor.activateSystemCursor(kind);
+            }
         }
         return;
 
@@ -639,13 +639,12 @@ class EnginePlatformDispatcher extends ui.PlatformDispatcher {
       case PlatformViewMessageHandler.channelName:
         // `arguments` can be a Map<String, Object> for `create`,
         // but an `int` for `dispose`, hence why `dynamic` everywhere.
-        final MethodCall(:String method, :dynamic arguments) = standardCodec.decodeMethodCall(data);
+        final MethodCall(:String method, :Object? arguments) = standardCodec.decodeMethodCall(data);
         PlatformViewMessageHandler.instance.handlePlatformViewCall(method, arguments, callback!);
         return;
 
       case 'flutter/accessibility':
-        // In widget tests we want to bypass processing of platform messages.
-        const StandardMessageCodec codec = StandardMessageCodec();
+        const codec = StandardMessageCodec();
         final EngineSemantics semantics = EngineSemantics.instance;
         if (semantics.semanticsEnabled) {
           semantics.accessibilityAnnouncements.handleMessage(codec, data);
@@ -695,8 +694,7 @@ class EnginePlatformDispatcher extends ui.PlatformDispatcher {
     ui.PlatformMessageResponseCallback? callback,
   ) async {
     try {
-      final HttpFetchResponse response =
-          await ui_web.assetManager.loadAsset(url) as HttpFetchResponse;
+      final response = await ui_web.assetManager.loadAsset(url) as HttpFetchResponse;
       final ByteBuffer assetData = await response.asByteBuffer();
       replyToPlatformMessage(callback, assetData.asByteData());
     } catch (error) {
@@ -706,24 +704,22 @@ class EnginePlatformDispatcher extends ui.PlatformDispatcher {
   }
 
   int _getHapticFeedbackDuration(String? type) {
-    const int vibrateLongPress = 50;
-    const int vibrateLightImpact = 10;
-    const int vibrateMediumImpact = 20;
-    const int vibrateHeavyImpact = 30;
-    const int vibrateSelectionClick = 10;
+    const vibrateLongPress = 50;
+    const vibrateLightImpact = 10;
+    const vibrateMediumImpact = 20;
+    const vibrateHeavyImpact = 30;
+    const vibrateSelectionClick = 10;
 
-    switch (type) {
-      case 'HapticFeedbackType.lightImpact':
-        return vibrateLightImpact;
-      case 'HapticFeedbackType.mediumImpact':
-        return vibrateMediumImpact;
-      case 'HapticFeedbackType.heavyImpact':
-        return vibrateHeavyImpact;
-      case 'HapticFeedbackType.selectionClick':
-        return vibrateSelectionClick;
-      default:
-        return vibrateLongPress;
-    }
+    return switch (type) {
+      'HapticFeedbackType.lightImpact' => vibrateLightImpact,
+      'HapticFeedbackType.mediumImpact' => vibrateMediumImpact,
+      'HapticFeedbackType.heavyImpact' => vibrateHeavyImpact,
+      'HapticFeedbackType.selectionClick' => vibrateSelectionClick,
+      'HapticFeedbackType.successNotification' => vibrateMediumImpact,
+      'HapticFeedbackType.warningNotification' => vibrateMediumImpact,
+      'HapticFeedbackType.errorNotification' => vibrateHeavyImpact,
+      _ => vibrateLongPress,
+    };
   }
 
   /// Requests that, at the next appropriate opportunity, the [onBeginFrame]
@@ -735,10 +731,7 @@ class EnginePlatformDispatcher extends ui.PlatformDispatcher {
   ///    scheduling of frames.
   @override
   void scheduleFrame() {
-    if (scheduleFrameCallback == null) {
-      throw Exception('scheduleFrameCallback must be initialized first.');
-    }
-    scheduleFrameCallback!();
+    FrameService.instance.scheduleFrame();
   }
 
   @override
@@ -746,15 +739,16 @@ class EnginePlatformDispatcher extends ui.PlatformDispatcher {
     required ui.VoidCallback beginFrame,
     required ui.VoidCallback drawFrame,
   }) {
-    Timer.run(beginFrame);
-    // We use timers here to ensure that microtasks flush in between.
-    //
-    // TODO(dkwingsmt): This logic was moved from the framework and is different
-    // from how Web renders a regular frame, which doesn't flush microtasks
-    // between the callbacks at all (see `initializeEngineServices`). We might
-    // want to change this. See the to-do in `initializeEngineServices` and
-    // https://github.com/flutter/engine/pull/50570#discussion_r1496671676
-    Timer.run(drawFrame);
+    FrameService.instance.scheduleWarmUpFrame(beginFrame: beginFrame, drawFrame: drawFrame);
+  }
+
+  @override
+  void setSemanticsTreeEnabled(bool enabled) {
+    if (!enabled) {
+      for (final EngineFlutterView view in views) {
+        view.semantics.reset();
+      }
+    }
   }
 
   /// Updates the application's rendering on the GPU with the newly provided
@@ -781,8 +775,8 @@ class EnginePlatformDispatcher extends ui.PlatformDispatcher {
   ///    scheduling of frames.
   ///  * [RendererBinding], the Flutter framework class which manages layout and
   ///    painting.
-  Future<void> render(ui.Scene scene, [ui.FlutterView? view]) async {
-    final EngineFlutterView? target = (view ?? implicitView) as EngineFlutterView?;
+  Future<void> render(ui.Scene scene, [ui.FlutterView? view, ui.Size? size]) async {
+    final target = (view ?? implicitView) as EngineFlutterView?;
     assert(target != null, 'Calling render without a FlutterView');
     if (target == null) {
       // If there is no view to render into, then this is a no-op.
@@ -793,14 +787,59 @@ class EnginePlatformDispatcher extends ui.PlatformDispatcher {
     // by checking if the `_viewsRenderedInCurrentFrame` is non-null and this
     // view hasn't been rendered already in this scope.
     final bool shouldRender = _viewsRenderedInCurrentFrame?.add(target) ?? false;
-    // TODO(harryterkelsen): HTML renderer needs to violate the render rule in
-    // order to perform golden tests in Flutter framework because on the HTML
-    // renderer, golden tests render to DOM and then take a browser screenshot,
-    // https://github.com/flutter/flutter/issues/137073.
-    if (shouldRender || renderer.rendererTag == 'html') {
-      await renderer.renderScene(scene, target);
+    if (shouldRender) {
+      final ui.Size frameSize = size ?? target.physicalSize;
+      final Future<void> sceneRender = renderer.renderScene(scene, target, size: frameSize);
+      // The first frame ends while this render is still in flight, so remember
+      // whether it belongs to it instead of asking again below.
+      final bool isFirstFrameRender = _isBuildingFirstFrame;
+      if (isFirstFrameRender) {
+        _pendingFirstFrameRenders++;
+      }
+      try {
+        await sceneRender;
+      } finally {
+        if (isFirstFrameRender) {
+          _pendingFirstFrameRenders--;
+          _completeFirstFrameIfRendered();
+        }
+      }
     }
   }
+
+  /// Completes [_firstFrameCompleter] once the first frame is done building and
+  /// every render it requested has settled.
+  ///
+  /// A render that failed counts as settled: [render] reports the failure to
+  /// its caller, and withholding the browser event would leave an app that hides
+  /// its loading screen on that event stuck on it forever.
+  void _completeFirstFrameIfRendered() {
+    if (_isBuildingFirstFrame || _pendingFirstFrameRenders > 0) {
+      return;
+    }
+    _firstFrameCompleter?.complete();
+    // Null it out to completely disable tracking for all future frames.
+    _firstFrameCompleter = null;
+  }
+
+  Future<void> _dispatchFirstFrameEventAfterRender() async {
+    await _firstFrameCompleter?.future;
+    domWindow.requestAnimationFrame((_) {
+      domWindow.dispatchEvent(createDomEvent('Event', 'flutter-first-frame'));
+    });
+  }
+
+  @override
+  double? get lineHeightScaleFactorOverride => configuration.lineHeightScaleFactorOverride;
+
+  @override
+  double? get letterSpacingOverride => configuration.letterSpacingOverride;
+
+  @override
+  double? get wordSpacingOverride => configuration.wordSpacingOverride;
+
+  @override
+  double? get paragraphSpacingOverride => configuration.paragraphSpacingOverride;
 
   /// Additional accessibility features that may be enabled by the platform.
   @override
@@ -846,6 +885,13 @@ class EnginePlatformDispatcher extends ui.PlatformDispatcher {
     implicitView?.semantics.updateSemantics(update);
   }
 
+  @override
+  void setApplicationLocale(ui.Locale locale) {
+    for (final EngineFlutterView view in views) {
+      view.setLocale(locale);
+    }
+  }
+
   /// This is equivalent to `locales.first`, except that it will provide an
   /// undefined (using the language tag "und") non-null locale if the [locales]
   /// list has not been set or is empty.
@@ -887,11 +933,15 @@ class EnginePlatformDispatcher extends ui.PlatformDispatcher {
       return;
     }
     updateLocales(); // First time, for good measure.
-    _onLocaleChangedSubscription = DomSubscription(domWindow, 'languagechange', (DomEvent _) {
-      // Update internal config, then propagate the changes.
-      updateLocales();
-      invokeOnLocaleChanged();
-    });
+    _onLocaleChangedSubscription = DomSubscription(
+      domWindow,
+      'languagechange',
+      createDomEventListener((DomEvent _) {
+        // Update internal config, then propagate the changes.
+        updateLocales();
+        invokeOnLocaleChanged();
+      }),
+    );
   }
 
   /// Removes the [_onLocaleChangedSubscription].
@@ -949,26 +999,47 @@ class EnginePlatformDispatcher extends ui.PlatformDispatcher {
     configuration = configuration.copyWith(locales: parseBrowserLanguages());
   }
 
+  /// Overrides the browser languages list.
+  ///
+  /// If [value] is null, resets the browser languages back to the real value.
+  ///
+  /// This is intended for tests only.
+  @visibleForTesting
+  static void debugOverrideBrowserLanguages(List<String>? value) {
+    _browserLanguagesOverride = value;
+  }
+
+  static List<String>? _browserLanguagesOverride;
+
+  @visibleForTesting
   static List<ui.Locale> parseBrowserLanguages() {
     // TODO(yjbanov): find a solution for IE
-    final List<String>? languages = domWindow.navigator.languages;
+    final List<String>? languages = _browserLanguagesOverride ?? domWindow.navigator.languages;
     if (languages == null || languages.isEmpty) {
       // To make it easier for the app code, let's not leave the locales list
       // empty. This way there's fewer corner cases for apps to handle.
       return const <ui.Locale>[_defaultLocale];
     }
 
-    final List<ui.Locale> locales = <ui.Locale>[];
+    final locales = <ui.Locale>[];
     for (final String language in languages) {
-      final List<String> parts = language.split('-');
-      if (parts.length > 1) {
-        locales.add(ui.Locale(parts.first, parts.last));
-      } else {
-        locales.add(ui.Locale(language));
+      try {
+        final domLocale = DomLocale(language);
+        locales.add(
+          ui.Locale.fromSubtags(
+            languageCode: domLocale.language,
+            scriptCode: domLocale.script,
+            countryCode: domLocale.region,
+          ),
+        );
+      } catch (_) {
+        // Skip tags Intl.Locale rejects (e.g. en-US@posix on Linux).
       }
     }
 
-    assert(locales.isNotEmpty);
+    if (locales.isEmpty) {
+      return const <ui.Locale>[_defaultLocale];
+    }
     return locales;
   }
 
@@ -996,54 +1067,214 @@ class EnginePlatformDispatcher extends ui.PlatformDispatcher {
   /// The setting indicating whether time should always be shown in the 24-hour
   /// format.
   ///
+  /// The [onAlwaysUse24HourFormatChanged] callback is called whenever this
+  /// value changes.
+  ///
   /// This option is used by [showTimePicker].
   @override
   bool get alwaysUse24HourFormat => configuration.alwaysUse24HourFormat;
 
-  /// Updates [textScaleFactor] and invokes [onTextScaleFactorChanged] and
-  /// [onPlatformConfigurationChanged] callbacks if [textScaleFactor] changed.
-  void _updateTextScaleFactor(double value) {
+  /// Watches for resize changes on an off-screen invisible element to
+  /// recalculate [lineHeightScaleFactorOverride], [letterSpacingOverride],
+  /// [wordSpacingOverride], and [paragraphSpacingOverride].
+  ///
+  /// Updates [lineHeightScaleFactorOverride], [letterSpacingOverride],
+  /// [wordSpacingOverride], and [paragraphSpacingOverride] with the new values.
+  DomResizeObserver? _typographySettingsObserver;
+  DomElement? _typographyMeasurementElement;
+
+  /// Updates [textScaleFactor] and returns true if [textScaleFactor] changed.
+  /// If not then returns false.
+  bool _updateTextScaleFactor(double value) {
     if (configuration.textScaleFactor != value) {
-      configuration = configuration.copyWith(textScaleFactor: value);
-      invokeOnPlatformConfigurationChanged();
-      invokeOnTextScaleFactorChanged();
+      configuration = configuration.apply(textScaleFactor: value);
+      return true;
     }
+    return false;
   }
 
-  /// Watches for font-size changes in the browser's <html> element to
-  /// recalculate [textScaleFactor].
-  ///
-  /// Updates [textScaleFactor] with the new value.
-  DomMutationObserver? _fontSizeObserver;
+  /// Updates [lineHeightScaleFactorOverride] and return true if
+  /// [lineHeightScaleFactorOverride] changed. If not then returns false.
+  bool _updateLineHeightScaleFactorOverride(double? value) {
+    if (configuration.lineHeightScaleFactorOverride != value) {
+      configuration = configuration.apply(lineHeightScaleFactorOverride: value);
+      return true;
+    }
+    return false;
+  }
 
-  /// Set the callback function for updating [textScaleFactor] based on
-  /// font-size changes in the browser's <html> element.
-  void _addFontSizeObserver() {
-    const String styleAttribute = 'style';
+  /// Updates [letterSpacingOverride] and return true if
+  /// [letterSpacingOverride] changed. If not then returns false.
+  bool _updateLetterSpacingOverride(double? value) {
+    if (configuration.letterSpacingOverride != value) {
+      configuration = configuration.apply(letterSpacingOverride: value);
+      return true;
+    }
+    return false;
+  }
 
-    _fontSizeObserver = createDomMutationObserver((
-      JSArray<JSAny?> mutations,
-      DomMutationObserver _,
+  /// Updates [wordSpacingOverride] and returns true if
+  /// [wordSpacingOverride] changed. If not then returns false.
+  bool _updateWordSpacingOverride(double? value) {
+    if (configuration.wordSpacingOverride != value) {
+      configuration = configuration.apply(wordSpacingOverride: value);
+      return true;
+    }
+    return false;
+  }
+
+  /// Updates [paragraphSpacingOverride] and returns true if
+  /// [paragraphSpacingOverride] changed. If not then returns false.
+  bool _updateParagraphSpacingOverride(double? value) {
+    if (configuration.paragraphSpacingOverride != value) {
+      configuration = configuration.apply(paragraphSpacingOverride: value);
+      return true;
+    }
+    return false;
+  }
+
+  /// Sets the callback function for updating [textScaleFactor],
+  /// [lineHeightScaleFactorOverride], [letterSpacingOverride],
+  /// [wordSpacingOverride], and [paragraphSpacingOverride] based on the sizing
+  /// changes of an off-screen element with text.
+  void _addTypographySettingsObserver() {
+    _typographyMeasurementElement = createDomHTMLParagraphElement();
+    _typographyMeasurementElement!.text = 'flutter typography measurement';
+    // The element should be hidden from screen readers.
+    _typographyMeasurementElement!.setAttribute('aria-hidden', 'true');
+    const spacingDefault = 100.0;
+    _typographyMeasurementElement!.style
+      // The element should be positioned off-screen above
+      // the window and not visible.
+      ..position = 'fixed'
+      ..bottom = '100%'
+      ..visibility = 'hidden'
+      ..opacity = '0'
+      ..pointerEvents = 'none'
+      // The element should be sensitive to letter-spacing, word-spacing,
+      // and line-height changes.
+      ..width = 'auto'
+      ..height = 'auto'
+      ..whiteSpace = 'nowrap'
+      // Set text spacing properties defaults.
+      ..lineHeight = '${spacingDefault}px'
+      ..letterSpacing = '${spacingDefault}px'
+      ..wordSpacing = '${spacingDefault}px'
+      ..margin = '0px 0px ${spacingDefault}px 0px';
+    domDocument.body!.append(_typographyMeasurementElement!);
+
+    // Measure baseline font size to calculate the default line-height factor.
+    final double typographyMeasurementElementFontSize =
+        parseFontSize(_typographyMeasurementElement!)?.toDouble() ?? _defaultRootFontSize;
+
+    // The factor that we expect for line-height if no override is present.
+    // This factor is constant regardless of browser zoom because both
+    // lineHeight and fontSize scale proportionally.
+    final double defaultLineHeightFactor =
+        spacingDefault / (typographyMeasurementElementFontSize / findBrowserTextScaleFactor());
+
+    _typographySettingsObserver = createDomResizeObserver((
+      List<DomResizeObserverEntry> entries,
+      DomResizeObserver observer,
     ) {
-      for (final JSAny? mutation in mutations.toDart) {
-        final DomMutationRecord record = mutation! as DomMutationRecord;
-        if (record.type == 'attributes' && record.attributeName == styleAttribute) {
-          final double newTextScaleFactor = findBrowserTextScaleFactor();
-          _updateTextScaleFactor(newTextScaleFactor);
+      final double computedTextScaleFactor = findBrowserTextScaleFactor();
+      final double? lineHeight = parseNumericStyleProperty(
+        _typographyMeasurementElement!,
+        'line-height',
+      )?.toDouble();
+      final double? fontSize = parseFontSize(_typographyMeasurementElement!)?.toDouble();
+
+      // A property is considered "default" (not overridden) if it matches either
+      // the specified value or the zoomed specified value.
+      bool isDefault(double? value, double defaultValue) {
+        if (value == null) {
+          return true;
         }
+        return (value - defaultValue).abs() < _typographyPrecisionErrorTolerance ||
+            (value - defaultValue * computedTextScaleFactor).abs() <
+                _typographyPrecisionErrorTolerance;
+      }
+
+      // We only consider it an override if the line-height factor deviates from
+      // our baseline. Both lineHeight and fontSize scale with browser zoom,
+      // so their ratio should remain equal to defaultLineHeightFactor unless
+      // an external CSS rule overrides it.
+      final double? computedLineHeightScaleFactor =
+          (fontSize != null && !isDefault(lineHeight, spacingDefault))
+          ? lineHeight! / fontSize
+          : null;
+      final double? computedWordSpacing = parseNumericStyleProperty(
+        _typographyMeasurementElement!,
+        'word-spacing',
+      )?.toDouble();
+      final double? computedLetterSpacing = parseNumericStyleProperty(
+        _typographyMeasurementElement!,
+        'letter-spacing',
+      )?.toDouble();
+      // There is no direct CSS property for paragraph spacing,
+      // so on the web this feature is usually implemented
+      // by extension authors by leveraging `margin-bottom` on
+      // the `p` element.
+      final double? computedParagraphSpacing = parseNumericStyleProperty(
+        _typographyMeasurementElement!,
+        'margin-bottom',
+      )?.toDouble();
+
+      var computedTextScaleFactorChanged = false;
+      var computedLineHeightScaleFactorChanged = false;
+      var computedLetterSpacingChanged = false;
+      var computedWordSpacingChanged = false;
+      var computedParagraphSpacingChanged = false;
+
+      computedTextScaleFactorChanged = _updateTextScaleFactor(computedTextScaleFactor);
+      computedLineHeightScaleFactorChanged = _updateLineHeightScaleFactorOverride(
+        (computedLineHeightScaleFactor != null &&
+                (computedLineHeightScaleFactor - defaultLineHeightFactor).abs() <
+                    _typographyPrecisionErrorTolerance)
+            ? null
+            : computedLineHeightScaleFactor,
+      );
+      computedLetterSpacingChanged = _updateLetterSpacingOverride(
+        isDefault(computedLetterSpacing, spacingDefault) ? null : computedLetterSpacing,
+      );
+      computedWordSpacingChanged = _updateWordSpacingOverride(
+        isDefault(computedWordSpacing, spacingDefault) ? null : computedWordSpacing,
+      );
+      computedParagraphSpacingChanged = _updateParagraphSpacingOverride(
+        isDefault(computedParagraphSpacing, spacingDefault) ? null : computedParagraphSpacing,
+      );
+
+      final bool metricsChanged =
+          computedLineHeightScaleFactorChanged ||
+          computedLetterSpacingChanged ||
+          computedWordSpacingChanged ||
+          computedParagraphSpacingChanged;
+
+      if (!computedTextScaleFactorChanged && !metricsChanged) {
+        return;
+      }
+
+      invokeOnPlatformConfigurationChanged();
+
+      if (computedTextScaleFactorChanged) {
+        invokeOnTextScaleFactorChanged();
+      }
+
+      if (metricsChanged) {
+        invokeOnMetricsChanged();
       }
     });
-    _fontSizeObserver!.observe(
-      domDocument.documentElement!,
-      attributes: true,
-      attributeFilter: <String>[styleAttribute],
-    );
+
+    _typographySettingsObserver!.observe(_typographyMeasurementElement!);
   }
 
-  /// Remove the observer for font-size changes in the browser's <html> element.
-  void _disconnectFontSizeObserver() {
-    _fontSizeObserver?.disconnect();
-    _fontSizeObserver = null;
+  /// Remove the observer for typography changes on the off-screen
+  /// typography measurement element.
+  void _disconnectTypographySettingsObserver() {
+    _typographySettingsObserver?.disconnect();
+    _typographySettingsObserver = null;
+    _typographyMeasurementElement?.remove();
+    _typographyMeasurementElement = null;
   }
 
   void _setAppLifecycleState(ui.AppLifecycleState state) {
@@ -1095,9 +1326,10 @@ class EnginePlatformDispatcher extends ui.PlatformDispatcher {
 
   /// Updates [_platformBrightness] and invokes [onPlatformBrightnessChanged]
   /// callback if [_platformBrightness] changed.
-  void _updatePlatformBrightness(ui.Brightness value) {
-    if (configuration.platformBrightness != value) {
-      configuration = configuration.copyWith(platformBrightness: value);
+  void _updatePlatformBrightness(bool prefersDark) {
+    final ui.Brightness brightness = prefersDark ? ui.Brightness.dark : ui.Brightness.light;
+    if (configuration.platformBrightness != brightness) {
+      configuration = configuration.copyWith(platformBrightness: brightness);
       invokeOnPlatformConfigurationChanged();
       invokeOnPlatformBrightnessChanged();
     }
@@ -1107,46 +1339,52 @@ class EnginePlatformDispatcher extends ui.PlatformDispatcher {
   @override
   String? get systemFontFamily => configuration.systemFontFamily;
 
+  /// Whether high contrast mode is enabled by the platform.
+  ///
+  /// Used statically by [computeAccessibilityFeatures] to create the initial
+  /// [configuration] object.
+  static bool _isHighContrastEnabled = false;
+
   /// Updates [_highContrast] and invokes [onHighContrastModeChanged]
   /// callback if [_highContrast] changed.
-  void _updateHighContrast(bool value) {
-    if (configuration.accessibilityFeatures.highContrast != value) {
-      final EngineAccessibilityFeatures original =
-          configuration.accessibilityFeatures as EngineAccessibilityFeatures;
+  void _updateHighContrast(bool enabled) {
+    _isHighContrastEnabled = enabled;
+    if (configuration.accessibilityFeatures.highContrast != enabled) {
+      final original = configuration.accessibilityFeatures as EngineAccessibilityFeatures;
       configuration = configuration.copyWith(
-        accessibilityFeatures: original.copyWith(highContrast: value),
+        accessibilityFeatures: original.copyWith(highContrast: enabled),
       );
       invokeOnPlatformConfigurationChanged();
+      invokeOnAccessibilityFeaturesChanged();
     }
   }
 
-  /// Reference to css media query that indicates the user theme preference on the web.
-  final DomMediaQueryList _brightnessMediaQuery = domWindow.matchMedia(
-    '(prefers-color-scheme: dark)',
-  );
-
-  /// A callback that is invoked whenever [_brightnessMediaQuery] changes value.
+  /// Updates [AccessibilityFeatures] `reduceMotion` and `disableAnimations` to
+  /// [reduced], and notifies the framework of the change.
   ///
-  /// Updates the [_platformBrightness] with the new user preference.
-  DomEventListener? _brightnessMediaQueryListener;
-
-  /// Set the callback function for listening changes in [_brightnessMediaQuery] value.
-  void _addBrightnessMediaQueryListener() {
-    _updatePlatformBrightness(
-      _brightnessMediaQuery.matches ? ui.Brightness.dark : ui.Brightness.light,
-    );
-
-    _brightnessMediaQueryListener = createDomEventListener((DomEvent event) {
-      final DomMediaQueryListEvent mqEvent = event as DomMediaQueryListEvent;
-      _updatePlatformBrightness(mqEvent.matches! ? ui.Brightness.dark : ui.Brightness.light);
-    });
-    _brightnessMediaQuery.addListener(_brightnessMediaQueryListener);
+  /// The web doesn't seem to distinguish between "reduced motion" and "disable
+  /// animations", so we set both at the same time in this update.
+  void _updateReducedMotion(bool reduced) {
+    if (configuration.accessibilityFeatures.reduceMotion != reduced) {
+      final original = configuration.accessibilityFeatures as EngineAccessibilityFeatures;
+      configuration = configuration.copyWith(
+        accessibilityFeatures: original.copyWith(
+          // There's no distinction on the web between "reduceMotion" and
+          // "disableAnimations", so we set both at the same time.
+          reduceMotion: reduced,
+          disableAnimations: reduced,
+        ),
+      );
+      invokeOnPlatformConfigurationChanged();
+      invokeOnAccessibilityFeaturesChanged();
+    }
   }
 
-  /// Remove the callback function for listening changes in [_brightnessMediaQuery] value.
-  void _removeBrightnessMediaQueryListener() {
-    _brightnessMediaQuery.removeListener(_brightnessMediaQueryListener);
-    _brightnessMediaQueryListener = null;
+  // Configures the [_mediaQueries] object.
+  void _registerMediaQueryListeners() {
+    mediaQueries.addListener(MediaQueryManager.DARK_MODE, onMatch: _updatePlatformBrightness);
+    mediaQueries.addListener(MediaQueryManager.REDUCED_MOTION, onMatch: _updateReducedMotion);
+    mediaQueries.addListener(MediaQueryManager.FORCED_COLORS, onMatch: _updateHighContrast);
   }
 
   /// A callback that is invoked whenever [platformBrightness] changes value.
@@ -1199,6 +1437,31 @@ class EnginePlatformDispatcher extends ui.PlatformDispatcher {
     invoke(_onSystemFontFamilyChanged, _onSystemFontFamilyChangedZone);
   }
 
+  /// A callback that is invoked whenever [alwaysUse24HourFormat] changes value.
+  ///
+  /// The framework invokes this callback in the same zone in which the
+  /// callback was set.
+  ///
+  /// See also:
+  ///
+  ///  * [WidgetsBindingObserver], for a mechanism at the widgets layer to
+  ///    observe when this callback is invoked.
+  @override
+  ui.VoidCallback? get onAlwaysUse24HourFormatChanged => _onAlwaysUse24HourFormatChanged;
+  ui.VoidCallback? _onAlwaysUse24HourFormatChanged;
+  Zone? _onAlwaysUse24HourFormatChangedZone;
+  @override
+  set onAlwaysUse24HourFormatChanged(ui.VoidCallback? callback) {
+    _onAlwaysUse24HourFormatChanged = callback;
+    _onAlwaysUse24HourFormatChangedZone = Zone.current;
+  }
+
+  /// Engine code should use this method instead of the callback directly.
+  /// Otherwise zones won't work properly.
+  void invokeOnAlwaysUse24HourFormatChanged() {
+    invoke(_onAlwaysUse24HourFormatChanged, _onAlwaysUse24HourFormatChangedZone);
+  }
+
   /// Whether the user has requested that [updateSemantics] be called when
   /// the semantic contents of window changes.
   ///
@@ -1245,14 +1508,38 @@ class EnginePlatformDispatcher extends ui.PlatformDispatcher {
     _onSemanticsActionEventZone = Zone.current;
   }
 
+  /// A callback invoked when the platform wants to hit test a [FlutterView].
+  ///
+  /// For example, this is used by iOS to determine if a gesture hits a
+  /// [UIKitView].
+  @override
+  ui.HitTestCallback? onHitTest;
+
   /// Engine code should use this method instead of the callback directly.
   /// Otherwise zones won't work properly.
   void invokeOnSemanticsAction(int viewId, int nodeId, ui.SemanticsAction action, ByteData? args) {
-    invoke1<ui.SemanticsActionEvent>(
-      _onSemanticsActionEvent,
-      _onSemanticsActionEventZone,
-      ui.SemanticsActionEvent(type: action, nodeId: nodeId, viewId: viewId, arguments: args),
-    );
+    void sendActionToFramework() {
+      invoke1<ui.SemanticsActionEvent>(
+        _onSemanticsActionEvent,
+        _onSemanticsActionEventZone,
+        ui.SemanticsActionEvent(type: action, nodeId: nodeId, viewId: viewId, arguments: args),
+      );
+    }
+
+    // Semantic actions should not be sent to the framework while the framework
+    // is rendering a frame, even if the action is induced as a result of
+    // rendering it. An example of when the framework might need to be notified
+    // about an action as a result of rendering a new frame is a semantics
+    // update which results in the screen reader shifting focus (DOM "focus"
+    // events are delivered synchronously). In this situation a
+    // `SemanticsAction.focus` might be induced, and while it should be
+    // delivered to the framework asap, it must be done after the frame is done
+    // rendering at the earliest.
+    if (FrameService.instance.isRenderingFrame) {
+      Timer.run(sendActionToFramework);
+    } else {
+      sendActionToFramework();
+    }
   }
 
   // TODO(dnfield): make this work on web.
@@ -1322,11 +1609,213 @@ class EnginePlatformDispatcher extends ui.PlatformDispatcher {
     });
   }
 
+  /// The [ui.FrameData] object for the current frame.
   @override
-  ui.FrameData get frameData => const ui.FrameData.webOnly();
+  ui.FrameData get frameData => FrameService.instance.frameData;
+
+  /// A callback that is invoked when the window updates the [ui.FrameData].
+  @override
+  ui.VoidCallback? get onFrameDataChanged => _onFrameDataChanged;
+  ui.VoidCallback? _onFrameDataChanged;
+  Zone _onFrameDataChangedZone = Zone.root;
+  @override
+  set onFrameDataChanged(ui.VoidCallback? callback) {
+    _onFrameDataChanged = callback;
+    _onFrameDataChangedZone = Zone.current;
+  }
+
+  /// Engine code should use this method instead of the callback directly.
+  /// Otherwise zones won't work properly.
+  void invokeOnFrameDataChanged() {
+    invoke(onFrameDataChanged, _onFrameDataChangedZone);
+  }
 
   @override
   double scaleFontSize(double unscaledFontSize) => unscaledFontSize * textScaleFactor;
+
+  static const double _minTabIndex = 0;
+
+  void _addNavigationFocusHandler() {
+    final DomEventListener navigationFocusListener = createDomEventListener((DomEvent event) {
+      if (!_isLikelyAssistiveTechnologyActivation(event)) {
+        return;
+      }
+
+      final NavigationTarget? target = _findNavigationTarget(event);
+      if (target != null && !_isAlreadyFocused(target.element)) {
+        final DomElement? focusableElement = _findFocusableElement(target.element);
+        focusableElement?.focusWithoutScroll();
+      }
+    });
+
+    domDocument.addEventListener('click', navigationFocusListener, true.toJS);
+  }
+
+  /// Finds the navigation target by traversing up the DOM tree
+  NavigationTarget? _findNavigationTarget(DomEvent event) {
+    var currentNode = event.target as DomNode?;
+
+    while (currentNode != null) {
+      if (currentNode.isA<DomElement>()) {
+        final element = currentNode as DomElement;
+        final String? semanticsId = element.getAttribute('id');
+
+        if (semanticsId != null && semanticsId.startsWith(kFlutterSemanticNodePrefix)) {
+          if (_isLikelyNavigationElement(element)) {
+            final String nodeIdStr = semanticsId.substring(kFlutterSemanticNodePrefix.length);
+            final int? nodeId = int.tryParse(nodeIdStr);
+            if (nodeId != null) {
+              return NavigationTarget(element, nodeId);
+            }
+          }
+        }
+      }
+      currentNode = currentNode.parentNode;
+    }
+    return null;
+  }
+
+  bool _isAlreadyFocused(DomElement element) {
+    final DomElement? activeElement = domDocument.activeElement;
+    return activeElement != null &&
+        (identical(activeElement, element) || element.contains(activeElement));
+  }
+
+  DomElement? _findFocusableElement(DomElement element) {
+    // Check if element itself is focusable via tabindex
+    final double? tabIndex = element.tabIndex;
+    if (tabIndex != null && tabIndex >= _minTabIndex) {
+      return element;
+    }
+
+    if (_supportsSemanticsFocusAction(element)) {
+      return element;
+    }
+
+    // Look for first focusable child (by tabindex)
+    final DomElement? focusableChild = element.querySelector('[tabindex]:not([tabindex="-1"])');
+    if (focusableChild != null) {
+      return focusableChild;
+    }
+
+    return _findFirstSemanticsFocusableChild(element);
+  }
+
+  bool _supportsSemanticsFocusAction(DomElement element) {
+    // Check if this is a semantic node element
+    final String? id = element.getAttribute('id');
+    if (id == null || !id.startsWith(kFlutterSemanticNodePrefix)) {
+      return false;
+    }
+
+    final String nodeIdString = id.substring(kFlutterSemanticNodePrefix.length);
+    final int? nodeId = int.tryParse(nodeIdString);
+    if (nodeId == null) {
+      return false;
+    }
+
+    // Get the semantics tree and check if the node supports focus action
+    final Map<int, SemanticsObject>? semanticsTree = instance.implicitView?.semantics.semanticsTree;
+    if (semanticsTree == null) {
+      return false;
+    }
+
+    final SemanticsObject? semanticsObject = semanticsTree[nodeId];
+    return semanticsObject?.hasAction(ui.SemanticsAction.focus) ?? false;
+  }
+
+  DomElement? _findFirstSemanticsFocusableChild(DomElement element) {
+    final Iterable<DomElement> candidates = element.querySelectorAll(
+      '[id^="$kFlutterSemanticNodePrefix"]',
+    );
+    for (final candidate in candidates) {
+      if (_supportsSemanticsFocusAction(candidate)) {
+        return candidate;
+      }
+    }
+    return null;
+  }
+
+  /// Determines if a click event is likely from assistive technology rather than
+  /// normal mouse/touch interaction.
+  bool _isLikelyAssistiveTechnologyActivation(DomEvent event) {
+    if (!event.isA<DomMouseEvent>()) {
+      return false;
+    }
+
+    final mouseEvent = event as DomMouseEvent;
+    final double clientX = mouseEvent.clientX;
+    final double clientY = mouseEvent.clientY;
+
+    // Pattern 1: Origin clicks from basic ATs (NVDA, JAWS, Narrator)
+    if (clientX <= 2 && clientY <= 2 && clientX >= 0 && clientY >= 0) {
+      return true;
+    }
+
+    // Pattern 2: Integer coordinate navigation from sophisticated ATs
+    //
+    // SOPHISTICATED ASSISTIVE TECHNOLOGIES:
+    // • VoiceOver (macOS/iOS): Apple's advanced screen reader with spatial navigation and center-click behavior
+    // • Dragon NaturallySpeaking: Voice control software that issues precise pointer clicks via speech commands
+    // • Switch Control (iOS/macOS): Enables element-by-element scanning and activation using external switches
+    // • Eye-tracking systems: e.g., Tobii, EyeGaze — translate gaze into click or focus events
+    // • Head/mouth tracking: Hands-free inputs using webcam or sensors for cursor control
+    //
+    // In contrast, screen readers like NVDA, JAWS, and Narrator often operate in virtual-cursor modes,
+    // where activating elements can trigger synthetic clicks at (0,0) or similar minimal coordinates
+    //
+    // Sophisticated ATs tend to:
+    // • Send clicks at precise locations (e.g., element centers as with VoiceOver)
+    // • Depend on spatial awareness to mimic natural interactions
+    // • Use non-keyboard modalities (voice, gaze, head movement) to navigate UI
+
+    if (_isIntegerCoordinateNavigation(event, clientX, clientY)) {
+      return true;
+    }
+
+    return false;
+  }
+
+  /// Detects sophisticated AT navigation clicks with integer coordinates
+  ///
+  /// COORDINATE PATTERNS BY INPUT TYPE:
+  /// • Human mouse/trackpad clicks: Often fractional coordinates (e.g., 123.4, 456.7)
+  ///   due to sub-pixel precision and natural hand movement variations
+  /// • Sophisticated AT clicks: Precise integer coordinates (e.g., 123, 456) because:
+  ///   - Programmatically calculated positions (element center, computed layouts)
+  ///   - Voice commands like "click button" translate to calculated integer positions
+  ///   - Eye-tracking systems snap to discrete pixel grid positions
+  ///   - Switch control systems use computed element boundaries
+  ///
+  /// This heuristic helps distinguish AT-generated events from natural user input,
+  /// enabling appropriate focus restoration behavior for accessibility users.
+  ///
+  /// NOTE: Tests should use fractional coordinates (e.g., 10.5, 20.5) to avoid
+  /// triggering this detection logic.
+  bool _isIntegerCoordinateNavigation(DomEvent event, double clientX, double clientY) {
+    // Sophisticated ATs often generate integer coordinates, normal mouse clicks are often fractional
+    if (clientX != clientX.round() || clientY != clientY.round()) {
+      return false;
+    }
+
+    final element = event.target as DomElement?;
+    if (element == null) {
+      return false;
+    }
+
+    return _isLikelyNavigationElement(element);
+  }
+
+  bool _isLikelyNavigationElement(DomElement element) {
+    final String? role = element.getAttribute('role');
+    final String tagName = element.tagName.toLowerCase();
+
+    return tagName == 'button' ||
+        role == 'button' ||
+        tagName == 'a' ||
+        role == 'link' ||
+        role == 'tab';
+  }
 }
 
 bool _handleWebTestEnd2EndMessage(MethodCodec codec, ByteData? data) {
@@ -1412,6 +1901,7 @@ void invoke3<A1, A2, A3>(
 }
 
 const double _defaultRootFontSize = 16.0;
+const double _typographyPrecisionErrorTolerance = 1e-4;
 
 /// Finds the text scale factor of the browser by looking at the computed style
 /// of the browser's <html> element.
@@ -1425,47 +1915,39 @@ class ViewConfiguration {
     this.view,
     this.devicePixelRatio = 1.0,
     this.visible = false,
-    this.viewInsets = ui.ViewPadding.zero as ViewPadding,
-    this.viewPadding = ui.ViewPadding.zero as ViewPadding,
     this.systemGestureInsets = ui.ViewPadding.zero as ViewPadding,
-    this.padding = ui.ViewPadding.zero as ViewPadding,
     this.gestureSettings = const ui.GestureSettings(),
     this.displayFeatures = const <ui.DisplayFeature>[],
+    this.displayCornerRadii,
   });
 
   ViewConfiguration copyWith({
     EngineFlutterView? view,
     double? devicePixelRatio,
     bool? visible,
-    ViewPadding? viewInsets,
-    ViewPadding? viewPadding,
     ViewPadding? systemGestureInsets,
-    ViewPadding? padding,
     ui.GestureSettings? gestureSettings,
     List<ui.DisplayFeature>? displayFeatures,
+    ui.DisplayCornerRadii? displayCornerRadii,
   }) {
     return ViewConfiguration(
       view: view ?? this.view,
       devicePixelRatio: devicePixelRatio ?? this.devicePixelRatio,
       visible: visible ?? this.visible,
-      viewInsets: viewInsets ?? this.viewInsets,
-      viewPadding: viewPadding ?? this.viewPadding,
       systemGestureInsets: systemGestureInsets ?? this.systemGestureInsets,
-      padding: padding ?? this.padding,
       gestureSettings: gestureSettings ?? this.gestureSettings,
       displayFeatures: displayFeatures ?? this.displayFeatures,
+      displayCornerRadii: displayCornerRadii ?? this.displayCornerRadii,
     );
   }
 
   final EngineFlutterView? view;
   final double devicePixelRatio;
   final bool visible;
-  final ViewPadding viewInsets;
-  final ViewPadding viewPadding;
   final ViewPadding systemGestureInsets;
-  final ViewPadding padding;
   final ui.GestureSettings gestureSettings;
   final List<ui.DisplayFeature> displayFeatures;
+  final ui.DisplayCornerRadii? displayCornerRadii;
 
   @override
   String toString() {
@@ -1475,7 +1957,7 @@ class ViewConfiguration {
 
 class PlatformConfiguration {
   const PlatformConfiguration({
-    this.accessibilityFeatures = const EngineAccessibilityFeatures(0),
+    this.accessibilityFeatures = EngineAccessibilityFeatures.defaultFeatures,
     this.alwaysUse24HourFormat = false,
     this.semanticsEnabled = false,
     this.platformBrightness = ui.Brightness.light,
@@ -1483,7 +1965,53 @@ class PlatformConfiguration {
     this.locales = const <ui.Locale>[],
     this.defaultRouteName = '/',
     this.systemFontFamily,
+    this.lineHeightScaleFactorOverride,
+    this.letterSpacingOverride,
+    this.wordSpacingOverride,
+    this.paragraphSpacingOverride,
   });
+
+  static const Object _noOverridePlaceholder = Object();
+
+  PlatformConfiguration apply({
+    ui.AccessibilityFeatures? accessibilityFeatures,
+    bool? alwaysUse24HourFormat,
+    bool? semanticsEnabled,
+    ui.Brightness? platformBrightness,
+    double? textScaleFactor,
+    List<ui.Locale>? locales,
+    String? defaultRouteName,
+    Object? systemFontFamily = _noOverridePlaceholder,
+    Object? lineHeightScaleFactorOverride = _noOverridePlaceholder,
+    Object? letterSpacingOverride = _noOverridePlaceholder,
+    Object? wordSpacingOverride = _noOverridePlaceholder,
+    Object? paragraphSpacingOverride = _noOverridePlaceholder,
+  }) {
+    return PlatformConfiguration(
+      accessibilityFeatures: accessibilityFeatures ?? this.accessibilityFeatures,
+      alwaysUse24HourFormat: alwaysUse24HourFormat ?? this.alwaysUse24HourFormat,
+      semanticsEnabled: semanticsEnabled ?? this.semanticsEnabled,
+      platformBrightness: platformBrightness ?? this.platformBrightness,
+      textScaleFactor: textScaleFactor ?? this.textScaleFactor,
+      locales: locales ?? this.locales,
+      defaultRouteName: defaultRouteName ?? this.defaultRouteName,
+      systemFontFamily: systemFontFamily == _noOverridePlaceholder
+          ? this.systemFontFamily
+          : systemFontFamily as String?,
+      lineHeightScaleFactorOverride: lineHeightScaleFactorOverride == _noOverridePlaceholder
+          ? this.lineHeightScaleFactorOverride
+          : lineHeightScaleFactorOverride as double?,
+      letterSpacingOverride: letterSpacingOverride == _noOverridePlaceholder
+          ? this.letterSpacingOverride
+          : letterSpacingOverride as double?,
+      wordSpacingOverride: wordSpacingOverride == _noOverridePlaceholder
+          ? this.wordSpacingOverride
+          : wordSpacingOverride as double?,
+      paragraphSpacingOverride: paragraphSpacingOverride == _noOverridePlaceholder
+          ? this.paragraphSpacingOverride
+          : paragraphSpacingOverride as double?,
+    );
+  }
 
   PlatformConfiguration copyWith({
     ui.AccessibilityFeatures? accessibilityFeatures,
@@ -1494,6 +2022,10 @@ class PlatformConfiguration {
     List<ui.Locale>? locales,
     String? defaultRouteName,
     String? systemFontFamily,
+    double? lineHeightScaleFactorOverride,
+    double? letterSpacingOverride,
+    double? wordSpacingOverride,
+    double? paragraphSpacingOverride,
   }) {
     return PlatformConfiguration(
       accessibilityFeatures: accessibilityFeatures ?? this.accessibilityFeatures,
@@ -1504,6 +2036,11 @@ class PlatformConfiguration {
       locales: locales ?? this.locales,
       defaultRouteName: defaultRouteName ?? this.defaultRouteName,
       systemFontFamily: systemFontFamily ?? this.systemFontFamily,
+      lineHeightScaleFactorOverride:
+          lineHeightScaleFactorOverride ?? this.lineHeightScaleFactorOverride,
+      letterSpacingOverride: letterSpacingOverride ?? this.letterSpacingOverride,
+      wordSpacingOverride: wordSpacingOverride ?? this.wordSpacingOverride,
+      paragraphSpacingOverride: paragraphSpacingOverride ?? this.paragraphSpacingOverride,
     );
   }
 
@@ -1515,4 +2052,16 @@ class PlatformConfiguration {
   final List<ui.Locale> locales;
   final String defaultRouteName;
   final String? systemFontFamily;
+  final double? lineHeightScaleFactorOverride;
+  final double? letterSpacingOverride;
+  final double? wordSpacingOverride;
+  final double? paragraphSpacingOverride;
+}
+
+/// Helper class to hold navigation target information for AT focus restoration
+class NavigationTarget {
+  NavigationTarget(this.element, this.nodeId);
+
+  final DomElement element;
+  final int nodeId;
 }

@@ -6,13 +6,10 @@ import 'dart:io' as io;
 import 'dart:typed_data';
 
 import 'package:analyzer/file_system/file_system.dart';
-import 'package:analyzer/source/file_source.dart';
-import 'package:analyzer/source/source.dart';
 import 'package:file/file.dart' as file;
 import 'package:file/local.dart' as file;
 import 'package:meta/meta.dart';
 import 'package:path/path.dart';
-import 'package:watcher/watcher.dart';
 
 /// The name of the directory containing plugin specific subfolders used to
 /// store data across sessions.
@@ -107,9 +104,6 @@ class _PhysicalFile extends _PhysicalResource implements File {
   const _PhysicalFile(io.File super.file);
 
   @override
-  Stream<WatchEvent> get changes => FileWatcher(_entry.path).events;
-
-  @override
   int get lengthSync {
     try {
       return _file.lengthSync();
@@ -136,11 +130,6 @@ class _PhysicalFile extends _PhysicalResource implements File {
     final File destination = parentFolder.getChildAssumingFile(shortName);
     destination.writeAsBytesSync(readAsBytesSync());
     return destination;
-  }
-
-  @override
-  Source createSource([Uri? uri]) {
-    return FileSource(this, uri ?? pathContext.toUri(path));
   }
 
   @override
@@ -218,17 +207,6 @@ class _PhysicalFolder extends _PhysicalResource implements Folder {
   const _PhysicalFolder(io.Directory super.directory);
 
   @override
-  Stream<WatchEvent> get changes => DirectoryWatcher(_entry.path).events.handleError(
-    (Object error) {},
-    test:
-        (dynamic error) =>
-            error is io.FileSystemException &&
-            // Don't suppress "Directory watcher closed," so the outer
-            // listener can see the interruption & act on it.
-            !error.message.startsWith('Directory watcher closed unexpectedly'),
-  );
-
-  @override
   bool get isRoot {
     final String parentPath = provider.pathContext.dirname(path);
     return parentPath == path;
@@ -272,25 +250,31 @@ class _PhysicalFolder extends _PhysicalResource implements Folder {
   @override
   _PhysicalFile getChildAssumingFile(String relPath) {
     final String canonicalPath = canonicalizePath(relPath);
-    final io.File file = io.File(canonicalPath);
+    final file = io.File(canonicalPath);
     return _PhysicalFile(file);
   }
 
   @override
   _PhysicalFolder getChildAssumingFolder(String relPath) {
     final String canonicalPath = canonicalizePath(relPath);
-    final io.Directory directory = io.Directory(canonicalPath);
+    final directory = io.Directory(canonicalPath);
     return _PhysicalFolder(directory);
   }
 
   @override
+  File getFile(String relPath) => getChildAssumingFile(relPath);
+
+  @override
+  Folder getFolder(String relPath) => getChildAssumingFolder(relPath);
+
+  @override
   List<Resource> getChildren() {
     try {
-      final List<Resource> children = <Resource>[];
-      final io.Directory directory = _entry as io.Directory;
+      final children = <Resource>[];
+      final directory = _entry as io.Directory;
       final List<io.FileSystemEntity> entries = directory.listSync();
       final int numEntries = entries.length;
-      for (int i = 0; i < numEntries; i++) {
+      for (var i = 0; i < numEntries; i++) {
         final io.FileSystemEntity entity = entries[i];
         if (entity is io.Directory) {
           children.add(_PhysicalFolder(entity));
@@ -351,12 +335,6 @@ abstract class _PhysicalResource implements Resource {
 
   @override
   Folder get parent {
-    final String parentPath = pathContext.dirname(path);
-    return _PhysicalFolder(io.Directory(parentPath));
-  }
-
-  @override
-  Folder get parent2 {
     final String parentPath = pathContext.dirname(path);
     return _PhysicalFolder(io.Directory(parentPath));
   }

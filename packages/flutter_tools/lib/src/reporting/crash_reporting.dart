@@ -18,26 +18,26 @@ import '../project.dart';
 import 'github_template.dart';
 
 /// Tells crash backend that the error is from the Flutter CLI.
-const String _kProductId = 'Flutter_Tools';
+const _kProductId = 'Flutter_Tools';
 
 /// Tells crash backend that this is a Dart error as opposed to, say, Java.
-const String _kDartTypeId = 'DartError';
+const _kDartTypeId = 'DartError';
 
 /// Crash backend host.
-const String _kCrashServerHost = 'clients2.google.com';
+const _kCrashServerHost = 'clients2.google.com';
 
 /// Path to the crash servlet.
-const String _kCrashEndpointPath = '/cr/report';
+const _kCrashEndpointPath = '/cr/report';
 
 /// The field corresponding to the multipart/form-data file attachment where
 /// crash backend expects to find the Dart stack trace.
-const String _kStackTraceFileField = 'DartError';
+const _kStackTraceFileField = 'DartError';
 
 /// The name of the file attached as [_kStackTraceFileField].
 ///
 /// The precise value is not important. It is ignored by the crash back end, but
 /// it must be supplied in the request.
-const String _kStackTraceFilename = 'stacktrace_file';
+const _kStackTraceFilename = 'stacktrace_file';
 
 class CrashDetails {
   CrashDetails({
@@ -56,12 +56,10 @@ class CrashDetails {
 /// Reports information about the crash to the user.
 class CrashReporter {
   CrashReporter({
-    required FileSystem fileSystem,
-    required Logger logger,
-    required FlutterProjectFactory flutterProjectFactory,
-  }) : _fileSystem = fileSystem,
-       _logger = logger,
-       _flutterProjectFactory = flutterProjectFactory;
+    required this._fileSystem,
+    required this._logger,
+    required this._flutterProjectFactory,
+  });
 
   final FileSystem _fileSystem;
   final Logger _logger;
@@ -90,7 +88,7 @@ class CrashReporter {
       emphasis: true,
     );
 
-    final GitHubTemplateCreator gitHubTemplateCreator = GitHubTemplateCreator(
+    final gitHubTemplateCreator = GitHubTemplateCreator(
       fileSystem: _fileSystem,
       logger: _logger,
       flutterProjectFactory: _flutterProjectFactory,
@@ -116,15 +114,11 @@ class CrashReporter {
 class CrashReportSender {
   CrashReportSender({
     http.Client? client,
-    required Platform platform,
-    required Logger logger,
-    required OperatingSystemUtils operatingSystemUtils,
-    required Analytics analytics,
-  }) : _client = client ?? http.Client(),
-       _platform = platform,
-       _logger = logger,
-       _operatingSystemUtils = operatingSystemUtils,
-       _analytics = analytics;
+    required this._platform,
+    required this._logger,
+    required this._operatingSystemUtils,
+    required this._analytics,
+  }) : _client = client ?? http.Client();
 
   final http.Client _client;
   final Platform _platform;
@@ -132,7 +126,7 @@ class CrashReportSender {
   final OperatingSystemUtils _operatingSystemUtils;
   final Analytics _analytics;
 
-  bool _crashReportSent = false;
+  var _crashReportSent = false;
 
   Uri get _baseUrl {
     final String? overrideUrl = _platform.environment['FLUTTER_CRASH_SERVER_BASE_URL'];
@@ -146,11 +140,15 @@ class CrashReportSender {
   /// Sends one crash report.
   ///
   /// The report is populated from data in [error] and [stackTrace].
+  ///
+  /// If [typeId] is provided, it will be used as the type of the crash, otherwise will default to
+  /// being a Dart error ([_kDartTypeId]).
   Future<void> sendReport({
     required Object error,
     required StackTrace stackTrace,
     required String Function() getFlutterVersion,
     required String command,
+    String? typeId,
   }) async {
     // Only send one crash report per run.
     if (_crashReportSent) {
@@ -170,13 +168,13 @@ class CrashReportSender {
         queryParameters: <String, String>{'product': _kProductId, 'version': flutterVersion},
       );
 
-      final http.MultipartRequest req = http.MultipartRequest('POST', uri);
+      final req = http.MultipartRequest('POST', uri);
       req.fields['uuid'] = _analytics.clientId;
       req.fields['product'] = _kProductId;
       req.fields['version'] = flutterVersion;
       req.fields['osName'] = _platform.operatingSystem;
       req.fields['osVersion'] = _operatingSystemUtils.name; // this actually includes version
-      req.fields['type'] = _kDartTypeId;
+      req.fields['type'] = typeId ?? _kDartTypeId;
       req.fields['error_runtime_type'] = '${error.runtimeType}';
       req.fields['error_message'] = '$error';
       req.fields['comments'] = command;
@@ -215,4 +213,9 @@ class CrashReportSender {
       }
     }
   }
+}
+
+/// Provides access to [CrashReporter].
+abstract interface class CrashReporterProvider {
+  CrashReporter get crashReporter;
 }

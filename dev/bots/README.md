@@ -5,16 +5,14 @@ This directory exists to support building Flutter on our build infrastructure.
 Flutter build results are available at: <https://flutter-dashboard.appspot.com>.
 
 Flutter infra requires special permissions to retrigger builds on the
-[build dashboard](https://flutter-dashboard.appspot.com/#/build). File an
-[infra ticket](../../docs/infra/Infra-Ticket-Queue.md) to
-request permission.
+[build dashboard](https://flutter-dashboard.appspot.com/#/build). File a `team-infra`
+issue to request permission.
 
 The [LUCI](https://chromium.googlesource.com/infra/luci/luci-py/+/refs/heads/main/README.md)-based
 bots run the [`test.dart`](test.dart) script for each PR and submission. This
 does testing for the tools, for the framework, and (for submitted changes only)
 rebuilds and updates the main branch API docs [staging site](https://main-api.flutter.dev/).
-For tagged dev and beta builds, it also builds and deploys the gallery app to
-the app stores. It is configured by two `.ci.yaml` files:
+The CI is configured by two `.ci.yaml` files:
 
 - framework: [`.ci.yaml`](../../.ci.yaml)
 - engine: [`engine/src/flutter/.ci.yaml`](../../engine/src/flutter/.ci.yaml)
@@ -26,8 +24,7 @@ The build dashboard includes post-commit testing run on physical devices. See
 
 A [set of infra scripts](https://flutter.googlesource.com/recipes/)
 run on Windows, Linux, and Mac machines. The configuration for how many
-machines and what kind are managed internally by Google. File an
-[infra ticket](../../docs/infra/Infra-Ticket-Queue.md)
+machines and what kind are managed internally by Google. File a `team-infra` issue
 to request new machine types to be added. Both of these technologies are highly
 specific to the [LUCI](https://github.com/luci) project, which is the successor
 to Chromium's infra and the foundation to Flutter's infrastructure.
@@ -37,8 +34,8 @@ to Chromium's infra and the foundation to Flutter's infrastructure.
 To work on this infrastructure you will need:
 
 - [depot_tools](https://commondatastorage.googleapis.com/chrome-infra-docs/flat/depot_tools/docs/html/depot_tools_tutorial.html#_setting_up)
-- Python package installer: `sudo apt-get install python-pip`
-- Python coverage package (only needed for `training_simulation`): `sudo pip install coverage`
+- To use the `bb` or `led` command line tools: run `bb auth-login` / `led auth-login`.
+  See [Using `bb` and `led` with LUCI](../../docs/infra/Using-bb-and-led.md).
 
 To run `prepare_package.dart` locally:
 

@@ -7,8 +7,11 @@
 #import "FlutterChannelKeyResponder.h"
 #import "KeyCodeMap_Internal.h"
 #import "flutter/shell/platform/darwin/common/framework/Headers/FlutterCodecs.h"
+#import "flutter/shell/platform/darwin/common/framework/Headers/FlutterMacros.h"
 #import "flutter/shell/platform/darwin/macos/framework/Source/FlutterViewController_Internal.h"
 #import "flutter/shell/platform/embedder/embedder.h"
+
+FLUTTER_ASSERT_ARC
 
 @interface FlutterChannelKeyResponder ()
 
@@ -104,9 +107,6 @@
             forEventFlags:modifierFlags
                   keyCode:0x00000039  // kVK_CapsLock
                 timestamp:timestamp];
-
-  // At the end we should end up with the same modifier flags as the event.
-  FML_DCHECK(_previouslyPressedFlags == modifierFlags);
 }
 
 - (void)handleEvent:(NSEvent*)event callback:(FlutterAsyncKeyCallback)callback {

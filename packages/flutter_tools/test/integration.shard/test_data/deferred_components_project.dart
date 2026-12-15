@@ -10,7 +10,7 @@ class DeferredComponentsProject extends Project {
   DeferredComponentsProject(this.deferredComponents);
 
   @override
-  final String pubspec = '''
+  final pubspec = '''
 name: test
 environment:
   sdk: ^3.7.0-0
@@ -30,7 +30,7 @@ flutter:
 ''';
 
   @override
-  final String main = r'''
+  final main = r'''
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -111,8 +111,8 @@ pluginManagement {
 
 plugins {
     id "dev.flutter.flutter-plugin-loader" version "1.0.0"
-    id "com.android.application" version "8.8.0-rc02" apply false
-    id "org.jetbrains.kotlin.android" version "1.8.22" apply false
+    id "com.android.application" version "9.3.1" apply false
+    id "org.jetbrains.kotlin.android" version "2.4.20" apply false
 }
 
 include ":app", ":component1"
@@ -144,7 +144,6 @@ tasks.register("clean", Delete) {
   String get appBuild => r'''
 plugins {
     id "com.android.application"
-    id "kotlin-android"
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id "dev.flutter.flutter-gradle-plugin"
 }
@@ -161,12 +160,8 @@ android {
     ndkVersion flutter.ndkVersion
 
     compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_1_8
-        targetCompatibility = JavaVersion.VERSION_1_8
-    }
-
-    kotlinOptions {
-        jvmTarget = JavaVersion.VERSION_1_8
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
     }
 
     sourceSets {
@@ -202,19 +197,26 @@ android {
     }
 }
 
+kotlin {
+    compilerOptions {
+        jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
+    }
+}
+
 flutter {
     source '../..'
 }
 
 dependencies {
     implementation "org.jetbrains.kotlin:kotlin-stdlib-jdk7:1.8.22"
-    implementation "com.google.android.play:core:1.8.0"
+    implementation "com.google.android.play:feature-delivery:2.1.0"
 }
 
 ''';
 
   @override
-  String get androidLocalProperties => '''
+  String get androidLocalProperties =>
+      '''
 flutter.sdk=${getFlutterRoot()}
 flutter.buildMode=release
 flutter.versionName=1.0.0
@@ -225,7 +227,7 @@ flutter.versionCode=22
   String get androidGradleProperties => '''
 org.gradle.jvmargs=-Xmx8G -XX:MaxMetaspaceSize=4G -XX:ReservedCodeCacheSize=512m -XX:+HeapDumpOnOutOfMemoryError
 android.useAndroidX=true
-android.enableJetifier=true
+android.newDsl=false
 ''';
 
   @override
@@ -239,7 +241,7 @@ storeFile=key.jks
   // This is a test jks keystore, generated for testing use only. Do not use this key in an actual
   // application.
   @override
-  final List<int> androidKey = <int>[
+  final androidKey = <int>[
     0xfe,
     0xed,
     0xfe,

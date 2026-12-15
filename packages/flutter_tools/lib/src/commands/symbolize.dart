@@ -11,10 +11,11 @@ import 'package:native_stack_traces/native_stack_traces.dart';
 import '../base/common.dart';
 import '../base/file_system.dart';
 import '../base/io.dart';
+import '../base/utils.dart';
 import '../convert.dart';
 import '../runner/flutter_command.dart';
 
-const int rootLoadingUnitId = 1;
+const rootLoadingUnitId = 1;
 
 /// Support for symbolizing a Dart stack trace.
 ///
@@ -22,14 +23,11 @@ const int rootLoadingUnitId = 1;
 /// stack trace and an output file for the symbolizing trace to be
 /// written, or it accepts a stack trace over stdin and outputs it
 /// over stdout.
-class SymbolizeCommand extends FlutterCommand {
+class SymbolizeCommand extends FlutterCommand<FlutterCommandContext> {
   SymbolizeCommand({
-    required Stdio stdio,
-    required FileSystem fileSystem,
-    DwarfSymbolizationService dwarfSymbolizationService = const DwarfSymbolizationService(),
-  }) : _stdio = stdio,
-       _fileSystem = fileSystem,
-       _dwarfSymbolizationService = dwarfSymbolizationService {
+    required super.context,
+    this._dwarfSymbolizationService = const DwarfSymbolizationService(),
+  }) {
     argParser.addOption(
       'debug-info',
       abbr: 'd',
@@ -57,8 +55,6 @@ class SymbolizeCommand extends FlutterCommand {
     );
   }
 
-  final Stdio _stdio;
-  final FileSystem _fileSystem;
   final DwarfSymbolizationService _dwarfSymbolizationService;
 
   @override
@@ -74,7 +70,8 @@ class SymbolizeCommand extends FlutterCommand {
   bool get shouldUpdateCache => false;
 
   File _handleDSYM(String fileName) {
-    final FileSystemEntityType type = _fileSystem.typeSync(fileName);
+    final FileSystem fs = context.fs;
+    final FileSystemEntityType type = fs.typeSync(fileName);
     final bool isDSYM = fileName.endsWith('.dSYM');
     if (type == FileSystemEntityType.notFound) {
       throw FileNotFoundException(fileName);
@@ -83,7 +80,7 @@ class SymbolizeCommand extends FlutterCommand {
       if (!isDSYM) {
         throw StateError('$fileName is a directory, not a file');
       }
-      final Directory dwarfDir = _fileSystem
+      final Directory dwarfDir = fs
           .directory(fileName)
           .childDirectory('Contents')
           .childDirectory('Resources')
@@ -94,11 +91,11 @@ class SymbolizeCommand extends FlutterCommand {
     if (isDSYM) {
       throw StateError('$fileName is not a dSYM package directory');
     }
-    return _fileSystem.file(fileName);
+    return fs.file(fileName);
   }
 
   Map<int, File> _unitDebugInfoPathMap() {
-    final Map<int, File> map = <int, File>{};
+    final map = <int, File>{};
     final String? rootInfo = stringArg('debug-info');
     if (rootInfo != null) {
       map[rootLoadingUnitId] = _handleDSYM(rootInfo);
@@ -157,7 +154,7 @@ class SymbolizeCommand extends FlutterCommand {
       );
     }
     if ((argResults?.wasParsed('input') ?? false) &&
-        !await _fileSystem.isFile(stringArg('input')!)) {
+        !await context.fs.isFile(stringArg('input')!)) {
       throwToolExit('${stringArg('input')} does not exist.');
     }
     return super.validateCommand();
@@ -165,27 +162,29 @@ class SymbolizeCommand extends FlutterCommand {
 
   @override
   Future<FlutterCommandResult> runCommand() async {
+    final FileSystem fs = context.fs;
+    final Stdio stdio = context.stdio;
+
     // Configure output to either specified file or stdout.
     late final IOSink output;
     if (argResults?.wasParsed('output') ?? false) {
-      final File outputFile = _fileSystem.file(stringArg('output'));
+      final File outputFile = fs.file(stringArg('output'));
       if (!outputFile.parent.existsSync()) {
         outputFile.parent.createSync(recursive: true);
       }
       output = outputFile.openWrite();
     } else {
-      final StreamController<List<int>> outputController = StreamController<List<int>>();
-      outputController.stream.transform(utf8.decoder).listen(_stdio.stdoutWrite);
+      final outputController = StreamController<List<int>>();
+      outputController.stream.transformWithCallSite(utf8.decoder).listen(stdio.stdoutWrite);
       output = IOSink(outputController);
     }
 
     // Configure input from either specified file or stdin.
-    final Stream<List<int>> input =
-        (argResults?.wasParsed('input') ?? false)
-            ? _fileSystem.file(stringArg('input')).openRead()
-            : _stdio.stdin;
+    final Stream<List<int>> input = (argResults?.wasParsed('input') ?? false)
+        ? fs.file(stringArg('input')).openRead()
+        : stdio.stdin;
 
-    final Map<int, Uint8List> unitSymbols = <int, Uint8List>{
+    final unitSymbols = <int, Uint8List>{
       for (final MapEntry<int, File> entry in _unitDebugInfoPathMap().entries)
         entry.key: entry.value.readAsBytesSync(),
     };
@@ -208,7 +207,7 @@ StreamTransformer<String, String> _defaultTransformer(Uint8List symbols) {
 }
 
 StreamTransformer<String, String> _defaultUnitsTransformer(Map<int, Uint8List> unitSymbols) {
-  final Map<int, Dwarf> map = <int, Dwarf>{};
+  final map = <int, Dwarf>{};
   for (final int unitId in unitSymbols.keys) {
     final Uint8List symbols = unitSymbols[unitId]!;
     final Dwarf? dwarf = Dwarf.fromBytes(symbols);
@@ -293,17 +292,15 @@ class DwarfSymbolizationService {
     required IOSink output,
     required Map<int, Uint8List> unitSymbols,
   }) async {
-    final UnitSymbolsTransformer unitSymbolsTransformer =
-        _transformer != null
-            ? ((Map<int, Uint8List> m) => _transformer(m[rootLoadingUnitId]!))
-            : _unitsTransformer;
-    final Completer<void> onDone = Completer<void>();
+    final UnitSymbolsTransformer unitSymbolsTransformer = _transformer != null
+        ? ((Map<int, Uint8List> m) => _transformer(m[rootLoadingUnitId]!))
+        : _unitsTransformer;
+    final onDone = Completer<void>();
     StreamSubscription<void>? subscription;
     subscription = input
         .cast<List<int>>()
-        .transform(const Utf8Decoder())
-        .transform(const LineSplitter())
-        .transform(unitSymbolsTransformer(unitSymbols))
+        .transform(utf8LineDecoder)
+        .transformWithCallSite(unitSymbolsTransformer(unitSymbols))
         .listen(
           (String line) {
             try {
@@ -318,12 +315,13 @@ class DwarfSymbolizationService {
           },
           onDone: onDone.complete,
           onError: onDone.completeError,
+          cancelOnError: true,
         );
 
     try {
       await onDone.future;
       await output.close();
-    } on Exception catch (err) {
+    } on Object catch (err) {
       throwToolExit('Failed to symbolize stack trace:\n $err');
     }
   }

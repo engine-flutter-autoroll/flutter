@@ -11,7 +11,7 @@ import 'test_utils.dart';
 void main() {
   late Directory tempDir;
   late Directory projectRoot;
-  final List<String> targetPlatforms = <String>[
+  final targetPlatforms = <String>[
     'apk',
     'web',
     if (platform.isWindows) 'windows',
@@ -45,37 +45,34 @@ int x = 'String';
     tryToDelete(tempDir);
   });
 
-  for (final String targetPlatform in targetPlatforms) {
-    testWithoutContext(
-      'flutter build $targetPlatform shows dart compilation error in non-verbose',
-      () {
-        final ProcessResult result = processManager.runSync(<String>[
-          flutterBin,
-          ...getLocalEngineArguments(),
-          'build',
-          targetPlatform,
-          '--no-pub',
-          if (targetPlatform == 'ios') '--no-codesign',
-        ], workingDirectory: projectRoot.path);
+  for (final targetPlatform in targetPlatforms) {
+    test('flutter build $targetPlatform shows dart compilation error in non-verbose', () {
+      final ProcessResult result = processManager.runSync(<String>[
+        flutterBin,
+        ...getLocalEngineArguments(),
+        'build',
+        targetPlatform,
+        '--no-pub',
+        if (targetPlatform == 'ios') '--no-codesign',
+      ], workingDirectory: projectRoot.path);
 
-        const String errorMessage =
-            "A value of type 'String' can't be assigned to a variable of type 'int'.";
+      const errorMessage =
+          "A value of type 'String' can't be assigned to a variable of type 'int'.";
 
-        // Xcode 16 moved the xcodebuild error details from stderr to stdout.
-        // Check that it's contained in one or the other.
-        final bool matchStdout = result.stdout.toString().contains(errorMessage);
-        final bool matchStderr = result.stderr.toString().contains(errorMessage);
+      // Xcode 16 moved the xcodebuild error details from stderr to stdout.
+      // Check that it's contained in one or the other.
+      final bool matchStdout = result.stdout.toString().contains(errorMessage);
+      final bool matchStderr = result.stderr.toString().contains(errorMessage);
 
-        expect(matchStdout || matchStderr, isTrue);
-        expect(
-          result.stderr,
-          isNot(contains("Warning: The 'dart2js' entrypoint script is deprecated")),
-        );
-        expect(
-          result.stdout,
-          isNot(contains("Warning: The 'dart2js' entrypoint script is deprecated")),
-        );
-      },
-    );
+      expect(matchStdout || matchStderr, isTrue);
+      expect(
+        result.stderr,
+        isNot(contains("Warning: The 'dart2js' entrypoint script is deprecated")),
+      );
+      expect(
+        result.stdout,
+        isNot(contains("Warning: The 'dart2js' entrypoint script is deprecated")),
+      );
+    });
   }
 }

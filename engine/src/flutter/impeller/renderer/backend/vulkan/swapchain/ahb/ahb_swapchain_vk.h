@@ -9,8 +9,20 @@
 #include "impeller/renderer/backend/vulkan/swapchain/swapchain_vk.h"
 #include "impeller/toolkit/android/native_window.h"
 #include "impeller/toolkit/android/surface_control.h"
+#include "impeller/toolkit/android/surface_transaction.h"
 
 namespace impeller {
+
+namespace android::testing {
+FML_TEST_CLASS(AndroidAHBSwapchainTest, AHBSwapchainDtorCallsWaitIdle);
+FML_TEST_CLASS(AndroidAHBSwapchainTest,
+               AHBSwapchainNoFenceWaitAfterAcquireNextImageFailure);
+FML_TEST_CLASS(AndroidAHBSwapchainTest, AHBSwapchainTracksOnscreenSubmissions);
+FML_TEST_CLASS(AndroidAHBSwapchainTest,
+               AHBSwapchainPresentFailureCompletesSubmission);
+}  // namespace android::testing
+
+using CreateTransactionCB = std::function<android::SurfaceTransaction()>;
 
 //------------------------------------------------------------------------------
 /// @brief      The implementation of a swapchain that uses hardware buffers
@@ -52,18 +64,27 @@ class AHBSwapchainVK final : public SwapchainVK {
 
  private:
   friend class SwapchainVK;
+  FML_FRIEND_TEST(android::testing::AndroidAHBSwapchainTest,
+                  AHBSwapchainDtorCallsWaitIdle);
+  FML_FRIEND_TEST(android::testing::AndroidAHBSwapchainTest,
+                  AHBSwapchainNoFenceWaitAfterAcquireNextImageFailure);
+  FML_FRIEND_TEST(android::testing::AndroidAHBSwapchainTest,
+                  AHBSwapchainTracksOnscreenSubmissions);
+  FML_FRIEND_TEST(android::testing::AndroidAHBSwapchainTest,
+                  AHBSwapchainPresentFailureCompletesSubmission);
 
   std::weak_ptr<Context> context_;
   std::shared_ptr<android::SurfaceControl> surface_control_;
   const bool enable_msaa_;
-  size_t swapchain_image_count_ = 3u;
+  CreateTransactionCB cb_;
   std::shared_ptr<AHBSwapchainImplVK> impl_;
 
-  explicit AHBSwapchainVK(const std::shared_ptr<Context>& context,
-                          ANativeWindow* window,
-                          const vk::UniqueSurfaceKHR& surface,
-                          const ISize& size,
-                          bool enable_msaa);
+  explicit AHBSwapchainVK(
+      const std::shared_ptr<Context>& context,
+      const std::shared_ptr<android::SurfaceControl>& surface_control,
+      const CreateTransactionCB& cb,
+      const ISize& size,
+      bool enable_msaa);
 };
 
 }  // namespace impeller

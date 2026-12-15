@@ -50,7 +50,7 @@ Unmute the [tree-gardener channel] and [hackers-infra channel] on [Discord]. Con
 Escalate to the [test owner][TESTOWNERS]. File GitHub issues if none are already open.
 1. The title should include the name of the failing test.
 1. Assign the issue to the test owner with a `P1` priority.
-1. Add the `team` label.
+1. Add the [`c: contributor-productivity`](https://github.com/flutter/flutter/issues?q=is%3Aissue%20state%3Aopen%20label%3A%22c%3A%20contributor-productivity%22) label.
 1. Include links to the failing tests. Download any relevant logs and attach them to the issue, even if the link to the failing tests has the same information. This prevents the issues from becoming stale when logs are expunged.
 1. @ mention the test owner in the [tree-gardener channel] on [Discord] with a link to the GitHub issue. If they are unavailable, escalate to another team member. Continue escalating until someone acknowledges the issue is being investigated.
 
@@ -97,7 +97,32 @@ If you see a test failure that appears to be a flake:
 1. Re-trigger the test.
 1. If the build fails to fail (i.e. "passes"), it's a flake and should be treated as a failing test.
 1. Follow the instructions in this guide to find or create a new GitHub issue.
-1. If the test has neither been recently introduced, nor recently changed, disable the test. The test owner will turn it back on or delete the test as part of their investigation.
+1. If the test has neither been recently introduced, nor recently changed, [disable the test](#disabling-a-test). The test owner will turn it back on or delete the test as part of their investigation.
+
+### Disabling a test
+
+If a test is broken or flaky and cannot be fixed by [reverting a commit](#reverting-commits), disable it:
+
+1. [File an issue][new issue] to track the disabled test:
+   1. Copy the relevant information that led you to determine the test should be disabled (e.g., logs). Link to the test failure(s).
+   1. Add the `c: disabled test` label.
+   1. Assign the issue to the [test owner][TESTOWNERS].
+
+1. Create a pull request that adds `skip: true` to the affected test, with a comment that links to the issue you filed. For example:
+
+   ```dart
+   testWidgets(
+     'MyWidget does something',
+     (WidgetTester tester) async {
+       // ...
+     },
+     skip: true, // https://github.com/flutter/flutter/issues/12345
+   );
+   ```
+
+1. Send the pull request:
+   1. Request a review from the test owner.
+   1. Add the `emergency` label.
 
 ### Handling an engine roll failure
 If the failure is happening on an engine roll, contact the [Engine Sheriff chat] so the engine sheriff can locate and revert the engine or upstream commit(s) causing the issue.
@@ -137,7 +162,7 @@ See the [golden test build breakage] guide.
 1. Open a [new infra issue].
 1. Add a descriptive title. A message like "Add a LUCI builder for linux web engine" or "Debug gallery startup" is much more helpful than "quick request" or "test doesn't work?".
 1. Clearly describe the issue or request in the description field. For example, if a ticket is requesting running several commands on the bots, the ticket should explain why, what commands are needed, on which bots and how to verify the results.
-1. Add the `team: infra` label and a priority label:
+1. Add the `team-infra` label and a priority label:
    * `P0` (immediate): Such as a build break or regression.
       * Fix as soon as possible, before any other work.
       * Should be very rare, and only used when critical work is blocked without a workaround.
@@ -147,8 +172,6 @@ See the [golden test build breakage] guide.
       * Degraded service (Build bots work but are slow to start).
       * Time-sensitive requests.
       * Should be relatively rare.
-   * Anything below `P1` is not suitable for the infra ticket queue and will be treated as a normal infra bug.
-1. Add the project "Infra Ticket Queue".
 1. Click the create button. No need to set an assignee; infra oncall will handle all new tickets.
 
 ## Communication channels (public)
@@ -176,7 +199,7 @@ The bulk of communication happens on [Discord].
 [flutter-hackers]: https://github.com/orgs/flutter/teams/flutter-hackers
 [golden test build breakage]: /docs/contributing/testing/Writing-a-golden-file-test-for-package-flutter.md#build-breakage
 [new issue]: https://github.com/flutter/flutter/issues/new/choose
-[new infra issue]: https://github.com/flutter/flutter/issues/new?template=6_infrastructure.yml
+[new infra issue]: https://github.com/flutter/flutter/issues/new?template=06_infrastructure.yml
 
 [Framework build dashboard]: https://flutter-dashboard.appspot.com/#/build
 [framework benchmarks]: https://flutter-flutter-perf.skia.org/e/

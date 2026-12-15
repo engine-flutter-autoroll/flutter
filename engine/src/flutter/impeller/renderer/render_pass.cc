@@ -5,9 +5,9 @@
 #include "impeller/renderer/render_pass.h"
 
 #include <utility>
-#include "fml/status.h"
 #include "impeller/base/validation.h"
 #include "impeller/core/vertex_buffer.h"
+#include "third_party/abseil-cpp/absl/status/status.h"
 
 namespace impeller {
 
@@ -76,7 +76,15 @@ bool RenderPass::AddCommand(Command&& command) {
 }
 
 bool RenderPass::EncodeCommands() const {
-  return OnEncodeCommands(*context_);
+  const bool encoded = OnEncodeCommands(*context_);
+  if (auto library = context_->GetPipelineLibrary()) {
+    pipeline_uses_.Flush(*library);
+  }
+  return encoded;
+}
+
+void RenderPass::CountPipelineUse(PipelineRef pipeline) {
+  pipeline_uses_.Count(pipeline);
 }
 
 const std::shared_ptr<const Context>& RenderPass::GetContext() const {
@@ -84,6 +92,7 @@ const std::shared_ptr<const Context>& RenderPass::GetContext() const {
 }
 
 void RenderPass::SetPipeline(PipelineRef pipeline) {
+  CountPipelineUse(pipeline);
   // On debug this makes a difference, but not on release builds.
   // NOLINTNEXTLINE(performance-move-const-arg)
   pending_.pipeline = std::move(pipeline);
@@ -112,7 +121,7 @@ void RenderPass::SetViewport(Viewport viewport) {
   pending_.viewport = viewport;
 }
 
-void RenderPass::SetScissor(IRect scissor) {
+void RenderPass::SetScissor(IRect32 scissor) {
   pending_.scissor = scissor;
 }
 
@@ -205,7 +214,7 @@ bool RenderPass::ValidateIndexBuffer(const BufferView& index_buffer,
   return true;
 }
 
-fml::Status RenderPass::Draw() {
+absl::Status RenderPass::Draw() {
   pending_.bound_buffers.offset = bound_buffers_start_.value_or(0u);
   pending_.bound_textures.offset = bound_textures_start_.value_or(0u);
   pending_.vertex_buffers.offset = vertex_buffers_start_.value_or(0u);
@@ -215,10 +224,10 @@ fml::Status RenderPass::Draw() {
   bound_buffers_start_ = std::nullopt;
   vertex_buffers_start_ = std::nullopt;
   if (result) {
-    return fml::Status();
+    return absl::OkStatus();
   }
-  return fml::Status(fml::StatusCode::kInvalidArgument,
-                     "Failed to encode command");
+  return absl::Status(absl::StatusCode::kInvalidArgument,
+                      "Failed to encode command");
 }
 
 // |ResourceBinder|
@@ -267,12 +276,15 @@ bool RenderPass::BindDynamicResource(ShaderStage stage,
   return BindBuffer(stage, slot, std::move(resouce));
 }
 
-bool RenderPass::BindDynamicResource(ShaderStage stage,
-                                     DescriptorType type,
-                                     const SampledImageSlot& slot,
-                                     std::unique_ptr<ShaderMetadata> metadata,
-                                     std::shared_ptr<const Texture> texture,
-                                     raw_ptr<const Sampler> sampler) {
+bool RenderPass::BindDynamicResource(
+    ShaderStage stage,
+    DescriptorType type,
+    const SampledImageSlot& slot,
+    std::unique_ptr<ShaderMetadata> metadata,
+    std::shared_ptr<const Texture> texture,
+    raw_ptr<const Sampler>
+        sampler  // NOLINT(performance-unnecessary-value-param)
+) {
   if (!sampler) {
     return false;
   }
@@ -303,7 +315,8 @@ bool RenderPass::BindTexture(ShaderStage stage,
   TextureAndSampler data = TextureAndSampler{
       .stage = stage,
       .texture = std::move(resource),
-      .sampler = sampler,
+      // NOLINTNEXTLINE(performance-move-const-arg,performance-unnecessary-value-param)
+      .sampler = std::move(sampler),
   };
 
   if (!bound_textures_start_.has_value()) {

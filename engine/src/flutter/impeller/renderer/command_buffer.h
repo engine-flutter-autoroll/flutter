@@ -7,8 +7,10 @@
 
 #include <functional>
 #include <memory>
+#include <utility>
 
 #include "impeller/renderer/blit_pass.h"
+#include "impeller/renderer/command_buffer_scheduling_receipt.h"
 #include "impeller/renderer/compute_pass.h"
 
 namespace impeller {
@@ -46,6 +48,17 @@ class CommandBuffer {
   friend class testing::CommandBufferMock;
 
  public:
+  struct SubmitResult {
+    explicit SubmitResult(bool submitted,
+                          std::shared_ptr<CommandBufferSchedulingReceipt>
+                              scheduling_receipt = nullptr)
+        : submitted(submitted),
+          scheduling_receipt(std::move(scheduling_receipt)) {}
+
+    bool submitted;
+    std::shared_ptr<CommandBufferSchedulingReceipt> scheduling_receipt;
+  };
+
   enum class Status {
     kPending,
     kError,
@@ -107,7 +120,16 @@ class CommandBuffer {
 
   virtual std::shared_ptr<BlitPass> OnCreateBlitPass() = 0;
 
+  /// @brief Submit the command buffer to the GPU for execution.
+  ///
+  /// See also: [SubmitCommands].
   [[nodiscard]] virtual bool OnSubmitCommands(CompletionCallback callback) = 0;
+
+  /// Submit without blocking on GPU scheduling and return a scheduling receipt
+  /// when the backend supports one. Backends without scheduling receipts use
+  /// the default implementation, which returns a null receipt.
+  [[nodiscard]] virtual SubmitResult OnSubmitCommandsWithReceipt(
+      CompletionCallback callback);
 
   virtual void OnWaitUntilCompleted() = 0;
 
@@ -124,12 +146,12 @@ class CommandBuffer {
   ///             performed immediately on the calling thread.
   ///
   ///             A command buffer may only be committed once.
-  ///
   /// @param[in]  callback  The completion callback.
   ///
   [[nodiscard]] bool SubmitCommands(const CompletionCallback& callback);
 
-  [[nodiscard]] bool SubmitCommands();
+  [[nodiscard]] SubmitResult SubmitCommandsWithReceipt(
+      const CompletionCallback& callback);
 
   CommandBuffer(const CommandBuffer&) = delete;
 

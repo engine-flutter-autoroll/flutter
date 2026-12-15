@@ -4,6 +4,7 @@
 
 #include "flutter/shell/platform/embedder/embedder_external_texture_gl.h"
 
+#include "flutter/display_list/image/dl_image_skia.h"
 #include "flutter/fml/logging.h"
 #include "impeller/core/texture_descriptor.h"
 #include "impeller/display_list/aiks_context.h"
@@ -13,11 +14,11 @@
 #include "impeller/renderer/backend/gles/handle_gles.h"
 #include "impeller/renderer/backend/gles/texture_gles.h"
 
-#include "include/core/SkPaint.h"
 #include "third_party/skia/include/core/SkAlphaType.h"
 #include "third_party/skia/include/core/SkColorSpace.h"
 #include "third_party/skia/include/core/SkColorType.h"
 #include "third_party/skia/include/core/SkImage.h"
+#include "third_party/skia/include/core/SkPaint.h"
 #include "third_party/skia/include/core/SkSize.h"
 #include "third_party/skia/include/gpu/ganesh/GrBackendSurface.h"
 #include "third_party/skia/include/gpu/ganesh/GrDirectContext.h"
@@ -38,15 +39,15 @@ EmbedderExternalTextureGL::~EmbedderExternalTextureGL() = default;
 
 // |flutter::Texture|
 void EmbedderExternalTextureGL::Paint(PaintContext& context,
-                                      const SkRect& bounds,
+                                      const DlRect& bounds,
                                       bool freeze,
                                       const DlImageSampling sampling) {
   if (last_image_ == nullptr) {
     last_image_ =
-        ResolveTexture(Id(),                                           //
-                       context.gr_context,                             //
-                       context.aiks_context,                           //
-                       SkISize::Make(bounds.width(), bounds.height())  //
+        ResolveTexture(Id(),                                                 //
+                       context.gr_context,                                   //
+                       context.aiks_context,                                 //
+                       SkISize::Make(bounds.GetWidth(), bounds.GetHeight())  //
         );
   }
 
@@ -54,12 +55,11 @@ void EmbedderExternalTextureGL::Paint(PaintContext& context,
   const DlPaint* paint = context.paint;
 
   if (last_image_) {
-    SkRect image_bounds = SkRect::Make(last_image_->bounds());
+    DlRect image_bounds = DlRect::Make(last_image_->GetBounds());
     if (bounds != image_bounds) {
       canvas->DrawImageRect(last_image_, image_bounds, bounds, sampling, paint);
     } else {
-      canvas->DrawImage(last_image_, SkPoint{bounds.x(), bounds.y()}, sampling,
-                        paint);
+      canvas->DrawImage(last_image_, bounds.GetOrigin(), sampling, paint);
     }
   }
 }
@@ -71,15 +71,19 @@ sk_sp<DlImage> EmbedderExternalTextureGL::ResolveTexture(
     const SkISize& size) {
   if (!!aiks_context) {
     return ResolveTextureImpeller(texture_id, aiks_context, size);
-  } else {
+  } else if (context) {
     return ResolveTextureSkia(texture_id, context, size);
   }
+  return nullptr;
 }
 
 sk_sp<DlImage> EmbedderExternalTextureGL::ResolveTextureSkia(
     int64_t texture_id,
     GrDirectContext* context,
     const SkISize& size) {
+  if (!context) {
+    return nullptr;
+  }
   context->flushAndSubmit();
   context->resetContext(kAll_GrBackendState);
   std::unique_ptr<FlutterOpenGLTexture> texture =
@@ -125,7 +129,7 @@ sk_sp<DlImage> EmbedderExternalTextureGL::ResolveTextureSkia(
   }
 
   // This image should not escape local use by EmbedderExternalTextureGL
-  return DlImage::Make(std::move(image));
+  return DlImageSkia::Make(std::move(image));
 }
 
 sk_sp<DlImage> EmbedderExternalTextureGL::ResolveTextureImpeller(
@@ -139,33 +143,63 @@ sk_sp<DlImage> EmbedderExternalTextureGL::ResolveTextureImpeller(
     return nullptr;
   }
 
+  // Call the destruction callback if an error occurs.
+  fml::ScopedCleanupClosure scoped_cleanup([&texture]() {
+    if (texture->destruction_callback) {
+      texture->destruction_callback(texture->user_data);
+    }
+  });
+
+  if (texture->format != GL_RGBA8) {
+    FML_LOG(ERROR) << "Only support GL_RGBA8 format now";
+    return nullptr;
+  }
+
   impeller::TextureDescriptor desc;
   desc.size = impeller::ISize(texture->width, texture->height);
+  desc.format = impeller::PixelFormat::kR8G8B8A8UNormInt;
+  switch (texture->target) {
+    case GL_TEXTURE_2D:
+      desc.type = impeller::TextureType::kTexture2D;
+      break;
+    case GL_TEXTURE_EXTERNAL_OES:
+      desc.type = impeller::TextureType::kTextureExternalOES;
+      break;
+    default:
+      FML_LOG(ERROR) << "Unsupported texture target " << texture->target;
+      return nullptr;
+  }
 
   impeller::ContextGLES& context =
       impeller::ContextGLES::Cast(*aiks_context->GetContext());
   impeller::HandleGLES handle = context.GetReactor()->CreateHandle(
-      impeller::HandleType::kTexture, texture->target);
+      impeller::HandleType::kTexture, texture->name);
   std::shared_ptr<impeller::TextureGLES> image =
       impeller::TextureGLES::WrapTexture(context.GetReactor(), desc, handle);
 
   if (!image) {
-    // In case Skia rejects the image, call the release proc so that
-    // embedders can perform collection of intermediates.
-    if (texture->destruction_callback) {
-      texture->destruction_callback(texture->user_data);
-    }
     FML_LOG(ERROR) << "Could not create external texture";
     return nullptr;
   }
-  if (texture->destruction_callback &&
-      !context.GetReactor()->RegisterCleanupCallback(
-          handle,
-          [callback = texture->destruction_callback,
-           user_data = texture->user_data]() { callback(user_data); })) {
+
+  VoidCallback destruction_callback = texture->destruction_callback;
+  if (!destruction_callback) {
+    // Set a no-op cleanup callback if the texture does not provide a callback.
+    // The presence of a cleanup callback indicates that the embedder controls
+    // the GL texture's lifetime and Impeller should not delete it.
+    destruction_callback = [](void*) {};
+  }
+  auto cleanup_callback = [callback = destruction_callback,
+                           user_data = texture->user_data]() {
+    callback(user_data);
+  };
+  if (!context.GetReactor()->RegisterCleanupCallback(handle,
+                                                     cleanup_callback)) {
     FML_LOG(ERROR) << "Could not register destruction callback";
     return nullptr;
   }
+
+  scoped_cleanup.Release();
 
   return impeller::DlImageImpeller::Make(image);
 }

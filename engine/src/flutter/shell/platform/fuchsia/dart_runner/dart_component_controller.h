@@ -20,7 +20,7 @@
 
 #include <memory>
 
-#include "runtime/dart/utils/mapped_resource.h"
+#include "flutter/shell/platform/fuchsia/runtime/dart/utils/mapped_resource.h"
 #include "third_party/dart/runtime/include/dart_api.h"
 
 namespace dart_runner {
@@ -47,6 +47,9 @@ class DartComponentController
   ///
   /// This should be called after |SetUp|.
   void Run();
+
+  void handle_unknown_method(uint64_t ordinal,
+                             bool method_has_response) override;
 
  private:
   /// Helper for actually running the Dart main. Returns true if successful,

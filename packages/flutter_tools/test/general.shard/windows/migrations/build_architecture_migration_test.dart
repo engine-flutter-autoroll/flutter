@@ -33,7 +33,7 @@ void main() {
       mockProject = FakeWindowsProject(cmakeFile);
     });
 
-    testWithoutContext('delete old runner directory', () async {
+    test('delete old runner directory', () async {
       buildDirectory.createSync();
       final Directory oldRunnerDirectory = buildDirectory.parent.childDirectory('runner');
       oldRunnerDirectory.createSync();
@@ -41,11 +41,7 @@ void main() {
       executable.createSync();
       expect(oldRunnerDirectory.existsSync(), isTrue);
 
-      final BuildArchitectureMigration migration = BuildArchitectureMigration(
-        mockProject,
-        buildDirectory,
-        testLogger,
-      );
+      final migration = BuildArchitectureMigration(mockProject, buildDirectory, testLogger);
       await migration.migrate();
 
       expect(oldRunnerDirectory.existsSync(), isFalse);
@@ -59,12 +55,8 @@ void main() {
       expect(testLogger.statusText, isEmpty);
     });
 
-    testWithoutContext('skipped if CMake file is missing', () async {
-      final BuildArchitectureMigration migration = BuildArchitectureMigration(
-        mockProject,
-        buildDirectory,
-        testLogger,
-      );
+    test('skipped if CMake file is missing', () async {
+      final migration = BuildArchitectureMigration(mockProject, buildDirectory, testLogger);
       await migration.migrate();
       expect(cmakeFile.existsSync(), isFalse);
 
@@ -77,14 +69,14 @@ void main() {
       expect(testLogger.statusText, isEmpty);
     });
 
-    testWithoutContext('skipped if nothing to migrate', () async {
-      const String cmakeFileContents = 'Nothing to migrate';
+    test('skipped if nothing to migrate', () async {
+      const cmakeFileContents = 'Nothing to migrate';
 
       cmakeFile.writeAsStringSync(cmakeFileContents);
 
       final DateTime cmakeUpdatedAt = cmakeFile.lastModifiedSync();
 
-      final BuildArchitectureMigration buildArchitectureMigration = BuildArchitectureMigration(
+      final buildArchitectureMigration = BuildArchitectureMigration(
         mockProject,
         buildDirectory,
         testLogger,
@@ -96,8 +88,8 @@ void main() {
       expect(testLogger.statusText, isEmpty);
     });
 
-    testWithoutContext('skipped if already migrated', () async {
-      const String cmakeFileContents =
+    test('skipped if already migrated', () async {
+      const cmakeFileContents =
           '# TODO: Move the rest of this into files in ephemeral. See\n'
           '# https://github.com/flutter/flutter/issues/57146.\n'
           'set(WRAPPER_ROOT "\${EPHEMERAL_DIR}/cpp_client_wrapper")\n'
@@ -125,7 +117,7 @@ void main() {
 
       final DateTime cmakeUpdatedAt = cmakeFile.lastModifiedSync();
 
-      final BuildArchitectureMigration buildArchitectureMigration = BuildArchitectureMigration(
+      final buildArchitectureMigration = BuildArchitectureMigration(
         mockProject,
         buildDirectory,
         testLogger,
@@ -138,8 +130,8 @@ void main() {
       expect(testLogger.statusText, isEmpty);
     });
 
-    testWithoutContext('skipped if already migrated (CRLF)', () async {
-      const String cmakeFileContents =
+    test('skipped if already migrated (CRLF)', () async {
+      const cmakeFileContents =
           '# TODO: Move the rest of this into files in ephemeral. See\r\n'
           '# https://github.com/flutter/flutter/issues/57146.\r\n'
           'set(WRAPPER_ROOT "\${EPHEMERAL_DIR}/cpp_client_wrapper")\r\n'
@@ -167,7 +159,7 @@ void main() {
 
       final DateTime cmakeUpdatedAt = cmakeFile.lastModifiedSync();
 
-      final BuildArchitectureMigration buildArchitectureMigration = BuildArchitectureMigration(
+      final buildArchitectureMigration = BuildArchitectureMigration(
         mockProject,
         buildDirectory,
         testLogger,
@@ -180,7 +172,7 @@ void main() {
       expect(testLogger.statusText, isEmpty);
     });
 
-    testWithoutContext('migrates project to set the target platform', () async {
+    test('migrates project to set the target platform', () async {
       cmakeFile.writeAsStringSync(
         '# TODO: Move the rest of this into files in ephemeral. See\n'
         '# https://github.com/flutter/flutter/issues/57146.\n'
@@ -200,7 +192,7 @@ void main() {
         '  VERBATIM\n'
         ')\n',
       );
-      final BuildArchitectureMigration buildArchitectureMigration = BuildArchitectureMigration(
+      final buildArchitectureMigration = BuildArchitectureMigration(
         mockProject,
         buildDirectory,
         testLogger,
@@ -239,7 +231,7 @@ void main() {
       );
     });
 
-    testWithoutContext('migrates project to set the target platform (CRLF)', () async {
+    test('migrates project to set the target platform (CRLF)', () async {
       cmakeFile.writeAsStringSync(
         '# TODO: Move the rest of this into files in ephemeral. See\r\n'
         '# https://github.com/flutter/flutter/issues/57146.\r\n'
@@ -260,7 +252,7 @@ void main() {
         ')\r\n',
       );
 
-      final BuildArchitectureMigration buildArchitectureMigration = BuildArchitectureMigration(
+      final buildArchitectureMigration = BuildArchitectureMigration(
         mockProject,
         buildDirectory,
         testLogger,

@@ -66,11 +66,10 @@ class _RenderCupertinoSliverRefresh extends RenderSliver
     with RenderObjectWithChildMixin<RenderBox> {
   _RenderCupertinoSliverRefresh({
     required double refreshIndicatorExtent,
-    required bool hasLayoutExtent,
+    required this._hasLayoutExtent,
     RenderBox? child,
   }) : assert(refreshIndicatorExtent >= 0.0),
-       _refreshIndicatorExtent = refreshIndicatorExtent,
-       _hasLayoutExtent = hasLayoutExtent {
+       _refreshIndicatorExtent = refreshIndicatorExtent {
     this.child = child;
   }
 
@@ -212,14 +211,13 @@ enum RefreshIndicatorMode {
 ///
 /// The `pulledExtent` parameter is the currently available space either from
 /// overscrolling or as held by the sliver during refresh.
-typedef RefreshControlIndicatorBuilder =
-    Widget Function(
-      BuildContext context,
-      RefreshIndicatorMode refreshState,
-      double pulledExtent,
-      double refreshTriggerPullDistance,
-      double refreshIndicatorExtent,
-    );
+typedef RefreshControlIndicatorBuilder = Widget Function(
+  BuildContext context,
+  RefreshIndicatorMode refreshState,
+  double pulledExtent,
+  double refreshTriggerPullDistance,
+  double refreshIndicatorExtent,
+);
 
 /// A callback function that's invoked when the [CupertinoSliverRefreshControl] is
 /// pulled a `refreshTriggerPullDistance`. Must return a [Future]. Upon
@@ -358,8 +356,8 @@ class CupertinoSliverRefreshControl extends StatefulWidget {
   /// state that gets passed into the [builder] function. Used for testing.
   @visibleForTesting
   static RefreshIndicatorMode state(BuildContext context) {
-    final _CupertinoSliverRefreshControlState state =
-        context.findAncestorStateOfType<_CupertinoSliverRefreshControlState>()!;
+    final _CupertinoSliverRefreshControlState state = context
+        .findAncestorStateOfType<_CupertinoSliverRefreshControlState>()!;
     return state.refreshState;
   }
 
@@ -508,17 +506,17 @@ class _CupertinoSliverRefreshControlState extends State<CupertinoSliverRefreshCo
             // user supplied and we're always here in the middle of the sliver's
             // performLayout.
             SchedulerBinding.instance.addPostFrameCallback((Duration timestamp) {
-              refreshTask =
-                  widget.onRefresh!()..whenComplete(() {
-                    if (mounted) {
-                      setState(() => refreshTask = null);
-                      // Trigger one more transition because by this time, BoxConstraint's
-                      // maxHeight might already be resting at 0 in which case no
-                      // calls to [transitionNextState] will occur anymore and the
-                      // state may be stuck in a non-inactive state.
-                      refreshState = transitionNextState();
-                    }
-                  });
+              refreshTask = widget.onRefresh!()
+                ..whenComplete(() {
+                  if (mounted) {
+                    setState(() => refreshTask = null);
+                    // Trigger one more transition because by this time, BoxConstraint's
+                    // maxHeight might already be resting at 0 in which case no
+                    // calls to [transitionNextState] will occur anymore and the
+                    // state may be stuck in a non-inactive state.
+                    refreshState = transitionNextState();
+                  }
+                });
               setState(() => hasSliverLayoutExtent = true);
             }, debugLabel: 'Refresh.transition');
           }

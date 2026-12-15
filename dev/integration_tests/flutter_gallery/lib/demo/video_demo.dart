@@ -272,10 +272,12 @@ class _VideoDemoState extends State<VideoDemo> with SingleTickerProviderStateMix
     }
 
     Future<void> initController(VideoPlayerController controller, String name) async {
-      controller.setLooping(true);
-      controller.setVolume(0.0);
-      controller.play();
-      await controller.initialize();
+      await Future.wait<void>(<Future<void>>[
+        controller.setLooping(true),
+        controller.setVolume(0.0),
+        controller.play(),
+        controller.initialize(),
+      ]);
       if (mounted) {
         setState(() {});
       }
@@ -297,26 +299,21 @@ class _VideoDemoState extends State<VideoDemo> with SingleTickerProviderStateMix
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: const Text('Videos')),
-      body:
-          isSupported
-              ? Scrollbar(
-                child: ListView(
-                  primary: true,
-                  children: <Widget>[
-                    VideoCard(
-                      title: 'Butterfly',
-                      subtitle: '… flutters by',
-                      controller: butterflyController,
-                    ),
-                    VideoCard(
-                      title: 'Bee',
-                      subtitle: '… gently buzzing',
-                      controller: beeController,
-                    ),
-                  ],
-                ),
-              )
-              : const Placeholder(),
+      body: isSupported
+          ? Scrollbar(
+              child: ListView(
+                primary: true,
+                children: <Widget>[
+                  VideoCard(
+                    title: 'Butterfly',
+                    subtitle: '… flutters by',
+                    controller: butterflyController,
+                  ),
+                  VideoCard(title: 'Bee', subtitle: '… gently buzzing', controller: beeController),
+                ],
+              ),
+            )
+          : const Placeholder(),
     );
   }
 }

@@ -14,12 +14,14 @@ class PlaygroundImplVK final : public PlaygroundImpl {
  public:
   static bool IsVulkanDriverPresent();
 
-  explicit PlaygroundImplVK(PlaygroundSwitches switches);
+  explicit PlaygroundImplVK(const PlaygroundSwitches& switches);
 
   ~PlaygroundImplVK();
 
-  fml::Status SetCapabilities(
+  absl::Status SetCapabilities(
       const std::shared_ptr<Capabilities>& capabilities) override;
+
+  RuntimeStageBackend GetRuntimeStageBackend() const override;
 
  private:
   std::shared_ptr<Context> context_;
@@ -32,7 +34,7 @@ class PlaygroundImplVK final : public PlaygroundImpl {
 
   // A global Vulkan instance which ensures that the Vulkan library will remain
   // loaded throughout the lifetime of the process.
-  static vk::UniqueInstance global_instance_;
+  static VkInstance global_instance_;
 
   // |PlaygroundImpl|
   std::shared_ptr<Context> GetContext() const override;
@@ -43,6 +45,10 @@ class PlaygroundImplVK final : public PlaygroundImpl {
   // |PlaygroundImpl|
   std::unique_ptr<Surface> AcquireSurfaceFrame(
       std::shared_ptr<Context> context) override;
+
+  // |PlaygroundImpl|
+  Playground::VKProcAddressResolver CreateVKProcAddressResolver()
+      const override;
 
   PlaygroundImplVK(const PlaygroundImplVK&) = delete;
 

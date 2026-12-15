@@ -91,8 +91,7 @@ void testMain() {
     test('Determine Android if user agent contains Android', () {
       expectOs(
         ui_web.OperatingSystem.android,
-        ua:
-            'Mozilla/5.0 (Linux; U; Android 2.2) AppleWebKit/533.1 (KHTML, like Gecko) Version/4.0 Mobile Safari/533.1',
+        ua: 'Mozilla/5.0 (Linux; U; Android 2.2) AppleWebKit/533.1 (KHTML, like Gecko) Version/4.0 Mobile Safari/533.1',
       );
     });
 
@@ -108,5 +107,10 @@ void testMain() {
       expectOs(ui_web.OperatingSystem.windows, platform: 'Win16');
       expectOs(ui_web.OperatingSystem.windows, platform: 'WinCE');
     });
+  });
+
+  test('isWasm matches compilation target', () {
+    // In JS (dart2js/DDC), 0 and 0.0 are identical; in dart2wasm they are not.
+    expect(ui_web.browser.isWasm, !identical(0, 0.0));
   });
 }

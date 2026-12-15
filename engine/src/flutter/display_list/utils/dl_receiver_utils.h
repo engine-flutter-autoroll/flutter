@@ -47,6 +47,9 @@ class IgnoreClipDispatchHelper : public virtual DlOpReceiver {
                      DlClipOp clip_op,
                      bool is_aa) override {}
   void clipPath(const DlPath& path, DlClipOp clip_op, bool is_aa) override {}
+  void clipRoundSuperellipse(const DlRoundSuperellipse& rse,
+                             DlClipOp clip_op,
+                             bool is_aa) override {}
 };
 
 // A utility class that will ignore all DlOpReceiver methods relating
@@ -92,6 +95,7 @@ class IgnoreDrawDispatchHelper : public virtual DlOpReceiver {
   void drawRoundRect(const DlRoundRect& rrect) override {}
   void drawDiffRoundRect(const DlRoundRect& outer,
                          const DlRoundRect& inner) override {}
+  void drawRoundSuperellipse(const DlRoundSuperellipse& rse) override {}
   void drawPath(const DlPath& path) override {}
   void drawArc(const DlRect& oval_bounds,
                DlScalar start_degrees,
@@ -128,12 +132,9 @@ class IgnoreDrawDispatchHelper : public virtual DlOpReceiver {
                  bool render_with_attributes) override {}
   void drawDisplayList(const sk_sp<DisplayList> display_list,
                        DlScalar opacity) override {}
-  void drawTextBlob(const sk_sp<SkTextBlob> blob,
-                    DlScalar x,
-                    DlScalar y) override {}
-  void drawTextFrame(const std::shared_ptr<impeller::TextFrame>& text_frame,
-                     DlScalar x,
-                     DlScalar y) override {}
+  void drawText(const std::shared_ptr<DlText>& text,
+                DlScalar x,
+                DlScalar y) override {}
   void drawShadow(const DlPath& path,
                   const DlColor color,
                   const DlScalar elevation,

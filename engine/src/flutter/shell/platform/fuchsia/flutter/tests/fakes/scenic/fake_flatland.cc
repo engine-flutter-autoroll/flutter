@@ -2,11 +2,12 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#include "fake_flatland.h"
+#include "flutter/shell/platform/fuchsia/flutter/tests/fakes/scenic/fake_flatland.h"
 
 #include <zircon/types.h>
 
 #include <algorithm>  // For std::remove_if
+#include <cmath>
 #include <memory>
 
 #include "flutter/fml/logging.h"
@@ -73,13 +74,24 @@ void FakeFlatland::RegisterBufferCollection(
     fuchsia::ui::composition::RegisterBufferCollectionArgs args,
     RegisterBufferCollectionCallback callback) {
   auto [export_token_koid, _] = GetKoids(args.export_token());
+
+  // Callers must not set both.
+  ZX_ASSERT(!args.has_buffer_collection_token2() ||
+            !args.has_buffer_collection_token());
+  fuchsia::sysmem2::BufferCollectionTokenHandle sysmem_token;
+  if (args.has_buffer_collection_token2()) {
+    sysmem_token = std::move(*args.mutable_buffer_collection_token2());
+  } else {
+    sysmem_token = fuchsia::sysmem2::BufferCollectionTokenHandle(
+        args.mutable_buffer_collection_token()->TakeChannel());
+  }
+
   auto [__, emplace_binding_success] =
       graph_bindings_.buffer_collections.emplace(
           export_token_koid,
           BufferCollectionBinding{
               .export_token = std::move(*args.mutable_export_token()),
-              .sysmem_token =
-                  std::move(*args.mutable_buffer_collection_token()),
+              .sysmem_token = std::move(sysmem_token),
               .usage = args.usage(),
           });
   // TODO(fxb/85619): Disconnect the Allocator here
@@ -233,7 +245,8 @@ void FakeFlatland::SetScale(fuchsia::ui::composition::TransformId transform_id,
     return;
   }
 
-  if (isinf(scale.x) || isinf(scale.y) || isnan(scale.x) || isnan(scale.y)) {
+  if (std::isinf(scale.x) || std::isinf(scale.y) || std::isnan(scale.x) ||
+      std::isnan(scale.y)) {
     FML_CHECK(false) << "SetScale failed, invalid scale values (" << scale.x
                      << ", " << scale.y << " ).";
     return;

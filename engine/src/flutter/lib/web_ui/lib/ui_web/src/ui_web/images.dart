@@ -17,7 +17,7 @@ typedef ImageCodecChunkCallback = void Function(int cumulativeBytesLoaded, int e
 /// The [chunkCallback] is called with progress updates as image chunks are
 /// loaded.
 Future<ui.Codec> createImageCodecFromUrl(Uri uri, {ImageCodecChunkCallback? chunkCallback}) {
-  return renderer.instantiateImageCodecFromUrl(uri, chunkCallback: chunkCallback);
+  return engineInstantiateImageCodecFromUrl(uri, chunkCallback: chunkCallback);
 }
 
 /// Creates a [ui.Image] from an ImageBitmap object.
@@ -28,7 +28,7 @@ Future<ui.Codec> createImageCodecFromUrl(Uri uri, {ImageCodecChunkCallback? chun
 ///
 /// See https://developer.mozilla.org/en-US/docs/Web/API/ImageBitmap
 FutureOr<ui.Image> createImageFromImageBitmap(JSAny imageSource) {
-  if (!domInstanceOfString(imageSource, 'ImageBitmap')) {
+  if (!imageSource.isA<DomImageBitmap>()) {
     throw ArgumentError('Image source $imageSource is not an ImageBitmap.', 'imageSource');
   }
   return renderer.createImageFromImageBitmap(imageSource as DomImageBitmap);

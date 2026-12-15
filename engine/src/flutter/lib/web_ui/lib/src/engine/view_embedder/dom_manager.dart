@@ -2,12 +2,13 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+import 'dart:js_interop_unsafe';
+
 import 'package:ui/ui.dart' as ui;
 
 import '../configuration.dart';
 import '../dom.dart';
 import '../platform_views/content_manager.dart';
-import '../safe_browser_api.dart';
 import 'style_manager.dart';
 
 /// Manages DOM elements and the DOM structure for a [ui.FlutterView].
@@ -16,11 +17,11 @@ import 'style_manager.dart';
 ///
 /// [rootElement] <flutter-view>
 ///   |
+///   +- <flt-semantics-placeholder> (mobile only)
+///   |
 ///   +- [platformViewsHost] <flt-glass-pane>
 ///   |    |
 ///   |    +- [renderingHost] #shadow-root
-///   |    |    |
-///   |    |    +- <flt-semantics-placeholder>
 ///   |    |    |
 ///   |    |    +- [sceneHost] <flt-scene-host>
 ///   |    |    |    |
@@ -39,6 +40,10 @@ import 'style_manager.dart';
 ///   |    +- ...semantics nodes
 ///   |
 ///   +- <style>
+///
+/// The <flt-semantics-placeholder> is added by [ui.FlutterView] rather than by
+/// this class, and is removed as soon as semantics is enabled. On desktop it
+/// lives in the document body instead of the view. See `SemanticsHelper`.
 ///
 class DomManager {
   factory DomManager({required double devicePixelRatio}) {
@@ -206,10 +211,7 @@ class DomManager {
 }
 
 DomShadowRoot _attachShadowRoot(DomElement element) {
-  assert(
-    getJsProperty<Object?>(element, 'attachShadow') != null,
-    'ShadowDOM is not supported in this browser.',
-  );
+  assert(element['attachShadow'] != null, 'ShadowDOM is not supported in this browser.');
 
   return element.attachShadow(<String, dynamic>{
     'mode': 'open',

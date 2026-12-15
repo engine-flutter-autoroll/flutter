@@ -11,10 +11,6 @@
 #include "flutter/display_list/testing/dl_test_surface_provider.h"
 
 #include "third_party/benchmark/include/benchmark/benchmark.h"
-#include "third_party/skia/include/core/SkCanvas.h"
-#include "third_party/skia/include/core/SkPath.h"
-#include "third_party/skia/include/core/SkRRect.h"
-#include "third_party/skia/include/core/SkSurface.h"
 
 namespace flutter {
 namespace testing {
@@ -24,7 +20,10 @@ enum BenchmarkAttributes {
   kStrokedStyle = 1 << 0,
   kFilledStyle = 1 << 1,
   kHairlineStroke = 1 << 2,
-  kAntiAliasing = 1 << 3
+  kWideStroke10 = 1 << 3,
+  kAntiAliasing = 1 << 4,
+  kShadow5 = 1 << 5,
+  kShadow10 = 1 << 6,
 };
 
 enum class RRectType {
@@ -33,7 +32,12 @@ enum class RRectType {
   kComplex,
 };
 
-DlPaint GetPaintForRun(unsigned attributes);
+enum class PathVerb {
+  kLine,
+  kQuad,
+  kConic,
+  kCubic,
+};
 
 using BackendType = DlSurfaceProvider::BackendType;
 
@@ -65,7 +69,7 @@ void BM_DrawDRRect(benchmark::State& state,
 void BM_DrawPath(benchmark::State& state,
                  BackendType backend_type,
                  unsigned attributes,
-                 SkPath::Verb type);
+                 PathVerb type);
 void BM_DrawPoints(benchmark::State& state,
                    BackendType backend_type,
                    unsigned attributes,
@@ -97,7 +101,7 @@ void BM_DrawShadow(benchmark::State& state,
                    BackendType backend_type,
                    unsigned attributes,
                    bool transparent_occluder,
-                   SkPath::Verb type);
+                   PathVerb type);
 void BM_SaveLayer(benchmark::State& state,
                   BackendType backend_type,
                   unsigned attributes,
@@ -107,7 +111,7 @@ void BM_SaveLayer(benchmark::State& state,
 // DrawLine
 #define DRAW_LINE_BENCHMARKS(BACKEND, ATTRIBUTES)                       \
   BENCHMARK_CAPTURE(BM_DrawLine, BACKEND,                               \
-                    BackendType::k##BACKEND##Backend,                   \
+                    BackendType::k##BACKEND,                            \
                     ATTRIBUTES)                                         \
       ->RangeMultiplier(2)                                              \
       ->Range(16, 2048)                                                 \
@@ -117,7 +121,7 @@ void BM_SaveLayer(benchmark::State& state,
 // DrawRect
 #define DRAW_RECT_BENCHMARKS(BACKEND, ATTRIBUTES)                       \
   BENCHMARK_CAPTURE(BM_DrawRect, BACKEND,                               \
-                    BackendType::k##BACKEND##Backend,                   \
+                    BackendType::k##BACKEND,                            \
                     ATTRIBUTES)                                         \
       ->RangeMultiplier(2)                                              \
       ->Range(16, 2048)                                                 \
@@ -127,7 +131,7 @@ void BM_SaveLayer(benchmark::State& state,
 // DrawOval
 #define DRAW_OVAL_BENCHMARKS(BACKEND, ATTRIBUTES)                       \
   BENCHMARK_CAPTURE(BM_DrawOval, BACKEND,                               \
-                    BackendType::k##BACKEND##Backend,                   \
+                    BackendType::k##BACKEND,                            \
                     ATTRIBUTES)                                         \
       ->RangeMultiplier(2)                                              \
       ->Range(16, 2048)                                                 \
@@ -137,7 +141,7 @@ void BM_SaveLayer(benchmark::State& state,
 // DrawCircle
 #define DRAW_CIRCLE_BENCHMARKS(BACKEND, ATTRIBUTES)                     \
   BENCHMARK_CAPTURE(BM_DrawCircle, BACKEND,                             \
-                    BackendType::k##BACKEND##Backend,                   \
+                    BackendType::k##BACKEND,                            \
                     ATTRIBUTES)                                         \
       ->RangeMultiplier(2)                                              \
       ->Range(16, 2048)                                                 \
@@ -147,7 +151,7 @@ void BM_SaveLayer(benchmark::State& state,
 // DrawArc
 #define DRAW_ARC_BENCHMARKS(BACKEND, ATTRIBUTES)                        \
   BENCHMARK_CAPTURE(BM_DrawArc, BACKEND,                                \
-                    BackendType::k##BACKEND##Backend,                   \
+                    BackendType::k##BACKEND,                            \
                     ATTRIBUTES)                                         \
       ->RangeMultiplier(2)                                              \
       ->Range(128, 2048)                                                \
@@ -158,9 +162,9 @@ void BM_SaveLayer(benchmark::State& state,
 #define DRAW_PATH_BENCHMARKS(BACKEND, ATTRIBUTES)                       \
   BENCHMARK_CAPTURE(BM_DrawPath,                                        \
                     Lines/BACKEND,                                      \
-                    BackendType::k##BACKEND##Backend,                   \
+                    BackendType::k##BACKEND,                            \
                     ATTRIBUTES,                                         \
-                    SkPath::Verb::kLine_Verb)                           \
+                    PathVerb::kLine)                                    \
       ->RangeMultiplier(2)                                              \
       ->Range(8, 512)                                                   \
       ->UseRealTime()                                                   \
@@ -169,9 +173,9 @@ void BM_SaveLayer(benchmark::State& state,
                                                                         \
   BENCHMARK_CAPTURE(BM_DrawPath,                                        \
                     Quads/BACKEND,                                      \
-                    BackendType::k##BACKEND##Backend,                   \
+                    BackendType::k##BACKEND,                            \
                     ATTRIBUTES,                                         \
-                    SkPath::Verb::kQuad_Verb)                           \
+                    PathVerb::kQuad)                                    \
       ->RangeMultiplier(2)                                              \
       ->Range(8, 512)                                                   \
       ->UseRealTime()                                                   \
@@ -180,9 +184,9 @@ void BM_SaveLayer(benchmark::State& state,
                                                                         \
   BENCHMARK_CAPTURE(BM_DrawPath,                                        \
                     Conics/BACKEND,                                     \
-                    BackendType::k##BACKEND##Backend,                   \
+                    BackendType::k##BACKEND,                            \
                     ATTRIBUTES,                                         \
-                    SkPath::Verb::kConic_Verb)                          \
+                    PathVerb::kConic)                                   \
       ->RangeMultiplier(2)                                              \
       ->Range(8, 512)                                                   \
       ->UseRealTime()                                                   \
@@ -191,9 +195,9 @@ void BM_SaveLayer(benchmark::State& state,
                                                                         \
   BENCHMARK_CAPTURE(BM_DrawPath,                                        \
                     Cubics/BACKEND,                                     \
-                    BackendType::k##BACKEND##Backend,                   \
+                    BackendType::k##BACKEND,                            \
                     ATTRIBUTES,                                         \
-                    SkPath::Verb::kCubic_Verb)                          \
+                    PathVerb::kCubic)                                   \
       ->RangeMultiplier(2)                                              \
       ->Range(8, 512)                                                   \
       ->UseRealTime()                                                   \
@@ -203,27 +207,27 @@ void BM_SaveLayer(benchmark::State& state,
 // DrawPoints
 #define DRAW_POINTS_BENCHMARKS(BACKEND, ATTRIBUTES)                     \
   BENCHMARK_CAPTURE(BM_DrawPoints, Points/BACKEND,                      \
-                    BackendType::k##BACKEND##Backend,                   \
+                    BackendType::k##BACKEND,                            \
                     ATTRIBUTES,                                         \
-                    DlPointMode::kPoints)                       \
+                    DlPointMode::kPoints)                               \
       ->RangeMultiplier(2)                                              \
       ->Range(1024, 32768)                                              \
       ->UseRealTime()                                                   \
       ->Unit(benchmark::kMillisecond);                                  \
                                                                         \
   BENCHMARK_CAPTURE(BM_DrawPoints, Lines/BACKEND,                       \
-                    BackendType::k##BACKEND##Backend,                   \
+                    BackendType::k##BACKEND,                            \
                     ATTRIBUTES,                                         \
-                    DlPointMode::kLines)                        \
+                    DlPointMode::kLines)                                \
       ->RangeMultiplier(2)                                              \
       ->Range(1024, 32768)                                              \
       ->UseRealTime()                                                   \
       ->Unit(benchmark::kMillisecond);                                  \
                                                                         \
   BENCHMARK_CAPTURE(BM_DrawPoints, Polygon/BACKEND,                     \
-                    BackendType::k##BACKEND##Backend,                   \
+                    BackendType::k##BACKEND,                            \
                     ATTRIBUTES,                                         \
-                    DlPointMode::kPolygon)                      \
+                    DlPointMode::kPolygon)                              \
       ->RangeMultiplier(2)                                              \
       ->Range(1024, 32768)                                              \
       ->UseRealTime()                                                   \
@@ -233,7 +237,7 @@ void BM_SaveLayer(benchmark::State& state,
 #define DRAW_VERTICES_BENCHMARKS(BACKEND, ATTRIBUTES)                   \
   BENCHMARK_CAPTURE(BM_DrawVertices,                                    \
                     TriangleStrip/BACKEND,                              \
-                    BackendType::k##BACKEND##Backend,                   \
+                    BackendType::k##BACKEND,                            \
                     ATTRIBUTES,                                         \
                     DlVertexMode::kTriangleStrip)                       \
       ->RangeMultiplier(2)                                              \
@@ -244,7 +248,7 @@ void BM_SaveLayer(benchmark::State& state,
                                                                         \
   BENCHMARK_CAPTURE(BM_DrawVertices,                                    \
                     TriangleFan/BACKEND,                                \
-                    BackendType::k##BACKEND##Backend,                   \
+                    BackendType::k##BACKEND,                            \
                     ATTRIBUTES,                                         \
                     DlVertexMode::kTriangleFan)                         \
       ->RangeMultiplier(2)                                              \
@@ -255,7 +259,7 @@ void BM_SaveLayer(benchmark::State& state,
                                                                         \
   BENCHMARK_CAPTURE(BM_DrawVertices,                                    \
                     Triangles/BACKEND,                                  \
-                    BackendType::k##BACKEND##Backend,                   \
+                    BackendType::k##BACKEND,                            \
                     ATTRIBUTES,                                         \
                     DlVertexMode::kTriangles)                           \
       ->RangeMultiplier(2)                                              \
@@ -267,7 +271,7 @@ void BM_SaveLayer(benchmark::State& state,
 // DrawRRect
 #define DRAW_RRECT_BENCHMARKS(BACKEND, ATTRIBUTES)                      \
   BENCHMARK_CAPTURE(BM_DrawRRect, Symmetric/BACKEND,                    \
-                    BackendType::k##BACKEND##Backend,                   \
+                    BackendType::k##BACKEND,                            \
                     ATTRIBUTES,                                         \
                     RRectType::kSimple)                                 \
       ->RangeMultiplier(2)                                              \
@@ -276,7 +280,7 @@ void BM_SaveLayer(benchmark::State& state,
       ->Unit(benchmark::kMillisecond);                                  \
                                                                         \
   BENCHMARK_CAPTURE(BM_DrawRRect, NinePatch/BACKEND,                    \
-                    BackendType::k##BACKEND##Backend,                   \
+                    BackendType::k##BACKEND,                            \
                     ATTRIBUTES,                                         \
                     RRectType::kNinePatch)                              \
       ->RangeMultiplier(2)                                              \
@@ -285,7 +289,7 @@ void BM_SaveLayer(benchmark::State& state,
       ->Unit(benchmark::kMillisecond);                                  \
                                                                         \
   BENCHMARK_CAPTURE(BM_DrawRRect, Complex/BACKEND,                      \
-                    BackendType::k##BACKEND##Backend,                   \
+                    BackendType::k##BACKEND,                            \
                     ATTRIBUTES,                                         \
                     RRectType::kComplex)                                \
       ->RangeMultiplier(2)                                              \
@@ -296,7 +300,7 @@ void BM_SaveLayer(benchmark::State& state,
 // DrawDRRect
 #define DRAW_DRRECT_BENCHMARKS(BACKEND, ATTRIBUTES)                     \
   BENCHMARK_CAPTURE(BM_DrawDRRect, Symmetric/BACKEND,                   \
-                    BackendType::k##BACKEND##Backend,                   \
+                    BackendType::k##BACKEND,                            \
                     ATTRIBUTES,                                         \
                     RRectType::kSimple)                                 \
       ->RangeMultiplier(2)                                              \
@@ -305,7 +309,7 @@ void BM_SaveLayer(benchmark::State& state,
       ->Unit(benchmark::kMillisecond);                                  \
                                                                         \
   BENCHMARK_CAPTURE(BM_DrawDRRect, NinePatch/BACKEND,                   \
-                    BackendType::k##BACKEND##Backend,                   \
+                    BackendType::k##BACKEND,                            \
                     ATTRIBUTES,                                         \
                     RRectType::kNinePatch)                              \
       ->RangeMultiplier(2)                                              \
@@ -314,7 +318,7 @@ void BM_SaveLayer(benchmark::State& state,
       ->Unit(benchmark::kMillisecond);                                  \
                                                                         \
   BENCHMARK_CAPTURE(BM_DrawDRRect, Complex/BACKEND,                     \
-                    BackendType::k##BACKEND##Backend,                   \
+                    BackendType::k##BACKEND,                            \
                     ATTRIBUTES,                                         \
                     RRectType::kComplex)                                \
       ->RangeMultiplier(2)                                              \
@@ -325,7 +329,7 @@ void BM_SaveLayer(benchmark::State& state,
 // DrawImage
 #define DRAW_IMAGE_BENCHMARKS(BACKEND, ATTRIBUTES)                      \
   BENCHMARK_CAPTURE(BM_DrawImage, Texture/BACKEND,                      \
-                    BackendType::k##BACKEND##Backend,                   \
+                    BackendType::k##BACKEND,                            \
                     ATTRIBUTES,                                         \
                     DlImageSampling::kNearestNeighbor, false)           \
       ->RangeMultiplier(2)                                              \
@@ -334,7 +338,7 @@ void BM_SaveLayer(benchmark::State& state,
       ->Unit(benchmark::kMillisecond);                                  \
                                                                         \
   BENCHMARK_CAPTURE(BM_DrawImage, Upload/BACKEND,                       \
-                    BackendType::k##BACKEND##Backend,                   \
+                    BackendType::k##BACKEND,                            \
                     ATTRIBUTES,                                         \
                     DlImageSampling::kNearestNeighbor, true)            \
       ->RangeMultiplier(2)                                              \
@@ -346,7 +350,7 @@ void BM_SaveLayer(benchmark::State& state,
 #define DRAW_IMAGE_RECT_BENCHMARKS(BACKEND, ATTRIBUTES)                 \
   BENCHMARK_CAPTURE(                                                    \
       BM_DrawImageRect, Texture/Strict/BACKEND,                         \
-      BackendType::k##BACKEND##Backend,                                 \
+      BackendType::k##BACKEND,                                          \
       ATTRIBUTES,                                                       \
       DlImageSampling::kNearestNeighbor,                                \
       DlSrcRectConstraint::kStrict, false)                              \
@@ -357,7 +361,7 @@ void BM_SaveLayer(benchmark::State& state,
                                                                         \
   BENCHMARK_CAPTURE(                                                    \
       BM_DrawImageRect, Texture/Fast/BACKEND,                           \
-      BackendType::k##BACKEND##Backend,                                 \
+      BackendType::k##BACKEND,                                          \
       ATTRIBUTES,                                                       \
       DlImageSampling::kNearestNeighbor,                                \
       DlSrcRectConstraint::kFast, false)                                \
@@ -368,7 +372,7 @@ void BM_SaveLayer(benchmark::State& state,
                                                                         \
   BENCHMARK_CAPTURE(                                                    \
       BM_DrawImageRect, Upload/Strict/BACKEND,                          \
-      BackendType::k##BACKEND##Backend,                                 \
+      BackendType::k##BACKEND,                                          \
       ATTRIBUTES,                                                       \
       DlImageSampling::kNearestNeighbor,                                \
       DlSrcRectConstraint::kStrict, true)                               \
@@ -379,7 +383,7 @@ void BM_SaveLayer(benchmark::State& state,
                                                                         \
   BENCHMARK_CAPTURE(                                                    \
       BM_DrawImageRect, Upload/Fast/BACKEND,                            \
-      BackendType::k##BACKEND##Backend,                                 \
+      BackendType::k##BACKEND,                                          \
       ATTRIBUTES,                                                       \
       DlImageSampling::kNearestNeighbor,                                \
       DlSrcRectConstraint::kFast, true)                                 \
@@ -391,7 +395,7 @@ void BM_SaveLayer(benchmark::State& state,
 // DrawImageNine
 #define DRAW_IMAGE_NINE_BENCHMARKS(BACKEND, ATTRIBUTES)                 \
   BENCHMARK_CAPTURE(BM_DrawImageNine, Texture/Nearest/BACKEND,          \
-                    BackendType::k##BACKEND##Backend,                   \
+                    BackendType::k##BACKEND,                            \
                     ATTRIBUTES,                                         \
                     DlFilterMode::kNearest, false)                      \
       ->RangeMultiplier(2)                                              \
@@ -400,7 +404,7 @@ void BM_SaveLayer(benchmark::State& state,
       ->Unit(benchmark::kMillisecond);                                  \
                                                                         \
   BENCHMARK_CAPTURE(BM_DrawImageNine, Upload/Nearest/BACKEND,           \
-                    BackendType::k##BACKEND##Backend,                   \
+                    BackendType::k##BACKEND,                            \
                     ATTRIBUTES,                                         \
                     DlFilterMode::kNearest, true)                       \
       ->RangeMultiplier(2)                                              \
@@ -409,7 +413,7 @@ void BM_SaveLayer(benchmark::State& state,
       ->Unit(benchmark::kMillisecond);                                  \
                                                                         \
   BENCHMARK_CAPTURE(BM_DrawImageNine, Texture/Linear/BACKEND,           \
-                    BackendType::k##BACKEND##Backend,                   \
+                    BackendType::k##BACKEND,                            \
                     ATTRIBUTES,                                         \
                     DlFilterMode::kLinear, false)                       \
       ->RangeMultiplier(2)                                              \
@@ -418,7 +422,7 @@ void BM_SaveLayer(benchmark::State& state,
       ->Unit(benchmark::kMillisecond);                                  \
                                                                         \
   BENCHMARK_CAPTURE(BM_DrawImageNine, Upload/Linear/BACKEND,            \
-                    BackendType::k##BACKEND##Backend,                   \
+                    BackendType::k##BACKEND,                            \
                     ATTRIBUTES,                                         \
                     DlFilterMode::kLinear, true)                        \
       ->RangeMultiplier(2)                                              \
@@ -429,7 +433,7 @@ void BM_SaveLayer(benchmark::State& state,
 // DrawTextBlob
 #define DRAW_TEXT_BLOB_BENCHMARKS(BACKEND, ATTRIBUTES)                  \
   BENCHMARK_CAPTURE(BM_DrawTextBlob, BACKEND,                           \
-                    BackendType::k##BACKEND##Backend,                   \
+                    BackendType::k##BACKEND,                            \
                     ATTRIBUTES)                                         \
       ->RangeMultiplier(2)                                              \
       ->Range(1, 256)                                                   \
@@ -440,80 +444,80 @@ void BM_SaveLayer(benchmark::State& state,
 // DrawShadow
 #define DRAW_SHADOW_BENCHMARKS(BACKEND, ATTRIBUTES)                     \
   BENCHMARK_CAPTURE(BM_DrawShadow, Lines/Transparent/BACKEND,           \
-                    BackendType::k##BACKEND##Backend,                   \
+                    BackendType::k##BACKEND,                            \
                     ATTRIBUTES,                                         \
                     true,                                               \
-                    SkPath::Verb::kLine_Verb)                           \
+                    PathVerb::kLine)                                    \
       ->RangeMultiplier(2)                                              \
       ->Range(1, 32)                                                    \
       ->UseRealTime()                                                   \
       ->Unit(benchmark::kMillisecond);                                  \
                                                                         \
   BENCHMARK_CAPTURE(BM_DrawShadow, Quads/Transparent/BACKEND,           \
-                    BackendType::k##BACKEND##Backend,                   \
+                    BackendType::k##BACKEND,                            \
                     ATTRIBUTES,                                         \
                     true,                                               \
-                    SkPath::Verb::kQuad_Verb)                           \
+                    PathVerb::kQuad)                                    \
       ->RangeMultiplier(2)                                              \
       ->Range(1, 32)                                                    \
       ->UseRealTime()                                                   \
       ->Unit(benchmark::kMillisecond);                                  \
                                                                         \
   BENCHMARK_CAPTURE(BM_DrawShadow, Conics/Transparent/BACKEND,          \
-                    BackendType::k##BACKEND##Backend,                   \
+                    BackendType::k##BACKEND,                            \
                     ATTRIBUTES,                                         \
                     true,                                               \
-                    SkPath::Verb::kConic_Verb)                          \
+                    PathVerb::kConic)                                   \
       ->RangeMultiplier(2)                                              \
       ->Range(1, 32)                                                    \
       ->UseRealTime()                                                   \
       ->Unit(benchmark::kMillisecond);                                  \
                                                                         \
   BENCHMARK_CAPTURE(BM_DrawShadow, Cubics/Transparent/BACKEND,          \
-                    BackendType::k##BACKEND##Backend,                   \
+                    BackendType::k##BACKEND,                            \
                     ATTRIBUTES,                                         \
                     true,                                               \
-                    SkPath::Verb::kCubic_Verb)                          \
+                    PathVerb::kCubic)                                   \
       ->RangeMultiplier(2)                                              \
       ->Range(1, 32)                                                    \
       ->UseRealTime()                                                   \
       ->Unit(benchmark::kMillisecond);                                  \
                                                                         \
   BENCHMARK_CAPTURE(BM_DrawShadow, Lines/Opaque/BACKEND,                \
-                    BackendType::k##BACKEND##Backend,                   \
+                    BackendType::k##BACKEND,                            \
                     ATTRIBUTES,                                         \
                     false,                                              \
-                    SkPath::Verb::kLine_Verb)                           \
+                    PathVerb::kLine)                                    \
       ->RangeMultiplier(2)                                              \
       ->Range(1, 32)                                                    \
       ->UseRealTime()                                                   \
       ->Unit(benchmark::kMillisecond);                                  \
                                                                         \
   BENCHMARK_CAPTURE(BM_DrawShadow, Quads/Opaque/BACKEND,                \
-                    BackendType::k##BACKEND##Backend,                   \
+                    BackendType::k##BACKEND,                            \
                     ATTRIBUTES,                                         \
                     false,                                              \
-                    SkPath::Verb::kQuad_Verb)                           \
+                    PathVerb::kQuad)                                    \
       ->RangeMultiplier(2)                                              \
       ->Range(1, 32)                                                    \
       ->UseRealTime()                                                   \
       ->Unit(benchmark::kMillisecond);                                  \
                                                                         \
   BENCHMARK_CAPTURE(BM_DrawShadow, Conics/Opaque/BACKEND,               \
-                    BackendType::k##BACKEND##Backend,                   \
+                    BackendType::k##BACKEND,                            \
                     ATTRIBUTES,                                         \
                     false,                                              \
-                    SkPath::Verb::kConic_Verb)                          \
+                    PathVerb::kConic)                                   \
       ->RangeMultiplier(2)                                              \
       ->Range(1, 32)                                                    \
       ->UseRealTime()                                                   \
       ->Unit(benchmark::kMillisecond);                                  \
                                                                         \
   BENCHMARK_CAPTURE(BM_DrawShadow, Cubics/Opaque/BACKEND,               \
-                    BackendType::k##BACKEND##Backend,                   \
+                    BackendType::k##BACKEND,                            \
                     ATTRIBUTES,                                         \
                     false,                                              \
-                    SkPath::Verb::kCubic_Verb)                          \
+                    PathVerb::kCubic)                                   \
       ->RangeMultiplier(2)                                              \
       ->Range(1, 32)                                                    \
       ->UseRealTime()                                                   \
@@ -522,7 +526,7 @@ void BM_SaveLayer(benchmark::State& state,
 // SaveLayer
 #define SAVE_LAYER_BENCHMARKS(BACKEND, ATTRIBUTES)                      \
   BENCHMARK_CAPTURE(BM_SaveLayer, Depth 1/BACKEND,                      \
-                    BackendType::k##BACKEND##Backend,                   \
+                    BackendType::k##BACKEND,                            \
                     ATTRIBUTES,                                         \
                     1)                                                  \
       ->RangeMultiplier(2)                                              \
@@ -531,7 +535,7 @@ void BM_SaveLayer(benchmark::State& state,
       ->Unit(benchmark::kMillisecond);                                  \
                                                                         \
   BENCHMARK_CAPTURE(BM_SaveLayer, Depth 8/BACKEND,                      \
-                    BackendType::k##BACKEND##Backend,                   \
+                    BackendType::k##BACKEND,                            \
                     ATTRIBUTES,                                         \
                     8)                                                  \
       ->RangeMultiplier(2)                                              \

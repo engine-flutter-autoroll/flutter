@@ -6,34 +6,42 @@
 
 #include <utility>
 
+#include "display_list/image/dl_image.h"
 #include "flutter/fml/make_copyable.h"
 #include "flutter/lib/ui/painting/display_list_image_gpu.h"
 #include "flutter/lib/ui/painting/image.h"
 #if IMPELLER_SUPPORTS_RENDERING
+#include "flutter/impeller/renderer/context.h"
 #include "flutter/lib/ui/painting/image_decoder_impeller.h"
+#include "third_party/abseil-cpp/absl/strings/str_cat.h"
 #endif  // IMPELLER_SUPPORTS_RENDERING
+#include "third_party/abseil-cpp/absl/strings/str_cat.h"
 #include "third_party/dart/runtime/include/dart_api.h"
 #include "third_party/skia/include/codec/SkCodecAnimation.h"
 #include "third_party/skia/include/core/SkImage.h"
 #include "third_party/skia/include/core/SkPixelRef.h"
+#include "third_party/skia/include/core/SkSamplingOptions.h"
 #include "third_party/skia/include/gpu/ganesh/SkImageGanesh.h"
 #include "third_party/tonic/logging/dart_invoke.h"
 
 namespace flutter {
 
-MultiFrameCodec::MultiFrameCodec(std::shared_ptr<ImageGenerator> generator)
-    : state_(new State(std::move(generator))) {}
+MultiFrameCodec::MultiFrameCodec(std::shared_ptr<ImageGenerator> generator,
+                                 SkISize target_size)
+    : state_(new State(std::move(generator), target_size)) {}
 
 MultiFrameCodec::~MultiFrameCodec() = default;
 
-MultiFrameCodec::State::State(std::shared_ptr<ImageGenerator> generator)
+MultiFrameCodec::State::State(std::shared_ptr<ImageGenerator> generator,
+                              SkISize target_size)
     : generator_(std::move(generator)),
       frameCount_(generator_->GetFrameCount()),
       repetitionCount_(generator_->GetPlayCount() ==
                                ImageGenerator::kInfinitePlayCount
                            ? -1
                            : generator_->GetPlayCount() - 1),
-      is_impeller_enabled_(UIDartState::Current()->IsImpellerEnabled()) {}
+      is_impeller_enabled_(UIDartState::Current()->IsImpellerEnabled()),
+      target_size_(target_size) {}
 
 static void InvokeNextFrameCallback(
     const fml::RefPtr<CanvasImage>& image,
@@ -53,12 +61,31 @@ static void InvokeNextFrameCallback(
                      tonic::ToDart(decode_error)});
 }
 
+// Resizes a fully composited frame to |target_size|. This uses the same
+// sampling as the resizing of single-frame images (`ResizeRasterImage` in
+// image_decoder_skia.cc and `ResizeOnCpu` in image_decoder_impeller.cc), so
+// `targetWidth` and `targetHeight` behave the same way for every image.
+static std::optional<SkBitmap> ResizeFrame(const SkBitmap& frame,
+                                           SkISize target_size) {
+  SkBitmap resized;
+  if (!resized.tryAllocPixels(frame.info().makeDimensions(target_size))) {
+    return std::nullopt;
+  }
+  if (!frame.pixmap().scalePixels(
+          resized.pixmap(),
+          SkSamplingOptions(SkFilterMode::kLinear, SkMipmapMode::kNone))) {
+    return std::nullopt;
+  }
+  resized.setImmutable();
+  return resized;
+}
+
 std::pair<sk_sp<DlImage>, std::string>
 MultiFrameCodec::State::GetNextFrameImage(
-    fml::WeakPtr<GrDirectContext> resourceContext,
+    const fml::WeakPtr<GrDirectContext>& resourceContext,
     const std::shared_ptr<const fml::SyncSwitch>& gpu_disable_sync_switch,
     const std::shared_ptr<impeller::Context>& impeller_context,
-    fml::RefPtr<flutter::SkiaUnrefQueue> unref_queue) {
+    const fml::RefPtr<flutter::SkiaUnrefQueue>& unref_queue) {
   SkBitmap bitmap = SkBitmap();
   SkImageInfo info = generator_->GetInfo().makeColorType(kN32_SkColorType);
   if (info.alphaType() == kUnpremul_SkAlphaType) {
@@ -142,12 +169,83 @@ MultiFrameCodec::State::GetNextFrameImage(
     restoreBGColorRect_.reset();
   }
 
+  // Frames are decoded and composited at the intrinsic size of the image
+  // above, because frame rects, blending and disposal are all defined in the
+  // coordinate space of the full canvas, and `lastRequiredFrame_` must keep
+  // that size to be reused as a backdrop. Only the finished frame is resized
+  // to the size requested through `targetWidth` and `targetHeight` (e.g. by
+  // `cacheWidth`/`cacheHeight` or `ResizeImage` in the framework).
+  //
+  // See https://github.com/flutter/flutter/issues/90804.
+  SkISize target_size = target_size_;
+#if IMPELLER_SUPPORTS_RENDERING
+  if (is_impeller_enabled_ && impeller_context) {
+    // Like single-frame images (see ImageDecoderImpeller::DecompressTexture),
+    // never upload a frame larger than the maximum texture size. The Skia
+    // backend below limits the size when it creates the texture instead.
+    target_size = ImageDecoderImpeller::ClampToMaxTextureSize(
+        target_size,
+        impeller_context->GetResourceAllocator()->GetMaxTextureSizeSupported());
+  }
+#endif  // IMPELLER_SUPPORTS_RENDERING
+  if (bitmap.dimensions() != target_size) {
+    std::optional<SkBitmap> resized = ResizeFrame(bitmap, target_size);
+    if (!resized.has_value()) {
+      std::string decode_error =
+          absl::StrCat("Could not resize frame ", nextFrameIndex_, " to ",
+                       target_size.width(), "x", target_size.height());
+      FML_LOG(ERROR) << decode_error;
+      return std::make_pair(nullptr, decode_error);
+    }
+    // `lastRequiredFrame_` keeps sharing the full-size pixels.
+    bitmap = std::move(resized.value());
+    info = bitmap.info();
+  }
+
 #if IMPELLER_SUPPORTS_RENDERING
   if (is_impeller_enabled_) {
+#ifdef FML_OS_IOS
     // This is safe regardless of whether the GPU is available or not because
     // without mipmap creation there is no command buffer encoding done.
     return ImageDecoderImpeller::UploadTextureToStorage(
         impeller_context, std::make_shared<SkBitmap>(bitmap));
+#else
+    sk_sp<DlImage> dl_image;
+    std::string error_message;
+    auto mapping = std::make_unique<fml::NonOwnedMapping>(
+        reinterpret_cast<const uint8_t*>(bitmap.getAddr(0, 0)),  // data
+        bitmap.dimensions().area() * info.bytesPerPixel(),       // size
+        [bitmap](auto, auto) mutable { bitmap.reset(); }         // proc
+    );
+    std::shared_ptr<impeller::DeviceBuffer> device_buffer =
+        impeller_context->GetResourceAllocator()->CreateBufferWithCopy(
+            *mapping);
+    if (!device_buffer) {
+      return std::make_pair(nullptr, "Failed to allocate staging buffer.");
+    }
+
+    const auto pixel_format =
+        ImageDecoderImpeller::ToPixelFormat(info.colorType());
+    if (!pixel_format.has_value()) {
+      std::string decode_error =
+          absl::StrCat("Unsupported pixel format (SkColorType=",
+                       static_cast<int>(info.colorType()), ")");
+      FML_DLOG(ERROR) << decode_error;
+      return std::make_pair(nullptr, decode_error);
+    }
+    ImageDecoderImpeller::ImageInfo image_info = {
+        .size = impeller::ISize(info.width(), info.height()),
+        .format = pixel_format.value()};
+
+    ImageDecoderImpeller::UploadTextureToPrivate(
+        [&](sk_sp<DlImage> image, std::string message) {
+          dl_image = std::move(image);
+          error_message = std::move(message);
+        },
+        impeller_context, device_buffer, image_info, std::nullopt,
+        gpu_disable_sync_switch);
+    return std::make_pair(dl_image, error_message);
+#endif
   }
 #endif  // IMPELLER_SUPPORTS_RENDERING
 
@@ -165,8 +263,12 @@ MultiFrameCodec::State::GetNextFrameImage(
             if (resourceContext) {
               SkPixmap pixmap(bitmap.info(), bitmap.pixelRef()->pixels(),
                               bitmap.pixelRef()->rowBytes());
+              // Like single-frame images (see UploadRasterImage in
+              // image_decoder_skia.cc), limit the texture to the maximum
+              // texture size.
               skImage = SkImages::CrossContextTextureFromPixmap(
-                  resourceContext.get(), pixmap, true);
+                  resourceContext.get(), pixmap, /*buildMips=*/true,
+                  /*limitToMaxTextureSize=*/true);
             } else {
               // Defer decoding until time of draw later on the raster thread.
               // Can happen when GL operations are currently forbidden such as
@@ -175,7 +277,7 @@ MultiFrameCodec::State::GetNextFrameImage(
             }
           }));
 
-  return std::make_pair(DlImageGPU::Make({skImage, std::move(unref_queue)}),
+  return std::make_pair(DlImageGPU::Make({skImage, unref_queue}),
                         std::string());
 #else   //  !SLIMPELLER
   return std::make_pair(nullptr, "Unsupported backend.");
@@ -185,8 +287,8 @@ MultiFrameCodec::State::GetNextFrameImage(
 void MultiFrameCodec::State::GetNextFrameAndInvokeCallback(
     std::unique_ptr<tonic::DartPersistentValue> callback,
     const fml::RefPtr<fml::TaskRunner>& ui_task_runner,
-    fml::WeakPtr<GrDirectContext> resourceContext,
-    fml::RefPtr<flutter::SkiaUnrefQueue> unref_queue,
+    const fml::WeakPtr<GrDirectContext>& resourceContext,
+    const fml::RefPtr<flutter::SkiaUnrefQueue>& unref_queue,
     const std::shared_ptr<const fml::SyncSwitch>& gpu_disable_sync_switch,
     size_t trace_id,
     const std::shared_ptr<impeller::Context>& impeller_context) {
@@ -205,9 +307,8 @@ void MultiFrameCodec::State::GetNextFrameAndInvokeCallback(
   int duration = 0;
   sk_sp<DlImage> dlImage;
   std::string decode_error;
-  std::tie(dlImage, decode_error) =
-      GetNextFrameImage(std::move(resourceContext), gpu_disable_sync_switch,
-                        impeller_context, std::move(unref_queue));
+  std::tie(dlImage, decode_error) = GetNextFrameImage(
+      resourceContext, gpu_disable_sync_switch, impeller_context, unref_queue);
   if (dlImage) {
     image = CanvasImage::Create();
     image->set_image(dlImage);

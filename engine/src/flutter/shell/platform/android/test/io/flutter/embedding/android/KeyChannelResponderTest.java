@@ -20,9 +20,7 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
-import org.robolectric.annotation.Config;
 
-@Config(manifest = Config.NONE)
 @RunWith(AndroidJUnit4.class)
 @TargetApi(API_LEVELS.API_28)
 public class KeyChannelResponderTest {
@@ -55,6 +53,6 @@ public class KeyChannelResponderTest {
         (canHandleEvent) -> {
           completionCallbackInvocationCounter[0]++;
         });
-    assertEquals(completionCallbackInvocationCounter[0], 1);
+    assertEquals(1, completionCallbackInvocationCounter[0]);
   }
 }

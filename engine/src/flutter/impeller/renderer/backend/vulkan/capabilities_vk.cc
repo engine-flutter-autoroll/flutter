@@ -9,8 +9,12 @@
 
 #include "impeller/base/validation.h"
 #include "impeller/core/formats.h"
+#include "impeller/renderer/backend/vulkan/vertex_descriptor_vk.h"
 #include "impeller/renderer/backend/vulkan/vk.h"
 #include "impeller/renderer/backend/vulkan/workarounds_vk.h"
+
+// vulkan.hpp generates some clang-tidy warnings.
+// NOLINTBEGIN(clang-analyzer-security.PointerSub)
 
 namespace impeller {
 
@@ -222,6 +226,8 @@ static const char* GetExtensionName(OptionalDeviceExtensionVK ext) {
       return "VK_KHR_portability_subset";
     case OptionalDeviceExtensionVK::kEXTImageCompressionControl:
       return VK_EXT_IMAGE_COMPRESSION_CONTROL_EXTENSION_NAME;
+    case OptionalDeviceExtensionVK::kEXTTextureCompressionAstcHdr:
+      return VK_EXT_TEXTURE_COMPRESSION_ASTC_HDR_EXTENSION_NAME;
     case OptionalDeviceExtensionVK::kLast:
       return "Unknown";
   }
@@ -269,8 +275,9 @@ CapabilitiesVK::GetEnabledDeviceExtensions(
     }
     exts = maybe_exts.value();
   } else {
-    exts = std::set(embedder_device_extensions_.begin(),
-                    embedder_device_extensions_.end());
+    for (const auto& ext : embedder_device_extensions_) {
+      exts.insert(ext);
+    }
   }
 
   std::vector<std::string> enabled;
@@ -298,6 +305,17 @@ CapabilitiesVK::GetEnabledDeviceExtensions(
     return true;
   };
 
+  auto for_each_optional_android_extension =
+      [&](OptionalAndroidDeviceExtensionVK ext) {
+#ifdef FML_OS_ANDROID
+        auto name = GetExtensionName(ext);
+        if (exts.find(name) != exts.end()) {
+          enabled.push_back(name);
+        }
+#endif  //  FML_OS_ANDROID
+        return true;
+      };
+
   auto for_each_optional_extension = [&](OptionalDeviceExtensionVK ext) {
     auto name = GetExtensionName(ext);
     if (exts.find(name) != exts.end()) {
@@ -311,7 +329,10 @@ CapabilitiesVK::GetEnabledDeviceExtensions(
           for_each_common_extension) &&
       IterateExtensions<RequiredAndroidDeviceExtensionVK>(
           for_each_android_extension) &&
-      IterateExtensions<OptionalDeviceExtensionVK>(for_each_optional_extension);
+      IterateExtensions<OptionalDeviceExtensionVK>(
+          for_each_optional_extension) &&
+      IterateExtensions<OptionalAndroidDeviceExtensionVK>(
+          for_each_optional_android_extension);
 
   if (!iterate_extensions) {
     VALIDATION_LOG << "Device not suitable since required extensions are not "
@@ -412,6 +433,12 @@ CapabilitiesVK::GetEnabledDeviceFeatures(
     supported_chain
         .unlink<vk::PhysicalDeviceImageCompressionControlFeaturesEXT>();
   }
+  if (!IsExtensionInList(
+          enabled_extensions.value(),
+          OptionalDeviceExtensionVK::kEXTTextureCompressionAstcHdr)) {
+    supported_chain
+        .unlink<vk::PhysicalDeviceTextureCompressionASTCHDRFeatures>();
+  }
 
   device.getFeatures2(&supported_chain.get());
 
@@ -425,6 +452,20 @@ CapabilitiesVK::GetEnabledDeviceFeatures(
     // We require this for enabling wireframes in the playground. But its not
     // necessarily a big deal if we don't have this feature.
     required.fillModeNonSolid = supported.fillModeNonSolid;
+
+    // Enable anisotropic filtering when available. Samplers with
+    // `max_anisotropy` greater than 1 may only be created when this feature
+    // is enabled.
+    required.samplerAnisotropy = supported.samplerAnisotropy;
+
+    // Enable block-compressed texture format support when available.
+    // These core Vulkan 1.0 features must be explicitly requested at device
+    // creation; otherwise the capability read-back in SetPhysicalDevice
+    // (which reads from enabled_features) will always report false.
+    // See: https://github.com/flutter/flutter/issues/189107
+    required.textureCompressionETC2 = supported.textureCompressionETC2;
+    required.textureCompressionASTC_LDR = supported.textureCompressionASTC_LDR;
+    required.textureCompressionBC = supported.textureCompressionBC;
   }
   // VK_KHR_sampler_ycbcr_conversion features.
   if (IsExtensionInList(
@@ -455,6 +496,23 @@ CapabilitiesVK::GetEnabledDeviceFeatures(
   } else {
     required_chain
         .unlink<vk::PhysicalDeviceImageCompressionControlFeaturesEXT>();
+  }
+
+  // VK_EXT_texture_compression_astc_hdr
+  if (IsExtensionInList(
+          enabled_extensions.value(),
+          OptionalDeviceExtensionVK::kEXTTextureCompressionAstcHdr)) {
+    auto& required =
+        required_chain
+            .get<vk::PhysicalDeviceTextureCompressionASTCHDRFeatures>();
+    const auto& supported =
+        supported_chain
+            .get<vk::PhysicalDeviceTextureCompressionASTCHDRFeatures>();
+
+    required.textureCompressionASTC_HDR = supported.textureCompressionASTC_HDR;
+  } else {
+    required_chain
+        .unlink<vk::PhysicalDeviceTextureCompressionASTCHDRFeatures>();
   }
 
   // Vulkan 1.1
@@ -493,6 +551,18 @@ bool CapabilitiesVK::SupportsPrimitiveRestart() const {
   return has_primitive_restart_;
 }
 
+bool CapabilitiesVK::Supports32BitPrimitiveIndices() const {
+  return true;
+}
+
+bool CapabilitiesVK::SupportsManuallyMippedTextures() const {
+  return true;
+}
+
+bool CapabilitiesVK::SupportsTextureArrays() const {
+  return true;
+}
+
 void CapabilitiesVK::SetOffscreenFormat(PixelFormat pixel_format) const {
   default_color_format_ = pixel_format;
 }
@@ -506,11 +576,11 @@ bool CapabilitiesVK::SetPhysicalDevice(
     default_color_format_ = PixelFormat::kUnknown;
   }
 
-  if (HasSuitableDepthStencilFormat(device, vk::Format::eD32SfloatS8Uint)) {
-    default_depth_stencil_format_ = PixelFormat::kD32FloatS8UInt;
-  } else if (HasSuitableDepthStencilFormat(device,
-                                           vk::Format::eD24UnormS8Uint)) {
+  if (HasSuitableDepthStencilFormat(device, vk::Format::eD24UnormS8Uint)) {
     default_depth_stencil_format_ = PixelFormat::kD24UnormS8Uint;
+  } else if (HasSuitableDepthStencilFormat(device,
+                                           vk::Format::eD32SfloatS8Uint)) {
+    default_depth_stencil_format_ = PixelFormat::kD32FloatS8UInt;
   } else {
     default_depth_stencil_format_ = PixelFormat::kUnknown;
   }
@@ -566,8 +636,9 @@ bool CapabilitiesVK::SetPhysicalDevice(
       }
       exts = maybe_exts.value();
     } else {
-      exts = std::set(embedder_device_extensions_.begin(),
-                      embedder_device_extensions_.end());
+      for (const auto& ext : embedder_device_extensions_) {
+        exts.insert(ext);
+      }
     }
 
     IterateExtensions<RequiredCommonDeviceExtensionVK>([&](auto ext) -> bool {
@@ -608,9 +679,32 @@ bool CapabilitiesVK::SetPhysicalDevice(
           .get<vk::PhysicalDeviceImageCompressionControlFeaturesEXT>()
           .imageCompressionControl;
 
+  {
+    const auto& features = enabled_features.get().features;
+    supports_texture_compression_bc_ = features.textureCompressionBC;
+    supports_texture_compression_etc2_ = features.textureCompressionETC2;
+    supports_texture_compression_astc_ = features.textureCompressionASTC_LDR;
+  }
+
+  supports_texture_compression_astc_hdr_ =
+      enabled_features
+          .isLinked<vk::PhysicalDeviceTextureCompressionASTCHDRFeatures>() &&
+      enabled_features
+          .get<vk::PhysicalDeviceTextureCompressionASTCHDRFeatures>()
+          .textureCompressionASTC_HDR;
+
   max_render_pass_attachment_size_ =
       ISize{device_properties_.limits.maxFramebufferWidth,
             device_properties_.limits.maxFramebufferHeight};
+
+  // Anisotropic filtering is gated on the samplerAnisotropy feature. When the
+  // feature is unavailable, report a maximum of 1 (disabled). The device limit
+  // is a float but is always an integer in practice, so floor it.
+  max_sampler_anisotropy_ =
+      enabled_features.get().features.samplerAnisotropy
+          ? static_cast<uint32_t>(
+                device_properties_.limits.maxSamplerAnisotropy)
+          : 1u;
 
   // Molten, Vulkan on Metal, cannot support triangle fans because Metal doesn't
   // support triangle fans.
@@ -625,6 +719,11 @@ bool CapabilitiesVK::SetPhysicalDevice(
       HasExtension(OptionalAndroidDeviceExtensionVK::kKHRExternalSemaphoreFd)) {
     supports_external_fence_and_semaphore_ = true;
   }
+
+  minimum_uniform_alignment_ =
+      device_properties_.limits.minUniformBufferOffsetAlignment;
+  minimum_storage_alignment_ =
+      device_properties_.limits.minStorageBufferOffsetAlignment;
 
   return true;
 }
@@ -702,6 +801,32 @@ CapabilitiesVK::GetPhysicalDeviceProperties() const {
 
 PixelFormat CapabilitiesVK::GetDefaultGlyphAtlasFormat() const {
   return PixelFormat::kR8UNormInt;
+}
+
+size_t CapabilitiesVK::GetMinimumUniformAlignment() const {
+  return minimum_uniform_alignment_;
+}
+
+size_t CapabilitiesVK::GetMinimumStorageBufferAlignment() const {
+  return minimum_storage_alignment_;
+}
+
+bool CapabilitiesVK::NeedsPartitionedHostBuffer() const {
+  return false;
+}
+
+ComputeLimits CapabilitiesVK::GetComputeLimits() const {
+  const vk::PhysicalDeviceLimits& limits = device_properties_.limits;
+  return ComputeLimits{
+      .max_workgroup_invocations = limits.maxComputeWorkGroupInvocations,
+      .max_workgroup_size = {limits.maxComputeWorkGroupSize[0],
+                             limits.maxComputeWorkGroupSize[1],
+                             limits.maxComputeWorkGroupSize[2]},
+      .max_workgroup_count = {limits.maxComputeWorkGroupCount[0],
+                              limits.maxComputeWorkGroupCount[1],
+                              limits.maxComputeWorkGroupCount[2]},
+      .max_shared_memory_size = limits.maxComputeSharedMemorySize,
+  };
 }
 
 bool CapabilitiesVK::HasExtension(RequiredCommonDeviceExtensionVK ext) const {
@@ -789,6 +914,10 @@ ISize CapabilitiesVK::GetMaximumRenderPassAttachmentSize() const {
   return max_render_pass_attachment_size_;
 }
 
+uint32_t CapabilitiesVK::GetMaxSamplerAnisotropy() const {
+  return max_sampler_anisotropy_;
+}
+
 void CapabilitiesVK::ApplyWorkarounds(const WorkaroundsVK& workarounds) {
   has_primitive_restart_ = !workarounds.slow_primitive_restart_performance;
   has_framebuffer_fetch_ = !workarounds.input_attachment_self_dependency_broken;
@@ -798,4 +927,47 @@ bool CapabilitiesVK::SupportsExternalSemaphoreExtensions() const {
   return supports_external_fence_and_semaphore_;
 }
 
+bool CapabilitiesVK::SupportsExtendedRangeFormats() const {
+  return false;
+}
+
+bool CapabilitiesVK::SupportsFramebufferRenderMipmap() const {
+  return true;
+}
+
+bool CapabilitiesVK::SupportsVertexFormat(VertexAttributeFormat format) const {
+  const vk::Format vk_format = ToVertexDescriptorFormat(format);
+  if (vk_format == vk::Format::eUndefined || !physical_device_) {
+    return false;
+  }
+  // Most vertex formats are mandatory in Vulkan, but a few (notably the
+  // blue/green/red/alpha byte ordering) are not, so ask the device.
+  return !!(physical_device_.getFormatProperties(vk_format).bufferFeatures &
+            vk::FormatFeatureFlagBits::eVertexBuffer);
+}
+
+bool CapabilitiesVK::SupportsTextureCompression(
+    CompressedTextureFamily family) const {
+  switch (family) {
+    case CompressedTextureFamily::kBC:
+      return supports_texture_compression_bc_;
+    case CompressedTextureFamily::kETC2:
+      return supports_texture_compression_etc2_;
+    case CompressedTextureFamily::kASTC:
+      return supports_texture_compression_astc_;
+    case CompressedTextureFamily::kASTCHDR:
+      return supports_texture_compression_astc_hdr_;
+  }
+  return false;
+}
+
+bool CapabilitiesVK::SupportsFloat16Formats() const {
+  // Sampling and linear filtering of R16_SFLOAT and R16G16_SFLOAT are
+  // mandatory in Vulkan (and transfer with them, since Vulkan 1.1). See
+  // https://docs.vulkan.org/spec/latest/chapters/formats.html#formats-mandatory-features-16bit
+  return true;
+}
+
 }  // namespace impeller
+
+// NOLINTEND(clang-analyzer-security.PointerSub)

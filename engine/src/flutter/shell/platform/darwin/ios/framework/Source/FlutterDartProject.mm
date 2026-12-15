@@ -9,11 +9,12 @@
 #import <Metal/Metal.h>
 #import <UIKit/UIKit.h>
 
-#include <syslog.h>
+#include <sstream>
 
 #include "flutter/common/constants.h"
 #include "flutter/fml/build_config.h"
 #include "flutter/shell/common/switches.h"
+#import "flutter/shell/platform/darwin/common/InternalFlutterSwiftCommon/InternalFlutterSwiftCommon.h"
 #include "flutter/shell/platform/darwin/common/command_line.h"
 
 FLUTTER_ASSERT_ARC
@@ -33,22 +34,25 @@ static BOOL DoesHardwareSupportWideGamut() {
   static dispatch_once_t once_token = 0;
   dispatch_once(&once_token, ^{
     id<MTLDevice> device = MTLCreateSystemDefaultDevice();
-    if (@available(iOS 13.0, *)) {
-      // MTLGPUFamilyApple2 = A9/A10
-      result = [device supportsFamily:MTLGPUFamilyApple2];
-    } else {
-      // A9/A10 on iOS 10+
-      result = [device supportsFeatureSet:MTLFeatureSet_iOS_GPUFamily3_v2];
-    }
+    result = [device supportsFamily:MTLGPUFamilyApple2];
   });
   return result;
+}
+
+NSNumber* _Nullable FLTEnableWideGamutFromBundle(NSBundle* _Nullable bundle,
+                                                 NSBundle* _Nullable mainBundle) {
+  NSNumber* nsEnableWideGamut = [bundle objectForInfoDictionaryKey:@"FLTEnableWideGamut"];
+  if (nsEnableWideGamut == nil && bundle != mainBundle) {
+    nsEnableWideGamut = [mainBundle objectForInfoDictionaryKey:@"FLTEnableWideGamut"];
+  }
+  return nsEnableWideGamut;
 }
 
 flutter::Settings FLTDefaultSettingsForBundle(NSBundle* bundle, NSProcessInfo* processInfoOrNil) {
   auto command_line = flutter::CommandLineFromNSProcessInfo(processInfoOrNil);
 
   // Precedence:
-  // 1. Settings from the specified NSBundle (except for enable-impeller).
+  // 1. Settings from the specified NSBundle.
   // 2. Settings passed explicitly via command-line arguments.
   // 3. Settings from the NSBundle with the default bundle ID.
   // 4. Settings from the main NSBundle and default values.
@@ -61,26 +65,30 @@ flutter::Settings FLTDefaultSettingsForBundle(NSBundle* bundle, NSProcessInfo* p
     bundle = FLTFrameworkBundleWithIdentifier([FlutterDartProject defaultBundleIdentifier]);
   }
 
-  auto settings = flutter::SettingsFromCommandLine(command_line);
+  auto settings = flutter::SettingsFromCommandLine(command_line, true);
+
+  FML_CHECK(settings.merged_platform_ui_thread !=
+            flutter::Settings::MergedPlatformUIThread::kMergeAfterLaunch)
+      << "merged-platform-ui-thread=mergeAfterLaunch is not supported on iOS.";
 
   settings.task_observer_add = [](intptr_t key, const fml::closure& callback) {
-    fml::MessageLoop::GetCurrent().AddTaskObserver(key, callback);
+    fml::TaskQueueId queue_id = fml::MessageLoop::GetCurrentTaskQueueId();
+    fml::MessageLoopTaskQueues::GetInstance()->AddTaskObserver(queue_id, key, callback);
+    return queue_id;
   };
 
-  settings.task_observer_remove = [](intptr_t key) {
-    fml::MessageLoop::GetCurrent().RemoveTaskObserver(key);
+  settings.task_observer_remove = [](fml::TaskQueueId queue_id, intptr_t key) {
+    fml::MessageLoopTaskQueues::GetInstance()->RemoveTaskObserver(queue_id, key);
   };
 
   settings.log_message_callback = [](const std::string& tag, const std::string& message) {
-    // TODO(cbracken): replace this with os_log-based approach.
-    // https://github.com/flutter/flutter/issues/44030
     std::stringstream stream;
     if (!tag.empty()) {
       stream << tag << ": ";
     }
     stream << message;
     std::string log = stream.str();
-    syslog(LOG_ALERT, "%.*s", (int)log.size(), log.c_str());
+    [FlutterLogger logDirect:[NSString stringWithUTF8String:log.c_str()]];
   };
 
   settings.enable_platform_isolates = true;
@@ -100,32 +108,32 @@ flutter::Settings FLTDefaultSettingsForBundle(NSBundle* bundle, NSProcessInfo* p
     if (hasExplicitBundle) {
       NSString* executablePath = bundle.executablePath;
       if ([[NSFileManager defaultManager] fileExistsAtPath:executablePath]) {
-        settings.application_library_path.push_back(executablePath.UTF8String);
+        settings.application_library_paths.push_back(executablePath.UTF8String);
       }
     }
 
     // No application bundle specified.  Try a known location from the main bundle's Info.plist.
-    if (settings.application_library_path.empty()) {
+    if (settings.application_library_paths.empty()) {
       NSString* libraryName = [mainBundle objectForInfoDictionaryKey:@"FLTLibraryPath"];
       NSString* libraryPath = [mainBundle pathForResource:libraryName ofType:@""];
       if (libraryPath.length > 0) {
         NSString* executablePath = [NSBundle bundleWithPath:libraryPath].executablePath;
         if (executablePath.length > 0) {
-          settings.application_library_path.push_back(executablePath.UTF8String);
+          settings.application_library_paths.push_back(executablePath.UTF8String);
         }
       }
     }
 
     // In case the application bundle is still not specified, look for the App.framework in the
     // Frameworks directory.
-    if (settings.application_library_path.empty()) {
+    if (settings.application_library_paths.empty()) {
       NSString* applicationFrameworkPath = [mainBundle pathForResource:@"Frameworks/App.framework"
                                                                 ofType:@""];
       if (applicationFrameworkPath.length > 0) {
         NSString* executablePath =
             [NSBundle bundleWithPath:applicationFrameworkPath].executablePath;
         if (executablePath.length > 0) {
-          settings.application_library_path.push_back(executablePath.UTF8String);
+          settings.application_library_paths.push_back(executablePath.UTF8String);
         }
       }
     }
@@ -171,7 +179,7 @@ flutter::Settings FLTDefaultSettingsForBundle(NSBundle* bundle, NSProcessInfo* p
   // Removes unused function warning.
   (void)DoesHardwareSupportWideGamut;
 #else
-  NSNumber* nsEnableWideGamut = [mainBundle objectForInfoDictionaryKey:@"FLTEnableWideGamut"];
+  NSNumber* nsEnableWideGamut = FLTEnableWideGamutFromBundle(bundle, mainBundle);
   BOOL enableWideGamut =
       (nsEnableWideGamut ? nsEnableWideGamut.boolValue : YES) && DoesHardwareSupportWideGamut();
   settings.enable_wide_gamut = enableWideGamut;
@@ -179,10 +187,19 @@ flutter::Settings FLTDefaultSettingsForBundle(NSBundle* bundle, NSProcessInfo* p
 
   settings.warn_on_impeller_opt_out = true;
 
+  NSNumber* nsEnableSDFs = [mainBundle objectForInfoDictionaryKey:@"FLTEnableSDFs"];
+  settings.impeller_use_sdfs = (nsEnableSDFs ? nsEnableSDFs.boolValue : NO);
+
   NSNumber* enableTraceSystrace = [mainBundle objectForInfoDictionaryKey:@"FLTTraceSystrace"];
   // Change the default only if the option is present.
   if (enableTraceSystrace != nil) {
     settings.trace_systrace = enableTraceSystrace.boolValue;
+  }
+
+  NSNumber* profileMicrotasks = [mainBundle objectForInfoDictionaryKey:@"FLTProfileMicrotasks"];
+  // Change the default only if the option is present.
+  if (profileMicrotasks != nil) {
+    settings.profile_microtasks = profileMicrotasks.boolValue;
   }
 
   NSNumber* enableDartAsserts = [mainBundle objectForInfoDictionaryKey:@"FLTEnableDartAsserts"];
@@ -196,6 +213,12 @@ flutter::Settings FLTDefaultSettingsForBundle(NSBundle* bundle, NSProcessInfo* p
     settings.enable_dart_profiling = enableDartProfiling.boolValue;
   }
 
+  NSNumber* profileStartup = [mainBundle objectForInfoDictionaryKey:@"FLTProfileStartup"];
+  // Change the default only if the option is present.
+  if (profileStartup != nil) {
+    settings.profile_startup = profileStartup.boolValue;
+  }
+
   // Leak Dart VM settings, set whether leave or clean up the VM after the last shell shuts down.
   NSNumber* leakDartVM = [mainBundle objectForInfoDictionaryKey:@"FLTLeakDartVM"];
   // It will change the default leak_vm value in settings only if the key exists.
@@ -206,7 +229,13 @@ flutter::Settings FLTDefaultSettingsForBundle(NSBundle* bundle, NSProcessInfo* p
   NSNumber* enableMergedPlatformUIThread =
       [mainBundle objectForInfoDictionaryKey:@"FLTEnableMergedPlatformUIThread"];
   if (enableMergedPlatformUIThread != nil) {
-    settings.merged_platform_ui_thread = enableMergedPlatformUIThread.boolValue;
+    FML_CHECK(enableMergedPlatformUIThread.boolValue)
+        << "FLTEnableMergedPlatformUIThread=false is no longer allowed.";
+  }
+
+  NSNumber* enableFlutterGPU = [mainBundle objectForInfoDictionaryKey:@"FLTEnableFlutterGPU"];
+  if (enableFlutterGPU != nil) {
+    settings.enable_flutter_gpu = enableFlutterGPU.boolValue;
   }
 
 #if FLUTTER_RUNTIME_MODE == FLUTTER_RUNTIME_MODE_DEBUG
@@ -238,7 +267,14 @@ flutter::Settings FLTDefaultSettingsForBundle(NSBundle* bundle, NSProcessInfo* p
   CGFloat screenHeight = [UIScreen mainScreen].bounds.size.height * scale;
   settings.resource_cache_max_bytes_threshold = screenWidth * screenHeight * 12 * 4;
 
-  // Whether to enable ios embedder api.
+  // Whether to run the iOS embedder on top of the embedder API rather than `Shell` directly.
+  //
+  // This is an opt-in flag while we add support for running on top of the embedder API. Once the
+  // embedder API implementation reaches parity with the default implementation directly on `Shell`
+  // and friends, we'll eventually make this default and support opt-out, before being removed
+  // altogether.
+  //
+  // See: https://github.com/flutter/flutter/issues/112232
   NSNumber* enable_embedder_api =
       [mainBundle objectForInfoDictionaryKey:@"FLTEnableIOSEmbedderAPI"];
   // Change the default only if the option is present.
@@ -401,10 +437,6 @@ flutter::Settings FLTDefaultSettingsForBundle(NSBundle* bundle, NSProcessInfo* p
 
 - (BOOL)isWideGamutEnabled {
   return _settings.enable_wide_gamut;
-}
-
-- (BOOL)isImpellerEnabled {
-  return _settings.enable_impeller;
 }
 
 @end

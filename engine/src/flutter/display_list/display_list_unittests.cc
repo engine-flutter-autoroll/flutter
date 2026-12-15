@@ -12,14 +12,21 @@
 #include "flutter/display_list/dl_blend_mode.h"
 #include "flutter/display_list/dl_builder.h"
 #include "flutter/display_list/dl_paint.h"
+#include "flutter/display_list/dl_text_skia.h"
 #include "flutter/display_list/effects/dl_image_filters.h"
+#include "flutter/display_list/geometry/dl_path_builder.h"
 #include "flutter/display_list/geometry/dl_rtree.h"
 #include "flutter/display_list/skia/dl_sk_dispatcher.h"
 #include "flutter/display_list/testing/dl_test_snippets.h"
 #include "flutter/display_list/utils/dl_receiver_utils.h"
 #include "flutter/fml/logging.h"
 #include "flutter/fml/math.h"
-#include "flutter/impeller/typographer/backends/skia/text_frame_skia.h"
+
+#if IMPELLER_SUPPORTS_RENDERING
+#include "flutter/impeller/display_list/dl_text_impeller.h"  // nogncheck
+#include "flutter/impeller/typographer/backends/skia/text_frame_skia.h"  //nogncheck
+#endif
+
 #include "flutter/testing/assertions_skia.h"
 #include "flutter/testing/display_list_testing.h"
 #include "flutter/testing/testing.h"
@@ -214,6 +221,16 @@ class DisplayListTestBase : public BaseT {
                            erode_bounds, desc + " TB swapped, erode 2");
     verify_inverted_bounds(empty_setup, renderer, erode_paint, invertedLTRB,
                            erode_bounds, desc + " LR&TB swapped, erode 2");
+  }
+
+  static int CountOps(const sk_sp<DisplayList>& dl, DisplayListOpType op_type) {
+    int count = 0;
+    for (DlIndex i = 0; i < dl->GetRecordCount(); i++) {
+      if (dl->GetOpType(i) == op_type) {
+        count++;
+      }
+    }
+    return count;
   }
 
  private:
@@ -460,7 +477,7 @@ TEST_F(DisplayListTest, BuildRestoresAttributes) {
   DisplayListBuilder builder(cull_rect);
   DlOpReceiver& receiver = ToReceiver(builder);
 
-  receiver.setAntiAlias(true);
+  receiver.setAntiAlias(!DlPaint::kDefaultAntiAlias);
   builder.Build();
   check_defaults(builder, cull_rect);
 
@@ -666,7 +683,7 @@ TEST_F(DisplayListTest, OOBSaveLayerContentCulledWithBlurFilter) {
   EXPECT_EQ(display_list->op_count(), 2u);
   EXPECT_EQ(display_list->total_depth(), 1u);
 
-  EXPECT_TRUE(display_list->bounds().isEmpty()) << display_list->bounds();
+  EXPECT_TRUE(display_list->GetBounds().IsEmpty()) << display_list->GetBounds();
 }
 
 TEST_F(DisplayListTest, OOBSaveLayerContentCulledWithMatrixFilter) {
@@ -696,7 +713,7 @@ TEST_F(DisplayListTest, OOBSaveLayerContentCulledWithMatrixFilter) {
   EXPECT_EQ(display_list->op_count(), 2u);
   EXPECT_EQ(display_list->total_depth(), 1u);
 
-  EXPECT_TRUE(display_list->bounds().isEmpty()) << display_list->bounds();
+  EXPECT_TRUE(display_list->GetBounds().IsEmpty()) << display_list->GetBounds();
 }
 
 TEST_F(DisplayListTest, SingleOpSizes) {
@@ -749,7 +766,7 @@ TEST_F(DisplayListTest, SingleOpDisplayListsRecapturedAreEqual) {
       ASSERT_EQ(copy->op_count(true), dl->op_count(true)) << desc;
       ASSERT_EQ(copy->bytes(true), dl->bytes(true)) << desc;
       ASSERT_EQ(copy->total_depth(), dl->total_depth()) << desc;
-      ASSERT_EQ(copy->bounds(), dl->bounds()) << desc;
+      ASSERT_EQ(copy->GetBounds(), dl->GetBounds()) << desc;
       ASSERT_TRUE(copy->Equals(*dl)) << desc;
       ASSERT_TRUE(dl->Equals(*copy)) << desc;
     }
@@ -780,7 +797,7 @@ TEST_F(DisplayListTest, SingleOpDisplayListsRecapturedByIndexAreEqual) {
       ASSERT_EQ(copy->op_count(true), dl->op_count(true)) << desc;
       ASSERT_EQ(copy->bytes(true), dl->bytes(true)) << desc;
       ASSERT_EQ(copy->total_depth(), dl->total_depth()) << desc;
-      ASSERT_EQ(copy->bounds(), dl->bounds()) << desc;
+      ASSERT_EQ(copy->GetBounds(), dl->GetBounds()) << desc;
       ASSERT_TRUE(copy->Equals(*dl)) << desc;
       ASSERT_TRUE(dl->Equals(*copy)) << desc;
     }
@@ -797,9 +814,9 @@ TEST_F(DisplayListTest, SingleOpDisplayListsCompareToEachOther) {
     }
 
     for (size_t i = 0; i < lists_a.size(); i++) {
-      sk_sp<DisplayList> listA = lists_a[i];
+      const sk_sp<DisplayList>& listA = lists_a[i];
       for (size_t j = 0; j < lists_b.size(); j++) {
-        sk_sp<DisplayList> listB = lists_b[j];
+        const sk_sp<DisplayList>& listB = lists_b[j];
         auto desc = group.op_name + "(variant " + std::to_string(i + 1) +
                     " ==? variant " + std::to_string(j + 1) + ")";
         if (i == j ||
@@ -810,7 +827,7 @@ TEST_F(DisplayListTest, SingleOpDisplayListsCompareToEachOther) {
           ASSERT_EQ(listA->op_count(true), listB->op_count(true)) << desc;
           ASSERT_EQ(listA->bytes(true), listB->bytes(true)) << desc;
           EXPECT_EQ(listA->total_depth(), listB->total_depth()) << desc;
-          ASSERT_EQ(listA->bounds(), listB->bounds()) << desc;
+          ASSERT_EQ(listA->GetBounds(), listB->GetBounds()) << desc;
           ASSERT_TRUE(listA->Equals(*listB)) << desc;
           ASSERT_TRUE(listB->Equals(*listA)) << desc;
         } else {
@@ -840,7 +857,7 @@ TEST_F(DisplayListTest, SingleOpDisplayListsAreEqualWithOrWithoutRtree) {
       ASSERT_EQ(dl1->op_count(true), dl2->op_count(true)) << desc;
       ASSERT_EQ(dl1->bytes(true), dl2->bytes(true)) << desc;
       EXPECT_EQ(dl1->total_depth(), dl2->total_depth()) << desc;
-      ASSERT_EQ(dl1->bounds(), dl2->bounds()) << desc;
+      ASSERT_EQ(dl1->GetBounds(), dl2->GetBounds()) << desc;
       ASSERT_EQ(dl1->total_depth(), dl2->total_depth()) << desc;
       ASSERT_TRUE(DisplayListsEQ_Verbose(dl1, dl2)) << desc;
       ASSERT_TRUE(DisplayListsEQ_Verbose(dl2, dl2)) << desc;
@@ -1117,7 +1134,7 @@ TEST_F(DisplayListTest, DisplayListTransformResetHandling) {
 
 TEST_F(DisplayListTest, SingleOpsMightSupportGroupOpacityBlendMode) {
   auto run_tests = [](const std::string& name,
-                      void build(DlCanvas & canvas, const DlPaint& paint),
+                      void build(DlCanvas& canvas, const DlPaint& paint),
                       bool expect_for_op, bool expect_with_kSrc) {
     {
       // First test is the draw op, by itself
@@ -1223,7 +1240,13 @@ TEST_F(DisplayListTest, SingleOpsMightSupportGroupOpacityBlendMode) {
     static auto display_list = builder.Build();
     RUN_TESTS2(canvas.DrawDisplayList(display_list);, false);
   }
-  RUN_TESTS2(canvas.DrawTextBlob(GetTestTextBlob(1), 0, 0, paint);, false);
+  RUN_TESTS2(canvas.DrawText(DlTextSkia::Make(GetTestTextBlob(1)), 0, 0, paint);
+             , false);
+#if IMPELLER_SUPPORTS_RENDERING
+  RUN_TESTS2(
+      canvas.DrawText(DlTextImpeller::Make(GetTestTextFrame(1)), 0, 0, paint);
+      , false);
+#endif
   RUN_TESTS2(canvas.DrawShadow(kTestPath1, DlColor::kBlack(), 1.0, false, 1.0);
              , false);
 
@@ -1790,7 +1813,8 @@ TEST_F(DisplayListTest, FlutterSvgIssue661BoundsWereEmpty) {
                              {32.3f, 14.615f},    //
                              {32.3f, 19.34f});
   path_builder1.Close();
-  DlPath dl_path1 = DlPath(path_builder1, DlPathFillType::kNonZero);
+  path_builder1.SetFillType(DlPathFillType::kNonZero);
+  DlPath dl_path1 = path_builder1.TakePath();
 
   DlPathBuilder path_builder2;
   path_builder2.MoveTo({37.5f, 19.33f});
@@ -1803,7 +1827,8 @@ TEST_F(DisplayListTest, FlutterSvgIssue661BoundsWereEmpty) {
                              {37.495f, 11.756f},  //
                              {37.5f, 19.33f});
   path_builder2.Close();
-  DlPath dl_path2 = DlPath(path_builder2, DlPathFillType::kNonZero);
+  path_builder2.SetFillType(DlPathFillType::kNonZero);
+  DlPath dl_path2 = path_builder2.TakePath();
 
   DisplayListBuilder builder;
   DlPaint paint = DlPaint(DlColor::kWhite()).setAntiAlias(true);
@@ -1845,7 +1870,7 @@ TEST_F(DisplayListTest, FlutterSvgIssue661BoundsWereEmpty) {
   }
   sk_sp<DisplayList> display_list = builder.Build();
   // Prior to the fix, the bounds were empty.
-  EXPECT_FALSE(display_list->bounds().isEmpty());
+  EXPECT_FALSE(display_list->GetBounds().IsEmpty());
   // These are just inside and outside of the expected bounds, but
   // testing float values can be flaky wrt minor changes in the bounds
   // calculations. If these lines have to be revised too often as the DL
@@ -1861,7 +1886,7 @@ TEST_F(DisplayListTest, FlutterSvgIssue661BoundsWereEmpty) {
   EXPECT_EQ(DlIRect::RoundOut(display_list->GetBounds()),
             DlIRect::MakeWH(100, 100));
   EXPECT_EQ(display_list->op_count(), 19u);
-  EXPECT_EQ(display_list->bytes(), sizeof(DisplayList) + 392u);
+  EXPECT_EQ(display_list->bytes(), sizeof(DisplayList) + 400u);
   EXPECT_EQ(display_list->total_depth(), 3u);
 }
 
@@ -3436,12 +3461,12 @@ TEST_F(DisplayListTest, DrawUnorderedRoundRectPathCCW) {
 
 TEST_F(DisplayListTest, NopOperationsOmittedFromRecords) {
   auto run_tests = [](const std::string& name,
-                      void init(DisplayListBuilder & builder, DlPaint & paint),
+                      void init(DisplayListBuilder& builder, DlPaint& paint),
                       uint32_t expected_op_count = 0u,
                       uint32_t expected_total_depth = 0u) {
     auto run_one_test =
         [init](const std::string& name,
-               void build(DisplayListBuilder & builder, DlPaint & paint),
+               void build(DisplayListBuilder& builder, DlPaint& paint),
                uint32_t expected_op_count = 0u,
                uint32_t expected_total_depth = 0u) {
           DisplayListBuilder builder;
@@ -3454,7 +3479,7 @@ TEST_F(DisplayListTest, NopOperationsOmittedFromRecords) {
           }
           ASSERT_EQ(list->op_count(), expected_op_count) << name;
           EXPECT_EQ(list->total_depth(), expected_total_depth) << name;
-          ASSERT_TRUE(list->bounds().isEmpty()) << name;
+          ASSERT_TRUE(list->GetBounds().IsEmpty()) << name;
         };
     run_one_test(
         name + " DrawColor",
@@ -3513,7 +3538,11 @@ TEST_F(DisplayListTest, NopOperationsOmittedFromRecords) {
           builder.DrawAtlas(kTestImage1, xforms, rects, nullptr, 2,
                             DlBlendMode::kSrcOver, DlImageSampling::kLinear,
                             nullptr, &paint);
-          builder.DrawTextBlob(GetTestTextBlob(1), 10, 10, paint);
+          builder.DrawText(DlTextSkia::Make(GetTestTextBlob(1)), 10, 10, paint);
+#if IMPELLER_SUPPORTS_RENDERING
+          builder.DrawText(DlTextImpeller::Make(GetTestTextFrame(1)), 10, 10,
+                           paint);
+#endif
 
           // Dst mode eliminates most rendering ops except for
           // the following two, so we'll prune those manually...
@@ -4512,7 +4541,7 @@ TEST_F(DisplayListTest, DrawDisplayListForwardsBackdropFlag) {
 #define CLIP_EXPECTOR(name) ClipExpector name(__FILE__, __LINE__)
 
 struct ClipExpectation {
-  std::variant<DlRect, DlRoundRect, DlPath> shape;
+  std::variant<DlRect, DlRoundRect, DlRoundSuperellipse, DlPath> shape;
   bool is_oval;
   DlClipOp clip_op;
   bool is_aa;
@@ -4524,6 +4553,8 @@ struct ClipExpectation {
       case 1:
         return "DlRoundRect";
       case 2:
+        return "DlRoundSuperellipse";
+      case 3:
         return "DlPath";
       default:
         return "Unknown";
@@ -4632,6 +4663,11 @@ class ClipExpector : public virtual DlOpReceiver,
                      bool is_aa) override {
     check(rrect, clip_op, is_aa);
   }
+  void clipRoundSuperellipse(const DlRoundSuperellipse& rse,
+                             DlClipOp clip_op,
+                             bool is_aa) override {
+    check(rse, clip_op, is_aa);
+  }
   void clipPath(const DlPath& path, DlClipOp clip_op, bool is_aa) override {
     check(path, clip_op, is_aa);
   }
@@ -4641,7 +4677,10 @@ class ClipExpector : public virtual DlOpReceiver,
   std::vector<ClipExpectation> clip_expectations_;
 
   template <typename T>
-  void check(T shape, DlClipOp clip_op, bool is_aa, bool is_oval = false) {
+  void check(const T& shape,
+             DlClipOp clip_op,
+             bool is_aa,
+             bool is_oval = false) {
     ASSERT_LT(index_, clip_expectations_.size())
         << label() << std::endl
         << "extra clip shape = " << shape << (is_oval ? " (oval)" : "");
@@ -4870,7 +4909,7 @@ TEST_F(DisplayListTest, ClipPathNonCulling) {
   path_builder.LineTo({1000.0f, 0.0f});
   path_builder.LineTo({0.0f, 1000.0f});
   path_builder.Close();
-  DlPath path = DlPath(path_builder);
+  DlPath path = path_builder.TakePath();
 
   // Double checking that the path does indeed contain the clip. But,
   // sadly, the Builder will not check paths for coverage to this level
@@ -5054,6 +5093,117 @@ TEST_F(DisplayListTest, DrawOvalRRectPromoteToDrawOval) {
   ASSERT_TRUE(DisplayListsEQ_Verbose(dl, expect_dl));
 }
 
+// DrawDiffRoundRect with an equivalent RoundRect draws the RoundRect.
+TEST_F(DisplayListTest, DrawDiffRoundRectPromoteToDrawRoundRect) {
+  DlRect outer_rect = DlRect::MakeLTRB(10.0f, 10.0f, 110.0f, 110.0f);
+  DlRoundingRadii outer_radii = {.top_left = DlSize(5.0f),
+                                 .top_right = DlSize(10.0f),
+                                 .bottom_left = DlSize(20.0f),
+                                 .bottom_right = DlSize(50.0f)};
+  DlRoundRect outer_rrect = DlRoundRect::MakeRectRadii(outer_rect, outer_radii);
+
+  DlScalar inner_inset = 5.0f;
+  DlRect inner_rect = outer_rect.Expand(-inner_inset);
+  DlRoundingRadii inner_radii = {
+      .top_left = DlSize(outer_radii.top_left.width - inner_inset),
+      .top_right = DlSize(outer_radii.top_right.width - inner_inset),
+      .bottom_left = DlSize(outer_radii.bottom_left.width - inner_inset),
+      .bottom_right = DlSize(outer_radii.bottom_right.width - inner_inset)};
+  DlRoundRect inner_rrect = DlRoundRect::MakeRectRadii(inner_rect, inner_radii);
+
+  DlPaint paint = DlPaint().setDrawStyle(DlDrawStyle::kFill);
+
+  DisplayListBuilder builder;
+  builder.DrawDiffRoundRect(outer_rrect, inner_rrect, paint);
+  auto dl = builder.Build();
+
+  EXPECT_EQ(CountOps(dl, DisplayListOpType::kDrawDiffRoundRect), 0);
+  EXPECT_EQ(CountOps(dl, DisplayListOpType::kDrawRoundRect), 1);
+
+  DlScalar expected_stroke_width = inner_inset;
+  DlScalar half_width = expected_stroke_width * 0.5f;
+  DlRoundRect expected_round_rect = DlRoundRect::MakeRectRadii(
+      inner_rect.Expand(half_width),
+      {.top_left = DlSize(inner_radii.top_left.width + half_width),
+       .top_right = DlSize(inner_radii.top_right.width + half_width),
+       .bottom_left = DlSize(inner_radii.bottom_left.width + half_width),
+       .bottom_right = DlSize(inner_radii.bottom_right.width + half_width)});
+  DlPaint expected_paint = DlPaint()
+                               .setDrawStyle(DlDrawStyle::kStroke)
+                               .setStrokeWidth(expected_stroke_width);
+
+  DisplayListBuilder expected;
+  expected.DrawRoundRect(expected_round_rect, expected_paint);
+  auto expect_dl = expected.Build();
+
+  ASSERT_TRUE(DisplayListsEQ_Verbose(dl, expect_dl));
+}
+
+// DrawDiffRoundRect with stroked paint does not have an equivalent RoundRect,
+// and draws the DiffRoundRect.
+TEST_F(DisplayListTest, DrawStrokedDiffRoundRectDoesNotPromoteToDrawRoundRect) {
+  // All values match the above
+  // `DrawDiffRoundRectPromoteToDrawRoundRect` test, except with a stroke paint.
+  DlRect outer_rect = DlRect::MakeLTRB(10.0f, 10.0f, 110.0f, 110.0f);
+  DlRoundingRadii outer_radii = {.top_left = DlSize(5.0f),
+                                 .top_right = DlSize(10.0f),
+                                 .bottom_left = DlSize(20.0f),
+                                 .bottom_right = DlSize(50.0f)};
+  DlRoundRect outer_rrect = DlRoundRect::MakeRectRadii(outer_rect, outer_radii);
+
+  DlScalar inner_inset = 5.0f;
+  DlRect inner_rect = outer_rect.Expand(-inner_inset);
+  DlRoundingRadii inner_radii = {
+      .top_left = DlSize(outer_radii.top_left.width - inner_inset),
+      .top_right = DlSize(outer_radii.top_right.width - inner_inset),
+      .bottom_left = DlSize(outer_radii.bottom_left.width - inner_inset),
+      .bottom_right = DlSize(outer_radii.bottom_right.width - inner_inset)};
+  DlRoundRect inner_rrect = DlRoundRect::MakeRectRadii(inner_rect, inner_radii);
+
+  DlPaint paint = DlPaint().setDrawStyle(DlDrawStyle::kStroke);
+
+  DisplayListBuilder builder;
+  builder.DrawDiffRoundRect(outer_rrect, inner_rrect, paint);
+  auto dl = builder.Build();
+
+  EXPECT_EQ(CountOps(dl, DisplayListOpType::kDrawDiffRoundRect), 1);
+  EXPECT_EQ(CountOps(dl, DisplayListOpType::kDrawRoundRect), 0);
+}
+
+// DrawDiffRoundRect with unequal side widths does not have an equivalent
+// RoundRect, and draws the DiffRoundRect.
+TEST_F(DisplayListTest,
+       DrawDiffRoundRectWithUnequalSidesDoesNotPromoteToDrawRoundRect) {
+  // All values match the above
+  // `DrawDiffRoundRectPromoteToDrawRoundRect` test, except the inner rect is
+  // inset by a different amount vertically and horizontally.
+  DlRect outer_rect = DlRect::MakeLTRB(10.0f, 10.0f, 110.0f, 110.0f);
+  DlRoundingRadii outer_radii = {.top_left = DlSize(5.0f),
+                                 .top_right = DlSize(10.0f),
+                                 .bottom_left = DlSize(20.0f),
+                                 .bottom_right = DlSize(50.0f)};
+  DlRoundRect outer_rrect = DlRoundRect::MakeRectRadii(outer_rect, outer_radii);
+
+  DlScalar inner_inset_x = 5.0f;
+  DlScalar inner_inset_y = 4.0f;
+  DlRect inner_rect = outer_rect.Expand(-inner_inset_x, -inner_inset_y);
+  DlRoundingRadii inner_radii = {
+      .top_left = DlSize(outer_radii.top_left.width - inner_inset_x),
+      .top_right = DlSize(outer_radii.top_right.width - inner_inset_x),
+      .bottom_left = DlSize(outer_radii.bottom_left.width - inner_inset_x),
+      .bottom_right = DlSize(outer_radii.bottom_right.width - inner_inset_x)};
+  DlRoundRect inner_rrect = DlRoundRect::MakeRectRadii(inner_rect, inner_radii);
+
+  DlPaint paint = DlPaint().setDrawStyle(DlDrawStyle::kFill);
+
+  DisplayListBuilder builder;
+  builder.DrawDiffRoundRect(outer_rrect, inner_rrect, paint);
+  auto dl = builder.Build();
+
+  EXPECT_EQ(CountOps(dl, DisplayListOpType::kDrawDiffRoundRect), 1);
+  EXPECT_EQ(CountOps(dl, DisplayListOpType::kDrawRoundRect), 0);
+}
+
 TEST_F(DisplayListTest, DrawRectPathPromoteToDrawRect) {
   DlRect rect = DlRect::MakeLTRB(10.0f, 10.0f, 20.0f, 20.0f);
 
@@ -5065,9 +5215,78 @@ TEST_F(DisplayListTest, DrawRectPathPromoteToDrawRect) {
   expected.DrawRect(rect, DlPaint());
   auto expect_dl = expected.Build();
 
-  // Support for this will be re-added soon, until then verify that we
-  // do not promote.
-  ASSERT_TRUE(DisplayListsNE_Verbose(dl, expect_dl));
+  ASSERT_TRUE(DisplayListsEQ_Verbose(dl, expect_dl));
+}
+
+TEST_F(DisplayListTest, DrawFilledRectangularLinesPromoteToDrawRect) {
+  DlRect rect = DlRect::MakeLTRB(10.0f, 10.0f, 20.0f, 20.0f);
+
+  // Unclosed set of lines forming 3 sides of a rectangle.
+  DlPath path = DlPathBuilder()
+                    .MoveTo(rect.GetLeftBottom())
+                    .LineTo(rect.GetLeftTop())
+                    .LineTo(rect.GetRightTop())
+                    .LineTo(rect.GetRightBottom())
+                    .TakePath();
+  DlPaint paint = DlPaint().setDrawStyle(DlDrawStyle::kFill);
+
+  DisplayListBuilder builder;
+  builder.DrawPath(path, paint);
+  auto dl = builder.Build();
+
+  DisplayListBuilder expected;
+  expected.DrawRect(rect, paint);
+  auto expect_dl = expected.Build();
+
+  ASSERT_TRUE(DisplayListsEQ_Verbose(dl, expect_dl));
+}
+
+TEST_F(DisplayListTest,
+       DrawStrokedUnclosedRectangularLinesDoesNotPromoteToDrawRect) {
+  DlRect rect = DlRect::MakeLTRB(10.0f, 10.0f, 20.0f, 20.0f);
+
+  // Unclosed set of lines forming 3 sides of a rectangle.
+  DlPath path = DlPathBuilder()
+                    .MoveTo(rect.GetLeftBottom())
+                    .LineTo(rect.GetLeftTop())
+                    .LineTo(rect.GetRightTop())
+                    .LineTo(rect.GetRightBottom())
+                    .TakePath();
+  DlPaint paint = DlPaint().setDrawStyle(DlDrawStyle::kStroke);
+
+  DisplayListBuilder builder;
+  builder.DrawPath(path, paint);
+  auto dl = builder.Build();
+
+  DisplayListBuilder rect_dl_builder;
+  rect_dl_builder.DrawRect(rect, paint);
+  auto rect_dl = rect_dl_builder.Build();
+
+  ASSERT_TRUE(DisplayListsNE_Verbose(dl, rect_dl));
+}
+
+TEST_F(DisplayListTest, DrawStrokedRectangularLinesPromoteToDrawRect) {
+  DlRect rect = DlRect::MakeLTRB(10.0f, 10.0f, 20.0f, 20.0f);
+
+  // Closed set of lines forming a full rectangle.
+  DlPath path = DlPathBuilder()
+                    .MoveTo(rect.GetLeftBottom())
+                    .LineTo(rect.GetLeftTop())
+                    .LineTo(rect.GetRightTop())
+                    .LineTo(rect.GetRightBottom())
+                    .Close()
+                    .TakePath();
+  DlPaint paint = DlPaint().setDrawStyle(DlDrawStyle::kStroke);
+
+  DisplayListBuilder builder;
+  builder.DrawPath(path, paint);
+  auto dl = builder.Build();
+
+  DisplayListBuilder expected;
+  expected.DrawRect(rect, paint);
+  auto expect_dl = expected.Build();
+
+  ASSERT_TRUE(DisplayListsEQ_Verbose(dl, expect_dl));
 }
 
 TEST_F(DisplayListTest, DrawOvalPathPromoteToDrawOval) {
@@ -5081,9 +5300,7 @@ TEST_F(DisplayListTest, DrawOvalPathPromoteToDrawOval) {
   expected.DrawOval(rect, DlPaint());
   auto expect_dl = expected.Build();
 
-  // Support for this will be re-added soon, until then verify that we
-  // do not promote.
-  ASSERT_TRUE(DisplayListsNE_Verbose(dl, expect_dl));
+  ASSERT_TRUE(DisplayListsEQ_Verbose(dl, expect_dl));
 }
 
 TEST_F(DisplayListTest, DrawRRectPathPromoteToDrawRoundRect) {
@@ -5098,12 +5315,31 @@ TEST_F(DisplayListTest, DrawRRectPathPromoteToDrawRoundRect) {
   expected.DrawRoundRect(rrect, DlPaint());
   auto expect_dl = expected.Build();
 
-  // Support for this will be re-added soon, until then verify that we
-  // do not promote.
-  ASSERT_TRUE(DisplayListsNE_Verbose(dl, expect_dl));
+  ASSERT_TRUE(DisplayListsEQ_Verbose(dl, expect_dl));
 }
 
-TEST_F(DisplayListTest, DrawRectRoundRectPathPromoteToDrawRect) {
+TEST_F(DisplayListTest, DrawRRectPathUnequalRadiiPromoteToDrawRoundRect) {
+  DlRect rect = DlRect::MakeLTRB(10.0f, 10.0f, 20.0f, 20.0f);
+  DlRoundRect rrect =
+      DlRoundRect::MakeRectRadii(rect, {
+                                           DlSize(0.0f, 0.0f),  // top_left
+                                           DlSize(2.0f, 2.0f),  // top_right
+                                           DlSize(4.0f, 4.0f),  // bottom_right
+                                           DlSize(3.0f, 5.0f),  // bottom_left
+                                       });
+
+  DisplayListBuilder builder;
+  builder.DrawPath(DlPath::MakeRoundRect(rrect), DlPaint());
+  auto dl = builder.Build();
+
+  DisplayListBuilder expected;
+  expected.DrawRoundRect(rrect, DlPaint());
+  auto expect_dl = expected.Build();
+
+  ASSERT_TRUE(DisplayListsEQ_Verbose(dl, expect_dl));
+}
+
+TEST_F(DisplayListTest, DrawRRectPathPromoteToDrawRect) {
   DlRect rect = DlRect::MakeLTRB(10.0f, 10.0f, 20.0f, 20.0f);
   DlRoundRect rrect = DlRoundRect::MakeRect(rect);
 
@@ -5115,9 +5351,22 @@ TEST_F(DisplayListTest, DrawRectRoundRectPathPromoteToDrawRect) {
   expected.DrawRect(rect, DlPaint());
   auto expect_dl = expected.Build();
 
-  // Support for this will be re-added soon, until then verify that we
-  // do not promote.
-  ASSERT_TRUE(DisplayListsNE_Verbose(dl, expect_dl));
+  ASSERT_TRUE(DisplayListsEQ_Verbose(dl, expect_dl));
+}
+
+TEST_F(DisplayListTest, DrawLinePathPromoteToDrawLine) {
+  DlPoint start = DlPoint::MakeXY(10.0f, 10.0f);
+  DlPoint end = DlPoint::MakeXY(20.0f, 20.0f);
+
+  DisplayListBuilder builder;
+  builder.DrawPath(DlPath::MakeLine(start, end), DlPaint());
+  auto dl = builder.Build();
+
+  DisplayListBuilder expected;
+  expected.DrawLine(start, end, DlPaint());
+  auto expect_dl = expected.Build();
+
+  ASSERT_TRUE(DisplayListsEQ_Verbose(dl, expect_dl));
 }
 
 TEST_F(DisplayListTest, DrawOvalRRectPathPromoteToDrawOval) {
@@ -5132,9 +5381,7 @@ TEST_F(DisplayListTest, DrawOvalRRectPathPromoteToDrawOval) {
   expected.DrawOval(rect, DlPaint());
   auto expect_dl = expected.Build();
 
-  // Support for this will be re-added soon, until then verify that we
-  // do not promote.
-  ASSERT_TRUE(DisplayListsNE_Verbose(dl, expect_dl));
+  ASSERT_TRUE(DisplayListsEQ_Verbose(dl, expect_dl));
 }
 
 TEST_F(DisplayListTest, ClipRectRRectPromoteToClipRect) {
@@ -5241,7 +5488,6 @@ TEST_F(DisplayListTest, ClipRectRRectPathPromoteToClipRect) {
   DlRoundRect clip_rrect = DlRoundRect::MakeRect(clip_rect);
   DlRect draw_rect = clip_rect.Expand(2.0f, 2.0f);
   DlPath clip_path = DlPath::MakeRoundRect(clip_rrect);
-  ASSERT_TRUE(clip_path.IsRoundRect());
 
   DisplayListBuilder builder;
   builder.ClipPath(clip_path, DlClipOp::kIntersect, false);
@@ -5262,7 +5508,6 @@ TEST_F(DisplayListTest, ClipOvalRRectPathPromoteToClipOval) {
   DlRoundRect clip_rrect = DlRoundRect::MakeOval(clip_rect);
   DlRect draw_rect = clip_rect.Expand(2.0f, 2.0f);
   DlPath clip_path = DlPath::MakeRoundRect(clip_rrect);
-  ASSERT_TRUE(clip_path.IsRoundRect());
 
   DisplayListBuilder builder;
   builder.ClipPath(clip_path, DlClipOp::kIntersect, false);
@@ -5478,29 +5723,33 @@ TEST_F(DisplayListTest, BoundedRenderOpsDoNotReportUnbounded) {
     ASSERT_LT(blob->bounds().width(), draw_rect.GetWidth());
     ASSERT_LT(blob->bounds().height(), draw_rect.GetHeight());
 
+    auto text = DlTextSkia::Make(blob);
     // Draw once at upper left and again at lower right to fill the bounds.
-    builder.DrawTextBlob(blob, draw_rect.GetLeft() - blob->bounds().left(),
-                         draw_rect.GetTop() - blob->bounds().top(), DlPaint());
-    builder.DrawTextBlob(blob, draw_rect.GetRight() - blob->bounds().right(),
-                         draw_rect.GetBottom() - blob->bounds().bottom(),
-                         DlPaint());
+    builder.DrawText(text, draw_rect.GetLeft() - blob->bounds().left(),
+                     draw_rect.GetTop() - blob->bounds().top(), DlPaint());
+    builder.DrawText(text, draw_rect.GetRight() - blob->bounds().right(),
+                     draw_rect.GetBottom() - blob->bounds().bottom(),
+                     DlPaint());
   });
 
+#if IMPELLER_SUPPORTS_RENDERING
   test_bounded("DrawTextFrame", [](DlCanvas& builder) {
     auto blob = GetTestTextBlob("Hello");
-    auto frame = impeller::MakeTextFrameFromTextBlobSkia(blob);
 
     // Make sure the blob fits within the draw_rect bounds.
     ASSERT_LT(blob->bounds().width(), draw_rect.GetWidth());
     ASSERT_LT(blob->bounds().height(), draw_rect.GetHeight());
 
+    auto text = DlTextImpeller::MakeFromBlob(blob);
+
     // Draw once at upper left and again at lower right to fill the bounds.
-    builder.DrawTextFrame(frame, draw_rect.GetLeft() - blob->bounds().left(),
-                          draw_rect.GetTop() - blob->bounds().top(), DlPaint());
-    builder.DrawTextFrame(frame, draw_rect.GetRight() - blob->bounds().right(),
-                          draw_rect.GetBottom() - blob->bounds().bottom(),
-                          DlPaint());
+    builder.DrawText(text, draw_rect.GetLeft() - blob->bounds().left(),
+                     draw_rect.GetTop() - blob->bounds().top(), DlPaint());
+    builder.DrawText(text, draw_rect.GetRight() - blob->bounds().right(),
+                     draw_rect.GetBottom() - blob->bounds().bottom(),
+                     DlPaint());
   });
+#endif
 
   test_bounded("DrawBoundedDisplayList", [](DlCanvas& builder) {
     DisplayListBuilder nested_builder(root_cull);
@@ -5906,6 +6155,67 @@ TEST_F(DisplayListTest, DisplayListDetectsRuntimeEffect) {
     });
     display_list->Dispatch(expector);
   }
+}
+
+namespace {
+typedef void BuilderTransformer(DisplayListBuilder& builder);
+
+sk_sp<DisplayList> TestSaveLayerWithMatrix(BuilderTransformer transform) {
+  const DlScalar xoffset = 50;
+  const DlScalar yoffset = 50;
+  const DlScalar sigma = 10.0;
+
+  DisplayListBuilder builder;
+
+  const auto blur_filter =
+      DlImageFilter::MakeBlur(sigma, sigma, DlTileMode::kClamp);
+
+  builder.Translate(xoffset, yoffset);
+  transform(builder);
+
+  const DlPaint paint;
+  builder.DrawImage(kTestImage1, DlPoint(100.0, 100.0),
+                    DlImageSampling::kNearestNeighbor, &paint);
+
+  DlPaint save_paint;
+  save_paint.setBlendMode(DlBlendMode::kSrc);
+  builder.SaveLayer(std::nullopt, &save_paint, blur_filter.get());
+  builder.Restore();
+
+  return builder.Build();
+}
+}  // namespace
+
+TEST_F(DisplayListTest, SaveLayerWithValidScaleDoesNotCrash) {
+  EXPECT_NE(TestSaveLayerWithMatrix([](DisplayListBuilder& builder) {
+              builder.Scale(0.7, 0.7);
+              EXPECT_TRUE(builder.GetMatrix().IsInvertible());
+            }),
+            nullptr);
+}
+
+TEST_F(DisplayListTest, SaveLayerWithZeroXScaleDoesNotCrash) {
+  EXPECT_NE(TestSaveLayerWithMatrix([](DisplayListBuilder& builder) {
+              builder.Scale(0.0, 0.7);
+              EXPECT_FALSE(builder.GetMatrix().IsInvertible());
+            }),
+            nullptr);
+}
+
+TEST_F(DisplayListTest, SaveLayerWithZeroYScaleDoesNotCrash) {
+  EXPECT_NE(TestSaveLayerWithMatrix([](DisplayListBuilder& builder) {
+              builder.Scale(0.7, 0.0);
+              EXPECT_FALSE(builder.GetMatrix().IsInvertible());
+            }),
+            nullptr);
+}
+
+TEST_F(DisplayListTest, SaveLayerWithLinearSkewDoesNotCrash) {
+  EXPECT_NE(TestSaveLayerWithMatrix([](DisplayListBuilder& builder) {
+              builder.Skew(1.0f, 1.0f);
+              EXPECT_FALSE(builder.GetMatrix().IsInvertible());
+            }),
+            nullptr);
 }
 
 }  // namespace testing

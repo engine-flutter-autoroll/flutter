@@ -3,7 +3,7 @@
 // found in the LICENSE file.
 
 #import "flutter/shell/platform/darwin/common/framework/Source/FlutterBinaryMessengerRelay.h"
-#import "flutter/shell/platform/darwin/ios/framework/Source/FlutterEngine_Test.h"
+#import "flutter/shell/platform/darwin/ios/framework/Source/FlutterEngine+Test.h"
 #import "flutter/shell/platform/darwin/ios/framework/Source/FlutterTextInputPlugin.h"
 
 #import <OCMock/OCMock.h>
@@ -22,7 +22,9 @@ FLUTTER_ASSERT_ARC
 
 @interface FlutterTextInputView ()
 @property(nonatomic, copy) NSString* autofillId;
+@property(nonatomic, assign) BOOL preventCursorDismissWhenResignFirstResponder;
 - (void)setEditableTransform:(NSArray*)matrix;
+- (void)setText:(nullable NSString*)text;
 - (void)setTextInputClient:(int)client;
 - (void)setTextInputState:(NSDictionary*)state;
 - (void)setMarkedRect:(CGRect)markedRect;
@@ -30,6 +32,12 @@ FLUTTER_ASSERT_ARC
 - (BOOL)isVisibleToAutofill;
 - (id<FlutterTextInputDelegate>)textInputDelegate;
 - (void)configureWithDictionary:(NSDictionary*)configuration;
+- (void)handleSearchWebAction;
+- (void)handleLookUpAction;
+- (void)handleShareAction;
+- (BOOL)becomeFirstResponderFromFramework;
+- (BOOL)resignFirstResponderFromFramework;
+- (void)handleTranslateAction;
 @end
 
 @interface FlutterTextInputViewSpy : FlutterTextInputView
@@ -66,6 +74,8 @@ FLUTTER_ASSERT_ARC
 @property(nonatomic, readonly) UIView* keyboardView;
 @property(nonatomic, assign) UIView* cachedFirstResponder;
 @property(nonatomic, readonly) CGRect keyboardRect;
+@property(nonatomic, readonly) BOOL pendingAutofillRemoval;
+@property(nonatomic, readonly) BOOL pendingInputViewRemoval;
 @property(nonatomic, readonly)
     NSMutableDictionary<NSString*, FlutterTextInputView*>* autofillContext;
 
@@ -79,6 +89,57 @@ FLUTTER_ASSERT_ARC
 - (void)showKeyboardAndRemoveScreenshot;
 
 @end
+
+namespace flutter {
+namespace {
+class MockPlatformViewDelegate : public PlatformView::Delegate {
+ public:
+  void OnPlatformViewCreated(std::unique_ptr<Surface> surface) override {}
+  void OnPlatformViewCreatedDeferred(PlatformView::SurfaceFactory surface_factory) override {}
+  void OnPlatformViewDestroyed() override {}
+  void OnPlatformViewScheduleFrame() override {}
+  void OnPlatformViewAddView(int64_t view_id,
+                             const ViewportMetrics& viewport_metrics,
+                             AddViewCallback callback) override {}
+  void OnPlatformViewRemoveView(int64_t view_id, RemoveViewCallback callback) override {}
+  void OnPlatformViewSendViewFocusEvent(const ViewFocusEvent& event) override {};
+  void OnPlatformViewSetNextFrameCallback(const fml::closure& closure) override {}
+  void OnPlatformViewSetViewportMetrics(int64_t view_id, const ViewportMetrics& metrics) override {}
+  const flutter::Settings& OnPlatformViewGetSettings() const override { return settings_; }
+  void OnPlatformViewDispatchPlatformMessage(std::unique_ptr<PlatformMessage> message) override {}
+  void OnPlatformViewDispatchPointerDataPacket(std::unique_ptr<PointerDataPacket> packet) override {
+  }
+  HitTestResponse OnPlatformViewHitTest(int64_t view_id, const flutter::PointData offset) override {
+    return {.has_platform_view = false};
+  }
+  void OnPlatformViewDispatchSemanticsAction(int64_t view_id,
+                                             int32_t node_id,
+                                             SemanticsAction action,
+                                             fml::MallocMapping args) override {}
+  void OnPlatformViewSetSemanticsEnabled(bool enabled) override {}
+  void OnPlatformViewSetAccessibilityFeatures(int32_t flags) override {}
+  void OnPlatformViewRegisterTexture(std::shared_ptr<Texture> texture) override {}
+  void OnPlatformViewUnregisterTexture(int64_t texture_id) override {}
+  void OnPlatformViewMarkTextureFrameAvailable(int64_t texture_id) override {}
+
+  void LoadDartDeferredLibrary(intptr_t loading_unit_id,
+                               std::unique_ptr<const fml::Mapping> snapshot_data,
+                               std::unique_ptr<const fml::Mapping> snapshot_instructions) override {
+  }
+  void LoadDartDeferredLibraryError(intptr_t loading_unit_id,
+                                    const std::string error_message,
+                                    bool transient) override {}
+  void UpdateAssetResolverByType(std::unique_ptr<flutter::AssetResolver> updated_asset_resolver,
+                                 flutter::AssetResolver::AssetResolverType type) override {}
+  std::shared_ptr<fml::BasicTaskRunner> OnPlatformViewGetShutdownSafeIOTaskRunner() const override {
+    return nullptr;
+  }
+
+  flutter::Settings settings_;
+};
+
+}  // namespace
+}  // namespace flutter
 
 @interface FlutterTextInputPluginTest : XCTestCase
 @end
@@ -121,6 +182,14 @@ FLUTTER_ASSERT_ARC
       [FlutterMethodCall methodCallWithMethodName:@"TextInput.setClient"
                                         arguments:@[ [NSNumber numberWithInt:clientId], config ]];
   [textInputPlugin handleMethodCall:setClientCall
+                             result:^(id _Nullable result){
+                             }];
+}
+
+- (void)setClientClear {
+  FlutterMethodCall* clearClientCall =
+      [FlutterMethodCall methodCallWithMethodName:@"TextInput.clearClient" arguments:@[]];
+  [textInputPlugin handleMethodCall:clearClientCall
                              result:^(id _Nullable result){
                              }];
 }
@@ -530,6 +599,36 @@ FLUTTER_ASSERT_ARC
   XCTAssertEqual(substring.length, 0ul);
 }
 
+- (void)testInsertTextReplacesEntireMarkedRangeForDeadKeySequence {
+  // Regression test for https://github.com/flutter/flutter/issues/59541#issuecomment-4617810595.
+  NSDictionary* config = self.mutableTemplateCopy;
+  [self setClientId:123 configuration:config];
+  NSArray<FlutterTextInputView*>* inputFields = self.installedInputViews;
+  FlutterTextInputView* inputView = inputFields[0];
+
+  [inputView setMarkedText:@"´" selectedRange:NSMakeRange(1, 0)];
+  [inputView insertText:@"Á"];
+
+  UITextRange* range = [inputView textRangeFromPosition:inputView.beginningOfDocument
+                                             toPosition:inputView.endOfDocument];
+  NSString* substring = [inputView textInRange:range];
+  XCTAssertEqualObjects(substring, @"Á");
+}
+
+- (void)testSetTextReplacesEntireDocumentRegardlessOfSelection {
+  FlutterTextInputView* inputView = [[FlutterTextInputView alloc] initWithOwner:textInputPlugin];
+  [inputView insertText:@"previous"];
+  inputView.selectedTextRange = [FlutterTextRange rangeWithNSRange:NSMakeRange(2, 2)];
+  FlutterTextInputView* mockInputView = OCMPartialMock(inputView);
+
+  [inputView setText:@"123456"];
+
+  OCMVerify([mockInputView replaceRange:[OCMArg checkWithBlock:^BOOL(FlutterTextRange* range) {
+                             return NSEqualRanges(range.range, NSMakeRange(0, 8));
+                           }]
+                               withText:@"123456"]);
+}
+
 - (void)testTextInRangeAcceptsNSNotFoundLocationGracefully {
   NSDictionary* config = self.mutableTemplateCopy;
   [self setClientId:123 configuration:config];
@@ -579,6 +678,22 @@ FLUTTER_ASSERT_ARC
   [inputView insertText:@"aaaa"];
 
   XCTAssertTrue([inputView canPerformAction:@selector(selectAll:) withSender:nil]);
+}
+
+- (void)testCanPerformActionCaptureTextFromCamera {
+  if (@available(iOS 15.0, *)) {
+    NSDictionary* config = self.mutableTemplateCopy;
+    [self setClientId:123 configuration:config];
+    NSArray<FlutterTextInputView*>* inputFields = self.installedInputViews;
+    FlutterTextInputView* inputView = inputFields[0];
+
+    [inputView becomeFirstResponder];
+    XCTAssertTrue([inputView canPerformAction:@selector(captureTextFromCamera:) withSender:nil]);
+
+    [inputView insertText:@"test"];
+    [inputView selectAll:nil];
+    XCTAssertTrue([inputView canPerformAction:@selector(captureTextFromCamera:) withSender:nil]);
+  }
 }
 
 - (void)testDeletingBackward {
@@ -793,6 +908,40 @@ FLUTTER_ASSERT_ARC
                                              withEvent:[OCMArg isNotNil]]);
 }
 
+- (void)testHotRestart {
+  flutter::MockPlatformViewDelegate mock_platform_view_delegate;
+  auto thread = std::make_unique<fml::Thread>("TextInputHotRestart");
+  auto thread_task_runner = thread->GetTaskRunner();
+  flutter::TaskRunners runners(/*label=*/self.name.UTF8String,
+                               /*platform=*/thread_task_runner,
+                               /*raster=*/thread_task_runner,
+                               /*ui=*/thread_task_runner,
+                               /*io=*/thread_task_runner);
+  id mockFlutterView = OCMClassMock([FlutterView class]);
+  id mockFlutterTextInputPlugin = OCMClassMock([FlutterTextInputPlugin class]);
+  id mockFlutterViewController = OCMClassMock([FlutterViewController class]);
+  OCMStub([mockFlutterViewController viewIfLoaded]).andReturn(mockFlutterView);
+  OCMStub([mockFlutterViewController textInputPlugin]).andReturn(mockFlutterTextInputPlugin);
+
+  fml::AutoResetWaitableEvent latch;
+  thread_task_runner->PostTask([&] {
+    auto platform_view = std::make_unique<flutter::PlatformViewIOS>(
+        /*delegate=*/mock_platform_view_delegate,
+        /*platform_views_controller=*/nil,
+        /*task_runners=*/runners,
+        /*is_gpu_disabled_sync_switch=*/std::make_shared<fml::SyncSwitch>());
+
+    platform_view->SetOwnerViewController(mockFlutterViewController);
+
+    OCMExpect([mockFlutterTextInputPlugin reset]);
+    platform_view->OnPreEngineRestart();
+    OCMVerifyAll(mockFlutterView);
+
+    latch.Signal();
+  });
+  latch.Wait();
+}
+
 - (void)testUpdateSecureTextEntry {
   NSDictionary* config = self.mutableTemplateCopy;
   [config setValue:@"YES" forKey:@"obscureText"];
@@ -854,6 +1003,33 @@ FLUTTER_ASSERT_ARC
   XCTAssertEqual(inputView.spellCheckingType, UITextSpellCheckingTypeNo);
 }
 
+- (void)testEnableInlinePredictionFromConfiguration API_AVAILABLE(ios(17.0)) {
+  FlutterTextInputView* inputView = [[FlutterTextInputView alloc] initWithOwner:textInputPlugin];
+  NSMutableDictionary* config = self.mutableTemplateCopy;
+
+  // Template does not include enableInlinePrediction -> disabled.
+  [inputView configureWithDictionary:config];
+  XCTAssertEqual(inputView.inlinePredictionType, UITextInlinePredictionTypeNo);
+
+  [config setValue:@NO forKey:@"enableInlinePrediction"];
+  [inputView configureWithDictionary:config];
+  XCTAssertEqual(inputView.inlinePredictionType, UITextInlinePredictionTypeNo);
+
+  [config setValue:@YES forKey:@"enableInlinePrediction"];
+  [inputView configureWithDictionary:config];
+  XCTAssertEqual(inputView.inlinePredictionType, UITextInlinePredictionTypeYes);
+
+  // Explicit nil / missing key -> disabled.
+  [config removeObjectForKey:@"enableInlinePrediction"];
+  [inputView configureWithDictionary:config];
+  XCTAssertEqual(inputView.inlinePredictionType, UITextInlinePredictionTypeNo);
+
+  // Key present with NSNull (e.g. framework sent null) -> disabled.
+  [config setValue:[NSNull null] forKey:@"enableInlinePrediction"];
+  [inputView configureWithDictionary:config];
+  XCTAssertEqual(inputView.inlinePredictionType, UITextInlinePredictionTypeNo);
+}
+
 - (void)testReplaceTestLocalAdjustSelectionAndMarkedTextRange {
   FlutterTextInputView* inputView = [[FlutterTextInputView alloc] initWithOwner:textInputPlugin];
   [inputView setMarkedText:@"test text" selectedRange:NSMakeRange(0, 5)];
@@ -873,6 +1049,21 @@ FLUTTER_ASSERT_ARC
   XCTAssertEqual(inputView.markedTextRange, nil);
 }
 
+- (void)testFlutterTextInputViewIsNotClearWhenKeyboardShowAndHide {
+  // Regression test for https://github.com/flutter/flutter/issues/172250.
+  FlutterTextInputView* inputView = [[FlutterTextInputView alloc] initWithOwner:textInputPlugin];
+  [inputView setMarkedText:@"test text" selectedRange:NSMakeRange(0, 5)];
+  XCTAssertEqualObjects(inputView.text, @"test text");
+
+  // Showing keyboard does not trigger clearing of marked text.
+  [self setTextInputShow];
+  XCTAssertEqualObjects(inputView.text, @"test text");
+
+  // Hiding keyboard does not trigger clearing of marked text.
+  [self setTextInputHide];
+  XCTAssertEqualObjects(inputView.text, @"test text");
+}
+
 - (void)testFlutterTextInputViewOnlyRespondsToInsertionPointColorBelowIOS17 {
   FlutterTextInputView* inputView = [[FlutterTextInputView alloc] initWithOwner:textInputPlugin];
   // [UITextInputTraits insertionPointColor] is non-public API, so @selector(insertionPointColor)
@@ -884,6 +1075,31 @@ FLUTTER_ASSERT_ARC
   } else {
     XCTAssertTrue(respondsToInsertionPointColor);
   }
+}
+
+- (void)testSetAttributedMarkedTextSelectedRange API_AVAILABLE(ios(17.0)) {
+  FlutterTextInputView* inputView = [[FlutterTextInputView alloc] initWithOwner:textInputPlugin];
+  NSAttributedString* attributedText =
+      [[NSAttributedString alloc] initWithString:@"inline prediction"
+                                      attributes:@{
+                                        NSForegroundColorAttributeName : [UIColor grayColor],
+                                      }];
+  [inputView setAttributedMarkedText:attributedText selectedRange:NSMakeRange(0, 7)];
+
+  XCTAssertEqualObjects(inputView.text, @"inline prediction");
+  NSRange selectedRange = ((FlutterTextRange*)inputView.selectedTextRange).range;
+  XCTAssertEqual(selectedRange.location, 0ul);
+  XCTAssertEqual(selectedRange.length, 7ul);
+  FlutterTextRange* markedRange = (FlutterTextRange*)inputView.markedTextRange;
+  XCTAssertNotNil(markedRange);
+  XCTAssertEqual(markedRange.range.location, 0ul);
+  // Marked range length must match the attributed string length (17 for "inline prediction").
+  XCTAssertEqual(markedRange.range.length, 17ul);
+
+  // Nil attributed string should behave like empty string.
+  [inputView setAttributedMarkedText:nil selectedRange:NSMakeRange(0, 0)];
+  XCTAssertEqualObjects(inputView.text, @"");
+  XCTAssertNil(inputView.markedTextRange);
 }
 
 #pragma mark - TextEditingDelta tests
@@ -1518,40 +1734,263 @@ FLUTTER_ASSERT_ARC
                                }]]);
 }
 
+- (void)testRestoringPlatformFirstResponderNotifiesFrameworkOnce {
+  FlutterTextInputView* inputView = [[FlutterTextInputView alloc] initWithOwner:textInputPlugin];
+  [UIApplication.sharedApplication.keyWindow addSubview:inputView];
+  [inputView setTextInputClient:123];
+
+  XCTAssertTrue([inputView becomeFirstResponderFromFramework]);
+  OCMVerify(never(), [engine flutterTextInputView:inputView
+                         didRestoreFirstResponderWithTextInputClient:123
+                                                              result:[OCMArg any]]);
+
+  XCTAssertTrue([inputView resignFirstResponder]);
+  OCMVerify(times(1), [engine flutterTextInputView:inputView
+                          didResignFirstResponderWithTextInputClient:123]);
+  OCMVerify(never(), [engine flutterTextInputView:inputView
+                         didRestoreFirstResponderWithTextInputClient:123
+                                                              result:[OCMArg any]]);
+  XCTAssertTrue([inputView becomeFirstResponder]);
+  OCMVerify(times(1), [engine flutterTextInputView:inputView
+                          didRestoreFirstResponderWithTextInputClient:123
+                                                               result:[OCMArg any]]);
+
+  XCTAssertTrue([inputView becomeFirstResponder]);
+  OCMVerify(times(1), [engine flutterTextInputView:inputView
+                          didRestoreFirstResponderWithTextInputClient:123
+                                                               result:[OCMArg any]]);
+
+  XCTAssertTrue([inputView resignFirstResponder]);
+  OCMVerify(times(2), [engine flutterTextInputView:inputView
+                          didResignFirstResponderWithTextInputClient:123]);
+  OCMVerify(times(1), [engine flutterTextInputView:inputView
+                          didRestoreFirstResponderWithTextInputClient:123
+                                                               result:[OCMArg any]]);
+  XCTAssertTrue([inputView becomeFirstResponder]);
+  OCMVerify(times(2), [engine flutterTextInputView:inputView
+                          didRestoreFirstResponderWithTextInputClient:123
+                                                               result:[OCMArg any]]);
+
+  [inputView resignFirstResponderFromFramework];
+  [inputView removeFromSuperview];
+}
+
+- (void)testFrameworkResponderChangesCancelPendingFocusRestore {
+  FlutterTextInputView* inputView = [[FlutterTextInputView alloc] initWithOwner:textInputPlugin];
+  [UIApplication.sharedApplication.keyWindow addSubview:inputView];
+  [inputView setTextInputClient:123];
+
+  XCTAssertTrue([inputView becomeFirstResponderFromFramework]);
+  XCTAssertTrue([inputView resignFirstResponderFromFramework]);
+  XCTAssertTrue([inputView becomeFirstResponder]);
+
+  XCTAssertTrue([inputView resignFirstResponder]);
+  XCTAssertTrue([inputView becomeFirstResponderFromFramework]);
+
+  OCMVerify(never(), [engine flutterTextInputView:inputView
+                         didRestoreFirstResponderWithTextInputClient:123
+                                                              result:[OCMArg any]]);
+
+  [inputView resignFirstResponderFromFramework];
+  [inputView removeFromSuperview];
+}
+
+- (void)testInteractiveKeyboardResignDoesNotArmFocusRestore {
+  FlutterTextInputView* inputView = [[FlutterTextInputView alloc] initWithOwner:textInputPlugin];
+  [UIApplication.sharedApplication.keyWindow addSubview:inputView];
+  [inputView setTextInputClient:123];
+
+  XCTAssertTrue([inputView becomeFirstResponderFromFramework]);
+  inputView.preventCursorDismissWhenResignFirstResponder = YES;
+  XCTAssertTrue([inputView resignFirstResponder]);
+  inputView.preventCursorDismissWhenResignFirstResponder = NO;
+  XCTAssertTrue([inputView becomeFirstResponder]);
+
+  OCMVerify(never(), [engine flutterTextInputView:inputView
+                         didResignFirstResponderWithTextInputClient:123]);
+  OCMVerify(never(), [engine flutterTextInputView:inputView
+                         didRestoreFirstResponderWithTextInputClient:123
+                                                              result:[OCMArg any]]);
+
+  [inputView resignFirstResponderFromFramework];
+  [inputView removeFromSuperview];
+}
+
+- (void)testChangingClientCancelsPendingFocusRestore {
+  FlutterTextInputView* inputView = [[FlutterTextInputView alloc] initWithOwner:textInputPlugin];
+  [UIApplication.sharedApplication.keyWindow addSubview:inputView];
+  [inputView setTextInputClient:123];
+
+  XCTAssertTrue([inputView becomeFirstResponderFromFramework]);
+  XCTAssertTrue([inputView resignFirstResponder]);
+  [inputView setTextInputClient:456];
+  XCTAssertTrue([inputView becomeFirstResponder]);
+
+  OCMVerify(never(), [engine flutterTextInputView:inputView
+                         didRestoreFirstResponderWithTextInputClient:123
+                                                              result:[OCMArg any]]);
+  OCMVerify(never(), [engine flutterTextInputView:inputView
+                         didRestoreFirstResponderWithTextInputClient:456
+                                                              result:[OCMArg any]]);
+
+  [inputView resignFirstResponderFromFramework];
+  [inputView removeFromSuperview];
+}
+
+- (void)testResettingSameClientCancelsPendingFocusRestore {
+  FlutterTextInputView* inputView = [[FlutterTextInputView alloc] initWithOwner:textInputPlugin];
+  [UIApplication.sharedApplication.keyWindow addSubview:inputView];
+  [inputView setTextInputClient:123];
+
+  XCTAssertTrue([inputView becomeFirstResponderFromFramework]);
+  XCTAssertTrue([inputView resignFirstResponder]);
+  [inputView setTextInputClient:123];
+  XCTAssertTrue([inputView becomeFirstResponder]);
+
+  OCMVerify(never(), [engine flutterTextInputView:inputView
+                         didRestoreFirstResponderWithTextInputClient:123
+                                                              result:[OCMArg any]]);
+
+  [inputView resignFirstResponderFromFramework];
+  [inputView removeFromSuperview];
+}
+
+// Resigns and restores the first responder of |inputView| (client 123) from the platform side, and
+// returns the callback that delivers the framework's reply to the resulting focus restore
+// notification.
+- (FlutterResult)restorePlatformFirstResponderOfInputView:(FlutterTextInputView*)inputView {
+  __block FlutterResult restoreResult;
+  OCMStub([engine flutterTextInputView:inputView
+              didRestoreFirstResponderWithTextInputClient:123
+                                                   result:[OCMArg any]])
+      .andDo(^(NSInvocation* invocation) {
+        __unsafe_unretained FlutterResult resultUnsafe;
+        [invocation getArgument:&resultUnsafe atIndex:4];
+        restoreResult = resultUnsafe;
+      });
+
+  XCTAssertTrue([inputView becomeFirstResponderFromFramework]);
+  XCTAssertTrue([inputView resignFirstResponder]);
+  XCTAssertTrue([inputView becomeFirstResponder]);
+  XCTAssertNotNil(restoreResult);
+  return restoreResult;
+}
+
+- (void)testDeclinedFocusRestoreResignsFirstResponder {
+  FlutterTextInputView* inputView = [[FlutterTextInputView alloc] initWithOwner:textInputPlugin];
+  [UIApplication.sharedApplication.keyWindow addSubview:inputView];
+  [inputView setTextInputClient:123];
+
+  FlutterResult restoreResult = [self restorePlatformFirstResponderOfInputView:inputView];
+  restoreResult(@NO);
+
+  XCTAssertFalse(inputView.isFirstResponder);
+  OCMVerify(times(2), [engine flutterTextInputView:inputView
+                          didResignFirstResponderWithTextInputClient:123]);
+
+  // The resign goes through the framework path, so a later restore does not notify again.
+  XCTAssertTrue([inputView becomeFirstResponder]);
+  OCMVerify(times(1), [engine flutterTextInputView:inputView
+                          didRestoreFirstResponderWithTextInputClient:123
+                                                               result:[OCMArg any]]);
+
+  [inputView resignFirstResponderFromFramework];
+  [inputView removeFromSuperview];
+}
+
+- (void)testAcceptedFocusRestoreKeepsFirstResponder {
+  FlutterTextInputView* inputView = [[FlutterTextInputView alloc] initWithOwner:textInputPlugin];
+  [UIApplication.sharedApplication.keyWindow addSubview:inputView];
+  [inputView setTextInputClient:123];
+
+  FlutterResult restoreResult = [self restorePlatformFirstResponderOfInputView:inputView];
+  restoreResult(@YES);
+
+  XCTAssertTrue(inputView.isFirstResponder);
+  OCMVerify(times(1), [engine flutterTextInputView:inputView
+                          didResignFirstResponderWithTextInputClient:123]);
+
+  [inputView resignFirstResponderFromFramework];
+  [inputView removeFromSuperview];
+}
+
+- (void)testFailedFocusRestoreReplyResignsFirstResponder {
+  FlutterTextInputView* inputView = [[FlutterTextInputView alloc] initWithOwner:textInputPlugin];
+  [UIApplication.sharedApplication.keyWindow addSubview:inputView];
+  [inputView setTextInputClient:123];
+
+  FlutterResult restoreResult = [self restorePlatformFirstResponderOfInputView:inputView];
+  restoreResult([FlutterError errorWithCode:@"error" message:nil details:nil]);
+
+  XCTAssertFalse(inputView.isFirstResponder);
+
+  [inputView removeFromSuperview];
+}
+
+- (void)testChangingClientIgnoresPendingFocusRestoreReply {
+  FlutterTextInputView* inputView = [[FlutterTextInputView alloc] initWithOwner:textInputPlugin];
+  [UIApplication.sharedApplication.keyWindow addSubview:inputView];
+  [inputView setTextInputClient:123];
+
+  FlutterResult restoreResult = [self restorePlatformFirstResponderOfInputView:inputView];
+  [inputView setTextInputClient:456];
+  restoreResult(@NO);
+
+  XCTAssertTrue(inputView.isFirstResponder);
+
+  [inputView resignFirstResponderFromFramework];
+  [inputView removeFromSuperview];
+}
+
+- (void)testPluginUsesFrameworkResponderChangesForExplicitTextInputMethods {
+  [self setClientId:123 configuration:self.mutableTemplateCopy];
+  id mockInputView = OCMPartialMock(textInputPlugin.activeView);
+  OCMStub([mockInputView becomeFirstResponderFromFramework]).andReturn(YES);
+  OCMStub([mockInputView resignFirstResponderFromFramework]).andReturn(YES);
+
+  [self setTextInputShow];
+  OCMVerify(times(1), [mockInputView becomeFirstResponderFromFramework]);
+
+  [self setTextInputHide];
+  OCMVerify(times(1), [mockInputView resignFirstResponderFromFramework]);
+
+  FlutterMethodCall* finishAutofillContextCall =
+      [FlutterMethodCall methodCallWithMethodName:@"TextInput.finishAutofillContext" arguments:@NO];
+  [textInputPlugin handleMethodCall:finishAutofillContextCall
+                             result:^(id _Nullable result){
+                             }];
+
+  OCMVerify(times(2), [mockInputView resignFirstResponderFromFramework]);
+  [mockInputView stopMocking];
+}
+
 - (void)testInputViewsHasNonNilInputDelegate {
-  if (@available(iOS 13.0, *)) {
-    FlutterTextInputView* inputView = [[FlutterTextInputView alloc] initWithOwner:textInputPlugin];
-    [UIApplication.sharedApplication.keyWindow addSubview:inputView];
+  FlutterTextInputView* inputView = [[FlutterTextInputView alloc] initWithOwner:textInputPlugin];
+  [UIApplication.sharedApplication.keyWindow addSubview:inputView];
 
-    [inputView setTextInputClient:123];
-    [inputView reloadInputViews];
-    [inputView becomeFirstResponder];
-    NSAssert(inputView.isFirstResponder, @"inputView is not first responder");
-    inputView.inputDelegate = nil;
+  [inputView setTextInputClient:123];
+  [inputView reloadInputViews];
+  [inputView becomeFirstResponder];
+  NSAssert(inputView.isFirstResponder, @"inputView is not first responder");
+  inputView.inputDelegate = nil;
 
-    FlutterTextInputView* mockInputView = OCMPartialMock(inputView);
-    [mockInputView setTextInputState:@{
-      @"text" : @"COMPOSING",
-      @"composingBase" : @1,
-      @"composingExtent" : @3
-    }];
-    OCMVerify([mockInputView setInputDelegate:[OCMArg isNotNil]]);
-    [inputView removeFromSuperview];
-  }
+  FlutterTextInputView* mockInputView = OCMPartialMock(inputView);
+  [mockInputView
+      setTextInputState:@{@"text" : @"COMPOSING", @"composingBase" : @1, @"composingExtent" : @3}];
+  OCMVerify([mockInputView setInputDelegate:[OCMArg isNotNil]]);
+  [inputView removeFromSuperview];
 }
 
 - (void)testInputViewsDoNotHaveUITextInteractions {
-  if (@available(iOS 13.0, *)) {
-    FlutterTextInputView* inputView = [[FlutterTextInputView alloc] initWithOwner:textInputPlugin];
-    BOOL hasTextInteraction = NO;
-    for (id interaction in inputView.interactions) {
-      hasTextInteraction = [interaction isKindOfClass:[UITextInteraction class]];
-      if (hasTextInteraction) {
-        break;
-      }
+  FlutterTextInputView* inputView = [[FlutterTextInputView alloc] initWithOwner:textInputPlugin];
+  BOOL hasTextInteraction = NO;
+  for (id interaction in inputView.interactions) {
+    hasTextInteraction = [interaction isKindOfClass:[UITextInteraction class]];
+    if (hasTextInteraction) {
+      break;
     }
-    XCTAssertFalse(hasTextInteraction);
   }
+  XCTAssertFalse(hasTextInteraction);
 }
 
 #pragma mark - UITextInput methods - Tests
@@ -2582,6 +3021,140 @@ FLUTTER_ASSERT_ARC
                                  withTag:@"field2"]);
 }
 
+- (void)testAutofillContextPersistsAfterClearClient {
+  NSMutableDictionary* field1 = self.mutableTemplateCopy;
+  [field1 setValue:@{
+    @"uniqueIdentifier" : @"field1",
+    @"hints" : @[ @"username" ],
+    @"editingValue" : @{@"text" : @""}
+  }
+            forKey:@"autofill"];
+
+  NSMutableDictionary* field2 = self.mutablePasswordTemplateCopy;
+  [field2 setValue:@{
+    @"uniqueIdentifier" : @"field2",
+    @"hints" : @[ @"password" ],
+    @"editingValue" : @{@"text" : @""}
+  }
+            forKey:@"autofill"];
+
+  NSMutableDictionary* config = [field1 mutableCopy];
+  [config setValue:@[ field1, field2 ] forKey:@"fields"];
+
+  // Verify initial state.
+  [self setClientId:123 configuration:config];
+  XCTAssertEqual(textInputPlugin.autofillContext.count, 2ul);
+  XCTAssertFalse(textInputPlugin.pendingAutofillRemoval);
+
+  // Retain autofill context.
+  [self setClientClear];
+  XCTAssertEqual(textInputPlugin.autofillContext.count, 2ul);
+  XCTAssertTrue(textInputPlugin.pendingAutofillRemoval);
+
+  // Consume autofill context.
+  [self commitAutofillContextAndVerify];
+  XCTAssertEqual(textInputPlugin.autofillContext.count, 0ul);
+  XCTAssertFalse(textInputPlugin.pendingAutofillRemoval);
+}
+
+- (void)testSetClientResetsPendingAutofillRemoval {
+  // When autofill context exists and clearClient sets pendingAutofillRemoval,
+  // a subsequent setClient should reset the flag because a new client is
+  // connecting and the deferred removal is no longer needed.
+  NSMutableDictionary* field = self.mutablePasswordTemplateCopy;
+  [field setValue:@{
+    @"uniqueIdentifier" : @"field1",
+    @"hints" : @[ @"password" ],
+    @"editingValue" : @{@"text" : @""}
+  }
+           forKey:@"autofill"];
+  [field setValue:@[ field ] forKey:@"fields"];
+
+  // Set up autofill context.
+  [self setClientId:123 configuration:field];
+  XCTAssertGreaterThan(textInputPlugin.autofillContext.count, 0ul);
+
+  // clearClient with autofill context sets pendingAutofillRemoval.
+  [self setClientClear];
+  XCTAssertTrue(textInputPlugin.pendingAutofillRemoval);
+
+  // A new setClient resets the pending autofill removal flag.
+  [self setClientId:456 configuration:self.mutableTemplateCopy];
+  XCTAssertFalse(textInputPlugin.pendingAutofillRemoval);
+  XCTAssertFalse(textInputPlugin.pendingInputViewRemoval);
+}
+
+- (void)testPendingInputViewRemovalAfterClearClient {
+  // When autofillContext is empty and the view is first responder,
+  // clearClient should set pendingInputViewRemoval,
+  // and hideTextInput should consume it.
+  NSDictionary* config = self.mutableTemplateCopy;
+
+  // Verify initial state.
+  [self setClientId:123 configuration:config];
+  XCTAssertEqual(textInputPlugin.autofillContext.count, 0ul);
+  XCTAssertFalse(textInputPlugin.pendingInputViewRemoval);
+
+  // Stub isFirstResponder to simulate the view being first responder.
+  // In the test environment, becomeFirstResponder does not work.
+  id mockActiveView = OCMPartialMock(textInputPlugin.activeView);
+  OCMStub([mockActiveView isFirstResponder]).andReturn(YES);
+
+  // clearClient with no autofill context sets pendingInputViewRemoval.
+  [self setClientClear];
+  XCTAssertTrue(textInputPlugin.pendingInputViewRemoval);
+  XCTAssertFalse(textInputPlugin.pendingAutofillRemoval);
+
+  // hideTextInput consumes the flag and removes the view.
+  [self setTextInputHide];
+  XCTAssertFalse(textInputPlugin.pendingInputViewRemoval);
+  XCTAssertNil(textInputPlugin.activeView.superview);
+}
+
+- (void)testHideBeforeClearClientRemovesViewImmediately {
+  // When hideTextInput is called before clearTextInputClient,
+  // the view is no longer first responder. clearClient should
+  // remove the view immediately since no keyboard dismiss animation is needed.
+  NSDictionary* config = self.mutableTemplateCopy;
+
+  [self setClientId:123 configuration:config];
+  [self setTextInputShow];
+  XCTAssertNotNil(textInputPlugin.activeView.superview);
+
+  // Hide first: resignFirstResponder, but no removeFromSuperview.
+  [self setTextInputHide];
+  XCTAssertNotNil(textInputPlugin.activeView.superview);
+
+  // clearClient after hide: view is not first responder,
+  // so removeFromSuperview should happen immediately.
+  [self setClientClear];
+  XCTAssertFalse(textInputPlugin.pendingInputViewRemoval);
+  XCTAssertNil(textInputPlugin.activeView.superview);
+}
+
+- (void)testSetClientResetsPendingInputViewRemoval {
+  // When clearClient sets pendingInputViewRemoval (no autofill, first responder),
+  // a subsequent setClient should reset the flag because a new client is
+  // connecting and the deferred removal is no longer needed.
+  NSDictionary* config = self.mutableTemplateCopy;
+
+  // Field 1: setClient → show → clearClient (sets pendingInputViewRemoval).
+  [self setClientId:123 configuration:config];
+  [self setTextInputShow];
+
+  // Stub isFirstResponder to simulate the view being first responder.
+  // In the test environment, becomeFirstResponder does not work.
+  id mockActiveView = OCMPartialMock(textInputPlugin.activeView);
+  OCMStub([mockActiveView isFirstResponder]).andReturn(YES);
+
+  [self setClientClear];
+  XCTAssertTrue(textInputPlugin.pendingInputViewRemoval);
+
+  // Field 2: setClient resets the stale flag.
+  [self setClientId:456 configuration:config];
+  XCTAssertFalse(textInputPlugin.pendingInputViewRemoval);
+}
+
 - (void)testPasswordAutofillHack {
   NSDictionary* config = self.mutableTemplateCopy;
   [config setValue:@"YES" forKey:@"obscureText"];
@@ -2718,21 +3291,55 @@ FLUTTER_ASSERT_ARC
   XCTAssertNil(textInputPlugin.activeView.textInputDelegate);
 }
 
+- (void)testAutoFillDoesNotTriggerOnShowAndHideKeyboard {
+  // Regression test for https://github.com/flutter/flutter/issues/145681.
+  NSMutableDictionary* configuration = self.mutableTemplateCopy;
+  [configuration setValue:@{
+    @"uniqueIdentifier" : @"field1",
+    @"hints" : @[ UITextContentTypePassword ],
+    @"editingValue" : @{@"text" : @""}
+  }
+                   forKey:@"autofill"];
+  [configuration setValue:@[ [configuration copy] ] forKey:@"fields"];
+  [self setClientId:123 configuration:configuration];
+
+  [self setTextInputShow];
+  XCTAssertEqual(self.viewsVisibleToAutofill.count, 1ul);
+
+  // Hiding keyboard does not trigger showing autofill prompt.
+  [self setTextInputHide];
+  XCTAssertEqual(self.viewsVisibleToAutofill.count, 1ul);
+
+  [self commitAutofillContextAndVerify];
+}
+
 #pragma mark - Accessibility - Tests
 
-- (void)testUITextInputAccessibilityNotHiddenWhenShowed {
+- (void)testUITextInputAccessibilityNotHiddenWhenKeyboardIsShownAndHidden {
   [self setClientId:123 configuration:self.mutableTemplateCopy];
 
-  // Send show text input method call.
-  [self setTextInputShow];
   // Find all the FlutterTextInputViews we created.
   NSArray<FlutterTextInputView*>* inputFields = self.installedInputViews;
 
   // The input view should not be hidden.
   XCTAssertEqual([inputFields count], 1u);
 
+  // Send show text input method call.
+  [self setTextInputShow];
+
+  inputFields = self.installedInputViews;
+
+  XCTAssertEqual([inputFields count], 1u);
+
   // Send hide text input method call.
   [self setTextInputHide];
+
+  inputFields = self.installedInputViews;
+
+  XCTAssertEqual([inputFields count], 1u);
+
+  // Send clear text client method call.
+  [self setClientClear];
 
   inputFields = self.installedInputViews;
 
@@ -3014,7 +3621,280 @@ FLUTTER_ASSERT_ARC
   }
 }
 
+- (void)testEditMenu_shouldPresentEditMenuWithSuggestedItemsByDefaultIfNoFrameworkData {
+  if (@available(iOS 16.0, *)) {
+    FlutterTextInputPlugin* myInputPlugin =
+        [[FlutterTextInputPlugin alloc] initWithDelegate:OCMClassMock([FlutterEngine class])];
+    FlutterViewController* myViewController = [[FlutterViewController alloc] init];
+    myInputPlugin.viewController = myViewController;
+    [myViewController loadView];
+
+    FlutterMethodCall* setClientCall =
+        [FlutterMethodCall methodCallWithMethodName:@"TextInput.setClient"
+                                          arguments:@[ @(123), self.mutableTemplateCopy ]];
+    [myInputPlugin handleMethodCall:setClientCall
+                             result:^(id _Nullable result){
+                             }];
+
+    FlutterTextInputView* myInputView = myInputPlugin.activeView;
+
+    FlutterTextInputView* mockInputView = OCMPartialMock(myInputView);
+    OCMStub([mockInputView isFirstResponder]).andReturn(YES);
+
+    XCTestExpectation* expectation = [[XCTestExpectation alloc]
+        initWithDescription:@"presentEditMenuWithConfiguration must be called."];
+
+    id mockInteraction = OCMClassMock([UIEditMenuInteraction class]);
+    OCMStub([mockInputView editMenuInteraction]).andReturn(mockInteraction);
+    OCMStub([mockInteraction presentEditMenuWithConfiguration:[OCMArg any]])
+        .andDo(^(NSInvocation* invocation) {
+          [expectation fulfill];
+        });
+
+    myInputView.frame = CGRectMake(10, 20, 30, 40);
+    NSDictionary<NSString*, NSNumber*>* encodedTargetRect =
+        @{@"x" : @(100), @"y" : @(200), @"width" : @(300), @"height" : @(400)};
+    // No items provided from framework. Show the suggested items by default.
+    BOOL shownEditMenu = [myInputPlugin showEditMenu:@{@"targetRect" : encodedTargetRect}];
+    XCTAssertTrue(shownEditMenu, @"Should show edit menu with correct configuration.");
+    [self waitForExpectations:@[ expectation ] timeout:1.0];
+
+    UICommand* copyItem = [UICommand commandWithTitle:@"Copy"
+                                                image:nil
+                                               action:@selector(copy:)
+                                         propertyList:nil];
+    UICommand* pasteItem = [UICommand commandWithTitle:@"Paste"
+                                                 image:nil
+                                                action:@selector(paste:)
+                                          propertyList:nil];
+    NSArray<UICommand*>* suggestedActions = @[ copyItem, pasteItem ];
+
+    UIMenu* menu = [myInputView editMenuInteraction:mockInteraction
+                               menuForConfiguration:OCMClassMock([UIEditMenuConfiguration class])
+                                   suggestedActions:suggestedActions];
+    XCTAssertEqualObjects(menu.children, suggestedActions,
+                          @"Must show suggested items by default.");
+  }
+}
+
+- (void)testEditMenu_shouldPresentEditMenuWithCorectItemsAndCorrectOrderingForBasicEditingActions {
+  if (@available(iOS 16.0, *)) {
+    FlutterTextInputPlugin* myInputPlugin =
+        [[FlutterTextInputPlugin alloc] initWithDelegate:OCMClassMock([FlutterEngine class])];
+    FlutterViewController* myViewController = [[FlutterViewController alloc] init];
+    myInputPlugin.viewController = myViewController;
+    [myViewController loadView];
+
+    FlutterMethodCall* setClientCall =
+        [FlutterMethodCall methodCallWithMethodName:@"TextInput.setClient"
+                                          arguments:@[ @(123), self.mutableTemplateCopy ]];
+    [myInputPlugin handleMethodCall:setClientCall
+                             result:^(id _Nullable result){
+                             }];
+
+    FlutterTextInputView* myInputView = myInputPlugin.activeView;
+
+    FlutterTextInputView* mockInputView = OCMPartialMock(myInputView);
+    OCMStub([mockInputView isFirstResponder]).andReturn(YES);
+
+    XCTestExpectation* expectation = [[XCTestExpectation alloc]
+        initWithDescription:@"presentEditMenuWithConfiguration must be called."];
+
+    id mockInteraction = OCMClassMock([UIEditMenuInteraction class]);
+    OCMStub([mockInputView editMenuInteraction]).andReturn(mockInteraction);
+    OCMStub([mockInteraction presentEditMenuWithConfiguration:[OCMArg any]])
+        .andDo(^(NSInvocation* invocation) {
+          [expectation fulfill];
+        });
+
+    myInputView.frame = CGRectMake(10, 20, 30, 40);
+    NSDictionary<NSString*, NSNumber*>* encodedTargetRect =
+        @{@"x" : @(100), @"y" : @(200), @"width" : @(300), @"height" : @(400)};
+
+    NSArray<NSDictionary<NSString*, id>*>* encodedItems =
+        @[ @{@"type" : @"paste"}, @{@"type" : @"copy"} ];
+
+    BOOL shownEditMenu =
+        [myInputPlugin showEditMenu:@{@"targetRect" : encodedTargetRect, @"items" : encodedItems}];
+    XCTAssertTrue(shownEditMenu, @"Should show edit menu with correct configuration.");
+    [self waitForExpectations:@[ expectation ] timeout:1.0];
+
+    UICommand* copyItem = [UICommand commandWithTitle:@"Copy"
+                                                image:nil
+                                               action:@selector(copy:)
+                                         propertyList:nil];
+    UICommand* pasteItem = [UICommand commandWithTitle:@"Paste"
+                                                 image:nil
+                                                action:@selector(paste:)
+                                          propertyList:nil];
+    NSArray<UICommand*>* suggestedActions = @[ copyItem, pasteItem ];
+
+    UIMenu* menu = [myInputView editMenuInteraction:mockInteraction
+                               menuForConfiguration:OCMClassMock([UIEditMenuConfiguration class])
+                                   suggestedActions:suggestedActions];
+    // The item ordering should follow the encoded data sent from the framework.
+    NSArray<UICommand*>* expectedChildren = @[ pasteItem, copyItem ];
+    XCTAssertEqualObjects(menu.children, expectedChildren);
+  }
+}
+
+- (void)testEditMenu_shouldPresentEditMenuWithCorectItemsUnderNestedSubtreeForBasicEditingActions {
+  if (@available(iOS 16.0, *)) {
+    FlutterTextInputPlugin* myInputPlugin =
+        [[FlutterTextInputPlugin alloc] initWithDelegate:OCMClassMock([FlutterEngine class])];
+    FlutterViewController* myViewController = [[FlutterViewController alloc] init];
+    myInputPlugin.viewController = myViewController;
+    [myViewController loadView];
+
+    FlutterMethodCall* setClientCall =
+        [FlutterMethodCall methodCallWithMethodName:@"TextInput.setClient"
+                                          arguments:@[ @(123), self.mutableTemplateCopy ]];
+    [myInputPlugin handleMethodCall:setClientCall
+                             result:^(id _Nullable result){
+                             }];
+
+    FlutterTextInputView* myInputView = myInputPlugin.activeView;
+
+    FlutterTextInputView* mockInputView = OCMPartialMock(myInputView);
+    OCMStub([mockInputView isFirstResponder]).andReturn(YES);
+
+    XCTestExpectation* expectation = [[XCTestExpectation alloc]
+        initWithDescription:@"presentEditMenuWithConfiguration must be called."];
+
+    id mockInteraction = OCMClassMock([UIEditMenuInteraction class]);
+    OCMStub([mockInputView editMenuInteraction]).andReturn(mockInteraction);
+    OCMStub([mockInteraction presentEditMenuWithConfiguration:[OCMArg any]])
+        .andDo(^(NSInvocation* invocation) {
+          [expectation fulfill];
+        });
+
+    myInputView.frame = CGRectMake(10, 20, 30, 40);
+    NSDictionary<NSString*, NSNumber*>* encodedTargetRect =
+        @{@"x" : @(100), @"y" : @(200), @"width" : @(300), @"height" : @(400)};
+
+    NSArray<NSDictionary<NSString*, id>*>* encodedItems =
+        @[ @{@"type" : @"cut"}, @{@"type" : @"paste"}, @{@"type" : @"copy"} ];
+
+    BOOL shownEditMenu =
+        [myInputPlugin showEditMenu:@{@"targetRect" : encodedTargetRect, @"items" : encodedItems}];
+    XCTAssertTrue(shownEditMenu, @"Should show edit menu with correct configuration.");
+    [self waitForExpectations:@[ expectation ] timeout:1.0];
+
+    UICommand* copyItem = [UICommand commandWithTitle:@"Copy"
+                                                image:nil
+                                               action:@selector(copy:)
+                                         propertyList:nil];
+    UICommand* cutItem = [UICommand commandWithTitle:@"Cut"
+                                               image:nil
+                                              action:@selector(cut:)
+                                        propertyList:nil];
+    UICommand* pasteItem = [UICommand commandWithTitle:@"Paste"
+                                                 image:nil
+                                                action:@selector(paste:)
+                                          propertyList:nil];
+    /*
+    A more complex menu hierarchy for DFS:
+
+           menu
+        /   |   \
+     copy  menu  menu
+            |     \
+           paste   menu
+                    |
+                   cut
+    */
+    NSArray<UIMenuElement*>* suggestedActions = @[
+      copyItem, [UIMenu menuWithChildren:@[ pasteItem ]],
+      [UIMenu menuWithChildren:@[ [UIMenu menuWithChildren:@[ cutItem ]] ]]
+    ];
+
+    UIMenu* menu = [myInputView editMenuInteraction:mockInteraction
+                               menuForConfiguration:OCMClassMock([UIEditMenuConfiguration class])
+                                   suggestedActions:suggestedActions];
+    // The item ordering should follow the encoded data sent from the framework.
+    NSArray<UICommand*>* expectedActions = @[ cutItem, pasteItem, copyItem ];
+    XCTAssertEqualObjects(menu.children, expectedActions);
+  }
+}
+
+- (void)testEditMenu_shouldPresentEditMenuWithCorectItemsForMoreAdditionalItems {
+  if (@available(iOS 16.0, *)) {
+    FlutterTextInputPlugin* myInputPlugin =
+        [[FlutterTextInputPlugin alloc] initWithDelegate:OCMClassMock([FlutterEngine class])];
+    FlutterViewController* myViewController = [[FlutterViewController alloc] init];
+    myInputPlugin.viewController = myViewController;
+    [myViewController loadView];
+
+    FlutterMethodCall* setClientCall =
+        [FlutterMethodCall methodCallWithMethodName:@"TextInput.setClient"
+                                          arguments:@[ @(123), self.mutableTemplateCopy ]];
+    [myInputPlugin handleMethodCall:setClientCall
+                             result:^(id _Nullable result){
+                             }];
+
+    FlutterTextInputView* myInputView = myInputPlugin.activeView;
+
+    FlutterTextInputView* mockInputView = OCMPartialMock(myInputView);
+    OCMStub([mockInputView isFirstResponder]).andReturn(YES);
+
+    XCTestExpectation* expectation = [[XCTestExpectation alloc]
+        initWithDescription:@"presentEditMenuWithConfiguration must be called."];
+
+    id mockInteraction = OCMClassMock([UIEditMenuInteraction class]);
+    OCMStub([mockInputView editMenuInteraction]).andReturn(mockInteraction);
+    OCMStub([mockInteraction presentEditMenuWithConfiguration:[OCMArg any]])
+        .andDo(^(NSInvocation* invocation) {
+          [expectation fulfill];
+        });
+
+    myInputView.frame = CGRectMake(10, 20, 30, 40);
+    NSDictionary<NSString*, NSNumber*>* encodedTargetRect =
+        @{@"x" : @(100), @"y" : @(200), @"width" : @(300), @"height" : @(400)};
+
+    NSMutableArray<NSDictionary<NSString*, id>*>* encodedItems = [@[
+      @{@"type" : @"searchWeb", @"title" : @"Search Web"},
+      @{@"type" : @"lookUp", @"title" : @"Look Up"}, @{@"type" : @"share", @"title" : @"Share"}
+    ] mutableCopy];
+    if (@available(iOS 17.4, *)) {
+      [encodedItems addObject:@{@"type" : @"translate", @"title" : @"Translate"}];
+    }
+
+    BOOL shownEditMenu =
+        [myInputPlugin showEditMenu:@{@"targetRect" : encodedTargetRect, @"items" : encodedItems}];
+    XCTAssertTrue(shownEditMenu, @"Should show edit menu with correct configuration.");
+    [self waitForExpectations:@[ expectation ] timeout:1.0];
+
+    NSArray<UICommand*>* suggestedActions = @[
+      [UICommand commandWithTitle:@"copy" image:nil action:@selector(copy:) propertyList:nil],
+    ];
+
+    UIMenu* menu = [myInputView editMenuInteraction:mockInteraction
+                               menuForConfiguration:OCMClassMock([UIEditMenuConfiguration class])
+                                   suggestedActions:suggestedActions];
+    if (@available(iOS 17.4, *)) {
+      XCTAssert(menu.children.count == 4, @"There must be 4 menu items");
+    } else {
+      XCTAssert(menu.children.count == 3, @"There must be 3 menu items");
+    }
+
+    XCTAssert(((UICommand*)menu.children[0]).action == @selector(handleSearchWebAction),
+              @"Must create search web item in the tree.");
+    XCTAssert(((UICommand*)menu.children[1]).action == @selector(handleLookUpAction),
+              @"Must create look up item in the tree.");
+    XCTAssert(((UICommand*)menu.children[2]).action == @selector(handleShareAction),
+              @"Must create share item in the tree.");
+    if (@available(iOS 17.4, *)) {
+      XCTAssert(((UICommand*)menu.children[3]).action == @selector(handleTranslateAction),
+                @"Must create translate item in the tree.");
+    }
+  }
+}
+
 - (void)testInteractiveKeyboardAfterUserScrollWillResignFirstResponder {
+  if (@available(iOS 17.0, *)) {
+    XCTSkip(@"Interactive keyboard tests broken on iOS 17+ due to SDK bugs. See: "
+             "https://github.com/flutter/flutter/issues/183473");
+  }
   FlutterTextInputView* inputView = [[FlutterTextInputView alloc] initWithOwner:textInputPlugin];
   [UIApplication.sharedApplication.keyWindow addSubview:inputView];
 
@@ -3039,6 +3919,10 @@ FLUTTER_ASSERT_ARC
 }
 
 - (void)testInteractiveKeyboardAfterUserScrollToTopOfKeyboardWillTakeScreenshot {
+  if (@available(iOS 17.0, *)) {
+    XCTSkip(@"Interactive keyboard tests broken on iOS 17+ due to SDK bugs. See: "
+             "https://github.com/flutter/flutter/issues/183473");
+  }
   NSSet<UIScene*>* scenes = UIApplication.sharedApplication.connectedScenes;
   XCTAssertEqual(scenes.count, 1UL, @"There must only be 1 scene for test");
   UIScene* scene = scenes.anyObject;
@@ -3082,6 +3966,10 @@ FLUTTER_ASSERT_ARC
 }
 
 - (void)testInteractiveKeyboardScreenshotWillBeMovedDownAfterUserScroll {
+  if (@available(iOS 17.0, *)) {
+    XCTSkip(@"Interactive keyboard tests broken on iOS 17+ due to SDK bugs. See: "
+             "https://github.com/flutter/flutter/issues/183473");
+  }
   NSSet<UIScene*>* scenes = UIApplication.sharedApplication.connectedScenes;
   XCTAssertEqual(scenes.count, 1UL, @"There must only be 1 scene for test");
   UIScene* scene = scenes.anyObject;
@@ -3132,6 +4020,10 @@ FLUTTER_ASSERT_ARC
 }
 
 - (void)testInteractiveKeyboardScreenshotWillBeMovedToOrginalPositionAfterUserScroll {
+  if (@available(iOS 17.0, *)) {
+    XCTSkip(@"Interactive keyboard tests broken on iOS 17+ due to SDK bugs. See: "
+             "https://github.com/flutter/flutter/issues/183473");
+  }
   NSSet<UIScene*>* scenes = UIApplication.sharedApplication.connectedScenes;
   XCTAssertEqual(scenes.count, 1UL, @"There must only be 1 scene for test");
   UIScene* scene = scenes.anyObject;
@@ -3237,6 +4129,10 @@ FLUTTER_ASSERT_ARC
 }
 
 - (void)testInteractiveKeyboardDidResignFirstResponderDelegateisCalledAfterDismissedKeyboard {
+  if (@available(iOS 17.0, *)) {
+    XCTSkip(@"Interactive keyboard tests broken on iOS 17+ due to SDK bugs. See: "
+             "https://github.com/flutter/flutter/issues/183473");
+  }
   NSSet<UIScene*>* scenes = UIApplication.sharedApplication.connectedScenes;
   XCTAssertEqual(scenes.count, 1UL, @"There must only be 1 scene for test");
   UIScene* scene = scenes.anyObject;
@@ -3285,6 +4181,10 @@ FLUTTER_ASSERT_ARC
 }
 
 - (void)testInteractiveKeyboardScreenshotDismissedAfterPointerLiftedAboveMiddleYOfKeyboard {
+  if (@available(iOS 17.0, *)) {
+    XCTSkip(@"Interactive keyboard tests broken on iOS 17+ due to SDK bugs. See: "
+             "https://github.com/flutter/flutter/issues/183473");
+  }
   NSSet<UIScene*>* scenes = UIApplication.sharedApplication.connectedScenes;
   XCTAssertEqual(scenes.count, 1UL, @"There must only be 1 scene for test");
   UIScene* scene = scenes.anyObject;
@@ -3337,6 +4237,10 @@ FLUTTER_ASSERT_ARC
 }
 
 - (void)testInteractiveKeyboardKeyboardReappearsAfterPointerLiftedAboveMiddleYOfKeyboard {
+  if (@available(iOS 17.0, *)) {
+    XCTSkip(@"Interactive keyboard tests broken on iOS 17+ due to SDK bugs. See: "
+             "https://github.com/flutter/flutter/issues/183473");
+  }
   NSSet<UIScene*>* scenes = UIApplication.sharedApplication.connectedScenes;
   XCTAssertEqual(scenes.count, 1UL, @"There must only be 1 scene for test");
   UIScene* scene = scenes.anyObject;
@@ -3396,6 +4300,10 @@ FLUTTER_ASSERT_ARC
 }
 
 - (void)testInteractiveKeyboardKeyboardAnimatesToOriginalPositionalOnPointerUp {
+  if (@available(iOS 17.0, *)) {
+    XCTSkip(@"Interactive keyboard tests broken on iOS 17+ due to SDK bugs. See: "
+             "https://github.com/flutter/flutter/issues/183473");
+  }
   NSSet<UIScene*>* scenes = UIApplication.sharedApplication.connectedScenes;
   XCTAssertEqual(scenes.count, 1UL, @"There must only be 1 scene for test");
   UIScene* scene = scenes.anyObject;
@@ -3448,6 +4356,10 @@ FLUTTER_ASSERT_ARC
 }
 
 - (void)testInteractiveKeyboardKeyboardAnimatesToDismissalPositionalOnPointerUp {
+  if (@available(iOS 17.0, *)) {
+    XCTSkip(@"Interactive keyboard tests broken on iOS 17+ due to SDK bugs. See: "
+             "https://github.com/flutter/flutter/issues/183473");
+  }
   NSSet<UIScene*>* scenes = UIApplication.sharedApplication.connectedScenes;
   XCTAssertEqual(scenes.count, 1UL, @"There must only be 1 scene for test");
   UIScene* scene = scenes.anyObject;
@@ -3510,6 +4422,122 @@ FLUTTER_ASSERT_ARC
   XCTNSPredicateExpectation* expectation =
       [[XCTNSPredicateExpectation alloc] initWithPredicate:predicate object:nil];
   [self waitForExpectations:@[ expectation ] timeout:10.0];
+}
+
+- (void)testEditMenu_shouldCreateCustomMenuItemWithCorrectProperties {
+  if (@available(iOS 16.0, *)) {
+    FlutterTextInputPlugin* myInputPlugin =
+        [[FlutterTextInputPlugin alloc] initWithDelegate:OCMClassMock([FlutterEngine class])];
+    FlutterViewController* myViewController = [[FlutterViewController alloc] init];
+    myInputPlugin.viewController = myViewController;
+    [myViewController loadView];
+
+    FlutterMethodCall* setClientCall =
+        [FlutterMethodCall methodCallWithMethodName:@"TextInput.setClient"
+                                          arguments:@[ @(123), self.mutableTemplateCopy ]];
+    [myInputPlugin handleMethodCall:setClientCall
+                             result:^(id _Nullable result){
+                             }];
+
+    FlutterTextInputView* myInputView = myInputPlugin.activeView;
+    FlutterTextInputView* mockInputView = OCMPartialMock(myInputView);
+    OCMStub([mockInputView isFirstResponder]).andReturn(YES);
+
+    id mockInteraction = OCMClassMock([UIEditMenuInteraction class]);
+    OCMStub([mockInputView editMenuInteraction]).andReturn(mockInteraction);
+
+    NSDictionary<NSString*, NSNumber*>* encodedTargetRect =
+        @{@"x" : @(0), @"y" : @(0), @"width" : @(100), @"height" : @(50)};
+
+    NSArray<NSDictionary*>* encodedItems = @[
+      @{@"type" : @"custom", @"id" : @"custom-action-1", @"title" : @"Custom Action 1"},
+      @{@"type" : @"custom", @"id" : @"custom-action-2", @"title" : @"Custom Action 2"},
+    ];
+
+    BOOL shownEditMenu =
+        [myInputPlugin showEditMenu:@{@"targetRect" : encodedTargetRect, @"items" : encodedItems}];
+    XCTAssertTrue(shownEditMenu, @"Should show edit menu");
+
+    UIMenu* menu = [myInputView editMenuInteraction:mockInteraction
+                               menuForConfiguration:OCMClassMock([UIEditMenuConfiguration class])
+                                   suggestedActions:@[]];
+
+    XCTAssertEqual(menu.children.count, 2UL, @"Should create 2 custom menu items");
+    UIAction* firstAction = (UIAction*)menu.children[0];
+    UIAction* secondAction = (UIAction*)menu.children[1];
+    XCTAssertEqualObjects(firstAction.title, @"Custom Action 1",
+                          @"First action title should match");
+    XCTAssertEqualObjects(secondAction.title, @"Custom Action 2",
+                          @"Second action title should match");
+  }
+}
+
+- (void)testEditMenu_customActionShouldTriggerDelegateCallback {
+  if (@available(iOS 16.0, *)) {
+    id mockEngine = OCMClassMock([FlutterEngine class]);
+    id mockPlatformChannel = OCMClassMock([FlutterMethodChannel class]);
+    OCMStub([mockEngine platformChannel]).andReturn(mockPlatformChannel);
+
+    OCMStub([mockEngine flutterTextInputView:[OCMArg any]
+                performContextMenuCustomActionWithActionID:@"test-callback-id"
+                                           textInputClient:123])
+        .andDo((^(NSInvocation* invocation) {
+          [mockPlatformChannel invokeMethod:@"ContextMenu.onPerformCustomAction"
+                                  arguments:@[ @(123), @"test-callback-id" ]];
+        }));
+
+    FlutterTextInputPlugin* myInputPlugin =
+        [[FlutterTextInputPlugin alloc] initWithDelegate:mockEngine];
+    FlutterViewController* myViewController = [[FlutterViewController alloc] init];
+    myInputPlugin.viewController = myViewController;
+    [myViewController loadView];
+
+    FlutterMethodCall* setClientCall =
+        [FlutterMethodCall methodCallWithMethodName:@"TextInput.setClient"
+                                          arguments:@[ @(123), self.mutableTemplateCopy ]];
+    [myInputPlugin handleMethodCall:setClientCall
+                             result:^(id _Nullable result){
+                             }];
+
+    FlutterTextInputView* myInputView = myInputPlugin.activeView;
+    FlutterTextInputView* mockInputView = OCMPartialMock(myInputView);
+    OCMStub([mockInputView isFirstResponder]).andReturn(YES);
+    XCTestExpectation* expectation = [[XCTestExpectation alloc]
+        initWithDescription:@"Custom action delegate callback should be called"];
+    OCMStub(([mockPlatformChannel invokeMethod:@"ContextMenu.onPerformCustomAction"
+                                     arguments:@[ @(123), @"test-callback-id" ]]))
+        .andDo(^(NSInvocation* invocation) {
+          [expectation fulfill];
+        });
+    id mockInteraction = OCMClassMock([UIEditMenuInteraction class]);
+    OCMStub([mockInputView editMenuInteraction]).andReturn(mockInteraction);
+
+    NSDictionary<NSString*, NSNumber*>* encodedTargetRect =
+        @{@"x" : @(0), @"y" : @(0), @"width" : @(100), @"height" : @(50)};
+
+    NSArray<NSDictionary*>* encodedItems = @[
+      @{@"type" : @"custom", @"id" : @"test-callback-id", @"title" : @"Test Action"},
+    ];
+
+    BOOL shownEditMenu =
+        [myInputPlugin showEditMenu:@{@"targetRect" : encodedTargetRect, @"items" : encodedItems}];
+    XCTAssertTrue(shownEditMenu, @"Should show edit menu");
+
+    UIMenu* menu = [myInputView editMenuInteraction:mockInteraction
+                               menuForConfiguration:OCMClassMock([UIEditMenuConfiguration class])
+                                   suggestedActions:@[]];
+
+    XCTAssertEqual(menu.children.count, 1UL, @"Should have 1 custom menu item");
+    UIAction* customAction = (UIAction*)menu.children[0];
+    XCTAssertEqualObjects(customAction.title, @"Test Action", @"Action title should match");
+
+    [myInputView.textInputDelegate flutterTextInputView:myInputView
+             performContextMenuCustomActionWithActionID:@"test-callback-id"
+                                        textInputClient:123];
+
+    [self waitForExpectations:@[ expectation ] timeout:1.0];
+    OCMVerifyAll(mockPlatformChannel);
+  }
 }
 
 @end

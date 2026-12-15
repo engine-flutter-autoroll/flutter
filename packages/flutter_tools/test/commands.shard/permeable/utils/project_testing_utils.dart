@@ -7,10 +7,16 @@ import 'dart:convert';
 import 'package:flutter_tools/src/artifacts.dart';
 import 'package:flutter_tools/src/base/file_system.dart';
 import 'package:flutter_tools/src/base/io.dart';
-import 'package:flutter_tools/src/globals.dart' as globals;
+import 'package:flutter_tools/src/base/logger.dart';
+import 'package:flutter_tools/src/base/platform.dart';
+import 'package:flutter_tools/src/base/signals.dart';
+import 'package:flutter_tools/src/cache.dart';
 import 'package:process/process.dart';
 
-import '../../../src/test_flutter_command_runner.dart';
+import '../../../src/common.dart';
+import '../../../src/fakes.dart';
+
+final _fs = LocalFileSystem.test(signals: Signals.test());
 
 /// A ProcessManager that invokes a real process manager, but keeps
 /// track of all commands sent to it.
@@ -37,6 +43,28 @@ class LoggingProcessManager extends LocalProcessManager {
     );
   }
 
+  @override
+  Future<ProcessResult> run(
+    List<Object> command, {
+    String? workingDirectory,
+    Map<String, String>? environment,
+    bool includeParentEnvironment = true,
+    bool runInShell = false,
+    Encoding? stdoutEncoding = systemEncoding,
+    Encoding? stderrEncoding = systemEncoding,
+  }) {
+    commands.add(command.map((Object arg) => arg.toString()).toList());
+    return super.run(
+      command,
+      workingDirectory: workingDirectory,
+      environment: environment,
+      includeParentEnvironment: includeParentEnvironment,
+      runInShell: runInShell,
+      stdoutEncoding: stdoutEncoding,
+      stderrEncoding: stderrEncoding,
+    );
+  }
+
   void clear() {
     commands.clear();
   }
@@ -46,14 +74,32 @@ Future<void> analyzeProject(
   String workingDir, {
   List<String> expectedFailures = const <String>[],
 }) async {
-  final String flutterToolsSnapshotPath = globals.fs.path.absolute(
-    globals.fs.path.join('..', '..', 'bin', 'cache', 'flutter_tools.snapshot'),
+  const Platform platform = LocalPlatform();
+  const ProcessManager processManager = LocalProcessManager();
+  final logger = BufferLogger.test();
+  final String flutterRoot = getFlutterRoot();
+  final cache = Cache.test(
+    flutterRoot: flutterRoot,
+    rootOverride: _fs.directory(flutterRoot),
+    fileSystem: _fs,
+    logger: logger,
+    platform: platform,
+    processManager: processManager,
+  );
+  final artifacts = CachedArtifacts(
+    fileSystem: _fs,
+    platform: platform,
+    cache: cache,
+    operatingSystemUtils: FakeOperatingSystemUtils(),
+  );
+  final String flutterToolsSnapshotPath = _fs.path.absolute(
+    _fs.path.join(flutterRoot, 'bin', 'cache', 'flutter_tools.snapshot'),
   );
 
-  final List<String> args = <String>[flutterToolsSnapshotPath, 'analyze'];
+  final args = <String>[flutterToolsSnapshotPath, 'analyze'];
 
   final ProcessResult exec = await Process.run(
-    globals.artifacts!.getArtifactPath(Artifact.engineDartBinary),
+    artifacts.getArtifactPath(Artifact.engineDartBinary),
     args,
     workingDirectory: workingDir,
   );
@@ -67,7 +113,7 @@ Future<void> analyzeProject(
   expect(exec.exitCode, isNot(0));
   String lineParser(String line) {
     try {
-      final String analyzerSeparator = globals.platform.isWindows ? ' - ' : ' • ';
+      final analyzerSeparator = platform.isWindows ? ' - ' : ' • ';
       final List<String> lineComponents = line.trim().split(analyzerSeparator);
       final String lintName = lineComponents.removeLast();
       final String location = lineComponents.removeLast();
@@ -77,10 +123,10 @@ Future<void> analyzeProject(
     }
   }
 
-  final String stdout = exec.stdout.toString();
-  final List<String> errors = <String>[];
+  final stdout = exec.stdout.toString();
+  final errors = <String>[];
   try {
-    bool analyzeLineFound = false;
+    var analyzeLineFound = false;
     const LineSplitter().convert(stdout).forEach((String line) {
       // Conditional to filter out any stdout from `pub get`
       if (!analyzeLineFound && line.startsWith('Analyzing')) {
@@ -99,22 +145,20 @@ Future<void> analyzeProject(
 }
 
 Future<void> ensureFlutterToolsSnapshot() async {
-  final String flutterToolsPath = globals.fs.path.absolute(
-    globals.fs.path.join('bin', 'flutter_tools.dart'),
+  final String flutterToolsPath = _fs.path.absolute(_fs.path.join('bin', 'flutter_tools.dart'));
+  final String flutterToolsSnapshotPath = _fs.path.absolute(
+    _fs.path.join('..', '..', 'bin', 'cache', 'flutter_tools.snapshot'),
   );
-  final String flutterToolsSnapshotPath = globals.fs.path.absolute(
-    globals.fs.path.join('..', '..', 'bin', 'cache', 'flutter_tools.snapshot'),
-  );
-  final String packageConfig = globals.fs.path.absolute(
-    globals.fs.path.join('.dart_tool', 'package_config.json'),
+  final String packageConfig = _fs.path.absolute(
+    _fs.path.join('.dart_tool', 'package_config.json'),
   );
 
-  final File snapshotFile = globals.fs.file(flutterToolsSnapshotPath);
+  final File snapshotFile = _fs.file(flutterToolsSnapshotPath);
   if (snapshotFile.existsSync()) {
     snapshotFile.renameSync('$flutterToolsSnapshotPath.bak');
   }
 
-  final List<String> snapshotArgs = <String>[
+  final snapshotArgs = <String>[
     '--snapshot=$flutterToolsSnapshotPath',
     '--packages=$packageConfig',
     flutterToolsPath,
@@ -130,11 +174,11 @@ Future<void> ensureFlutterToolsSnapshot() async {
 }
 
 Future<void> restoreFlutterToolsSnapshot() async {
-  final String flutterToolsSnapshotPath = globals.fs.path.absolute(
-    globals.fs.path.join('..', '..', 'bin', 'cache', 'flutter_tools.snapshot'),
+  final String flutterToolsSnapshotPath = _fs.path.absolute(
+    _fs.path.join('..', '..', 'bin', 'cache', 'flutter_tools.snapshot'),
   );
 
-  final File snapshotBackup = globals.fs.file('$flutterToolsSnapshotPath.bak');
+  final File snapshotBackup = _fs.file('$flutterToolsSnapshotPath.bak');
   if (!snapshotBackup.existsSync()) {
     // No backup to restore.
     return;

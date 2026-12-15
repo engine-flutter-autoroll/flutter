@@ -7,7 +7,6 @@ package io.flutter.embedding.android;
 import static io.flutter.Build.API_LEVELS;
 
 import android.annotation.SuppressLint;
-import android.annotation.TargetApi;
 import android.app.Activity;
 import android.content.Context;
 import android.content.res.Configuration;
@@ -27,6 +26,7 @@ import android.view.DisplayCutout;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.PointerIcon;
+import android.view.RoundedCorner;
 import android.view.Surface;
 import android.view.View;
 import android.view.ViewConfiguration;
@@ -60,6 +60,7 @@ import io.flutter.embedding.engine.renderer.FlutterRenderer;
 import io.flutter.embedding.engine.renderer.FlutterRenderer.DisplayFeatureState;
 import io.flutter.embedding.engine.renderer.FlutterRenderer.DisplayFeatureType;
 import io.flutter.embedding.engine.renderer.FlutterUiDisplayListener;
+import io.flutter.embedding.engine.renderer.FlutterUiResizeListener;
 import io.flutter.embedding.engine.renderer.RenderSurface;
 import io.flutter.embedding.engine.systemchannels.SettingsChannel;
 import io.flutter.plugin.common.BinaryMessenger;
@@ -103,17 +104,27 @@ import java.util.Set;
  *       io.flutter.embedding.android.RenderMode#surface} render mode.
  * </ol>
  *
- * See <a>https://source.android.com/devices/graphics/arch-tv#surface_or_texture</a> for more
- * information comparing {@link android.view.SurfaceView} and {@link android.view.TextureView}.
+ * See <a
+ * href="https://source.android.com/devices/graphics/arch-tv#surface_or_texture">https://source.android.com/devices/graphics/arch-tv#surface_or_texture</a>
+ * for more information comparing {@link android.view.SurfaceView} and {@link
+ * android.view.TextureView}.
  */
 public class FlutterView extends FrameLayout
     implements MouseCursorPlugin.MouseCursorViewDelegate, KeyboardManager.ViewDelegate {
   private static final String TAG = "FlutterView";
+  private static final String GBOARD_PACKAGE_NAME = "com.google.android.inputmethod.latin";
+
+  // Maximum size allowed for a content sized view.
+  @VisibleForTesting static final int CONTENT_SIZING_MAX = 2 << 12;
+
+  // Flag to enable content sizing.
+  @VisibleForTesting boolean isContentSizingEnabled = false;
 
   // Internal view hierarchy references.
   @Nullable private FlutterSurfaceView flutterSurfaceView;
   @Nullable private FlutterTextureView flutterTextureView;
   @Nullable private FlutterImageView flutterImageView;
+
   @Nullable @VisibleForTesting /* package */ RenderSurface renderSurface;
   @Nullable private RenderSurface previousRenderSurface;
   private final Set<FlutterUiDisplayListener> flutterUiDisplayListeners = new HashSet<>();
@@ -175,6 +186,32 @@ public class FlutterView extends FrameLayout
         }
       };
 
+  @VisibleForTesting
+  final FlutterUiResizeListener flutterUiResizeListener =
+      new FlutterUiResizeListener() {
+        @Override
+        public void resizeEngineView(int width, int height) {
+          boolean changed = false;
+          if (renderSurface != null) {
+            View flutterEngineView = ((View) renderSurface);
+            ViewGroup.LayoutParams surfaceParams = flutterEngineView.getLayoutParams();
+            if (flutterEngineView.getHeight() != height) {
+              changed = true;
+              surfaceParams.height = height;
+            }
+            if (flutterEngineView.getWidth() != width) {
+              changed = true;
+              surfaceParams.width = width;
+            }
+            if (changed) {
+              flutterEngineView.setLayoutParams(surfaceParams);
+            }
+          } else {
+            Log.e(TAG, "Flutter engine view not set.");
+          }
+        }
+      };
+
   private final FlutterUiDisplayListener flutterUiDisplayListener =
       new FlutterUiDisplayListener() {
         @Override
@@ -197,6 +234,8 @@ public class FlutterView extends FrameLayout
       };
 
   private Consumer<WindowLayoutInfo> windowInfoListener;
+  private int widthMode;
+  private int heightMode;
 
   /**
    * Constructs a {@code FlutterView} programmatically, without any XML attributes.
@@ -381,6 +420,8 @@ public class FlutterView extends FrameLayout
       addView(flutterImageView);
     }
 
+    isContentSizingEnabled = ContentSizingFlag.isEnabled(getContext());
+
     // FlutterView needs to be focusable so that the InputMethodManager can interact with it.
     setFocusable(true);
     setFocusableInTouchMode(true);
@@ -439,7 +480,7 @@ public class FlutterView extends FrameLayout
     super.onConfigurationChanged(newConfig);
     // We've observed on Android Q that going to the background, changing
     // orientation, and bringing the app back to foreground results in a sequence
-    // of detatch from flutterEngine, onConfigurationChanged, followed by attach
+    // of detached from flutterEngine, onConfigurationChanged, followed by attach
     // to flutterEngine.
     // No-op here so that we avoid NPE; these channels will get notified once
     // the activity or fragment tell the view to attach to the Flutter engine
@@ -477,6 +518,24 @@ public class FlutterView extends FrameLayout
             + height);
     viewportMetrics.width = width;
     viewportMetrics.height = height;
+
+    if (isContentSizingEnabled && heightMode == MeasureSpec.UNSPECIFIED) {
+      Log.d(TAG, "FlutterView height is set to wrap content - updating viewport metrics to max");
+      viewportMetrics.minHeight = 0;
+      viewportMetrics.maxHeight = CONTENT_SIZING_MAX;
+    } else {
+      viewportMetrics.minHeight = viewportMetrics.height;
+      viewportMetrics.maxHeight = viewportMetrics.height;
+    }
+    if (isContentSizingEnabled && widthMode == MeasureSpec.UNSPECIFIED) {
+      Log.d(TAG, "FlutterView width is set to wrap content - updating viewport metrics to max");
+      viewportMetrics.minWidth = 0;
+      viewportMetrics.maxWidth = CONTENT_SIZING_MAX;
+    } else {
+      viewportMetrics.minWidth = viewportMetrics.width;
+      viewportMetrics.maxWidth = viewportMetrics.width;
+    }
+
     sendViewportMetricsToFlutter();
   }
 
@@ -503,6 +562,7 @@ public class FlutterView extends FrameLayout
    * <p>We register for {@link androidx.window.layout.WindowInfoTracker} updates.
    */
   @Override
+  @RequiresApi(API_LEVELS.API_28)
   protected void onAttachedToWindow() {
     super.onAttachedToWindow();
     this.windowInfoRepo = createWindowInfoRepo();
@@ -536,7 +596,7 @@ public class FlutterView extends FrameLayout
    * Refresh {@link androidx.window.layout.WindowInfoTracker} and {@link android.view.DisplayCutout}
    * display features. Fold, hinge and cutout areas are populated here.
    */
-  @TargetApi(API_LEVELS.API_28)
+  @RequiresApi(API_LEVELS.API_28)
   protected void setWindowInfoListenerDisplayFeatures(WindowLayoutInfo layoutInfo) {
     List<DisplayFeature> newDisplayFeatures = layoutInfo.getDisplayFeatures();
     List<FlutterRenderer.DisplayFeature> flutterDisplayFeatures = new ArrayList<>();
@@ -547,7 +607,7 @@ public class FlutterView extends FrameLayout
       Log.v(
           TAG,
           "WindowInfoTracker Display Feature reported with bounds = "
-              + displayFeature.getBounds().toString()
+              + displayFeature.getBounds()
               + " and type = "
               + displayFeature.getClass().getSimpleName());
       if (displayFeature instanceof FoldingFeature) {
@@ -618,7 +678,7 @@ public class FlutterView extends FrameLayout
         return ZeroSides.RIGHT;
       } else if (rotation == Surface.ROTATION_270) {
         // In android API >= 23, the nav bar always appears on the "bottom" (USB) side.
-        return Build.VERSION.SDK_INT >= API_LEVELS.API_23 ? ZeroSides.LEFT : ZeroSides.RIGHT;
+        return ZeroSides.LEFT;
       }
       // Ambiguous orientation due to landscape left/right default. Zero both sides.
       else if (rotation == Surface.ROTATION_0 || rotation == Surface.ROTATION_180) {
@@ -785,6 +845,20 @@ public class FlutterView extends FrameLayout
       delegate.growViewportMetricsToCaptionBar(getContext(), viewportMetrics);
     }
 
+    if (Build.VERSION.SDK_INT >= API_LEVELS.API_31) {
+      RoundedCorner topLeft = insets.getRoundedCorner(RoundedCorner.POSITION_TOP_LEFT);
+      RoundedCorner topRight = insets.getRoundedCorner(RoundedCorner.POSITION_TOP_RIGHT);
+      RoundedCorner bottomRight = insets.getRoundedCorner(RoundedCorner.POSITION_BOTTOM_RIGHT);
+      RoundedCorner bottomLeft = insets.getRoundedCorner(RoundedCorner.POSITION_BOTTOM_LEFT);
+
+      viewportMetrics.displayCornerRadiusTopLeft = topLeft != null ? topLeft.getRadius() : 0;
+      viewportMetrics.displayCornerRadiusTopRight = topRight != null ? topRight.getRadius() : 0;
+      viewportMetrics.displayCornerRadiusBottomRight =
+          bottomRight != null ? bottomRight.getRadius() : 0;
+      viewportMetrics.displayCornerRadiusBottomLeft =
+          bottomLeft != null ? bottomLeft.getRadius() : 0;
+    }
+
     Log.v(
         TAG,
         "Updating window insets (onApplyWindowInsets()):\n"
@@ -816,6 +890,21 @@ public class FlutterView extends FrameLayout
   // ------- End: Process View configuration that Flutter cares about. --------
 
   // -------- Start: Process UI I/O that Flutter cares about. -------
+  /**
+   * Reports whether this {@code FlutterView} is currently acting as a text editor.
+   *
+   * <p>The Android framework passes this to the {@link android.view.inputmethod.InputMethodManager}
+   * as the {@code IS_TEXT_EDITOR} start-input flag. Devices that set {@code
+   * config_preventImeStartupUnlessTextEditor} (for example Android TV devices with the low-RAM
+   * overlay) refuse to bind an IME to a focused view that does not report itself as a text editor,
+   * which leaves a visible keyboard without an input session. Reporting the state of the attached
+   * {@link TextInputPlugin} here matches what a native {@code EditText} reports.
+   */
+  @Override
+  public boolean onCheckIsTextEditor() {
+    return isAttachedToFlutterEngine() && textInputPlugin != null && textInputPlugin.isTextEditor();
+  }
+
   /**
    * Creates an {@link InputConnection} to work with a {@link
    * android.view.inputmethod.InputMethodManager}.
@@ -989,9 +1078,7 @@ public class FlutterView extends FrameLayout
     findViewByAccessibilityIdTraversalMethod.setAccessible(true);
     try {
       return (View) findViewByAccessibilityIdTraversalMethod.invoke(this, accessibilityId);
-    } catch (IllegalAccessException exception) {
-      return null;
-    } catch (InvocationTargetException exception) {
+    } catch (IllegalAccessException | InvocationTargetException ignored) {
       return null;
     }
   }
@@ -1016,9 +1103,7 @@ public class FlutterView extends FrameLayout
       if (getAccessibilityViewIdMethod.invoke(currentView).equals(accessibilityId)) {
         return currentView;
       }
-    } catch (IllegalAccessException exception) {
-      return null;
-    } catch (InvocationTargetException exception) {
+    } catch (IllegalAccessException | InvocationTargetException ignored) {
       return null;
     }
     if (currentView instanceof ViewGroup) {
@@ -1047,8 +1132,6 @@ public class FlutterView extends FrameLayout
 
   // -------- Start: Mouse -------
   @Override
-  @TargetApi(API_LEVELS.API_24)
-  @RequiresApi(API_LEVELS.API_24)
   @NonNull
   public PointerIcon getSystemPointerIcon(int type) {
     return PointerIcon.getSystemIcon(getContext(), type);
@@ -1110,19 +1193,22 @@ public class FlutterView extends FrameLayout
     isFlutterUiDisplayed = flutterRenderer.isDisplayingFlutterUi();
     renderSurface.attachToRenderer(flutterRenderer);
     flutterRenderer.addIsDisplayingFlutterUiListener(flutterUiDisplayListener);
+    if (isContentSizingEnabled) {
+      flutterRenderer.addResizingFlutterUiListener(flutterUiResizeListener);
+    }
 
     // Initialize various components that know how to process Android View I/O
     // in a way that Flutter understands.
-    if (Build.VERSION.SDK_INT >= API_LEVELS.API_24) {
-      mouseCursorPlugin = new MouseCursorPlugin(this, this.flutterEngine.getMouseCursorChannel());
-    }
+    mouseCursorPlugin = new MouseCursorPlugin(this, this.flutterEngine.getMouseCursorChannel());
 
     textInputPlugin =
         new TextInputPlugin(
             this,
             this.flutterEngine.getTextInputChannel(),
             this.flutterEngine.getScribeChannel(),
-            this.flutterEngine.getPlatformViewsController(),
+            this.flutterEngine
+                .getPlatformViewsController(), // TODO(gmackall): this can be changed to take a pvc
+            // delegator.
             this.flutterEngine.getPlatformViewsController2());
 
     try {
@@ -1144,13 +1230,14 @@ public class FlutterView extends FrameLayout
     keyboardManager = new KeyboardManager(this);
     androidTouchProcessor =
         new AndroidTouchProcessor(this.flutterEngine.getRenderer(), /*trackMotionEvents=*/ false);
+
     accessibilityBridge =
         new AccessibilityBridge(
             this,
             flutterEngine.getAccessibilityChannel(),
             (AccessibilityManager) getContext().getSystemService(Context.ACCESSIBILITY_SERVICE),
             getContext().getContentResolver(),
-            this.flutterEngine.getPlatformViewsController());
+            flutterEngine.getPlatformViewsControllerDelegator());
     accessibilityBridge.setOnAccessibilityChangeListener(onAccessibilityChangeListener);
     resetWillNotDraw(
         accessibilityBridge.isAccessibilityEnabled(),
@@ -1181,6 +1268,10 @@ public class FlutterView extends FrameLayout
             Settings.System.getUriFor(Settings.System.TEXT_SHOW_PASSWORD),
             false,
             systemSettingsObserver);
+    getContext()
+        .getContentResolver()
+        .registerContentObserver(
+            Settings.System.getUriFor(Settings.System.TIME_12_24), false, systemSettingsObserver);
 
     sendViewportMetricsToFlutter();
 
@@ -1255,6 +1346,9 @@ public class FlutterView extends FrameLayout
     FlutterRenderer flutterRenderer = flutterEngine.getRenderer();
     isFlutterUiDisplayed = false;
     flutterRenderer.removeIsDisplayingFlutterUiListener(flutterUiDisplayListener);
+    if (isContentSizingEnabled) {
+      flutterRenderer.removeResizingFlutterUiListener(flutterUiResizeListener);
+    }
     flutterRenderer.stopRenderingToSurface();
     flutterRenderer.setSemanticsEnabled(false);
 
@@ -1330,6 +1424,7 @@ public class FlutterView extends FrameLayout
       Log.v(TAG, "Tried to revert the image view, but no previous surface was used.");
       return;
     }
+
     renderSurface = previousRenderSurface;
     previousRenderSurface = null;
 
@@ -1445,13 +1540,14 @@ public class FlutterView extends FrameLayout
       if (Build.VERSION.SDK_INT >= API_LEVELS.API_31) {
         List<SpellCheckerInfo> enabledSpellCheckerInfos =
             textServicesManager.getEnabledSpellCheckerInfos();
-        boolean gboardSpellCheckerEnabled =
-            enabledSpellCheckerInfos.stream()
-                .anyMatch(
-                    spellCheckerInfo ->
-                        spellCheckerInfo
-                            .getPackageName()
-                            .equals("com.google.android.inputmethod.latin"));
+        boolean gboardSpellCheckerEnabled = false;
+
+        for (SpellCheckerInfo spellCheckerInfo : enabledSpellCheckerInfos) {
+          if (spellCheckerInfo.getPackageName().equals(GBOARD_PACKAGE_NAME)) {
+            gboardSpellCheckerEnabled = true;
+            break;
+          }
+        }
 
         // Checks if enabled spell checker is the one that is suppported by Gboard, which is
         // the one Flutter supports by default.
@@ -1484,6 +1580,13 @@ public class FlutterView extends FrameLayout
     this.delegate = delegate;
   }
 
+  @Override
+  protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+    widthMode = MeasureSpec.getMode(widthMeasureSpec);
+    heightMode = MeasureSpec.getMode(heightMeasureSpec);
+    super.onMeasure(widthMeasureSpec, heightMeasureSpec);
+  }
+
   private void sendViewportMetricsToFlutter() {
     if (!isAttachedToFlutterEngine()) {
       Log.w(
@@ -1495,19 +1598,26 @@ public class FlutterView extends FrameLayout
 
     viewportMetrics.devicePixelRatio = getResources().getDisplayMetrics().density;
     viewportMetrics.physicalTouchSlop = ViewConfiguration.get(getContext()).getScaledTouchSlop();
-
     flutterEngine.getRenderer().setViewportMetrics(viewportMetrics);
   }
 
   @Override
   public void onProvideAutofillVirtualStructure(@NonNull ViewStructure structure, int flags) {
     super.onProvideAutofillVirtualStructure(structure, flags);
-    textInputPlugin.onProvideAutofillVirtualStructure(structure, flags);
+    // Defensive null check to prevent NPE when textInputPlugin is not yet initialized
+    // (e.g., when attachToEngineAutomatically is false).
+    if (textInputPlugin != null) {
+      textInputPlugin.onProvideAutofillVirtualStructure(structure, flags);
+    }
   }
 
   @Override
   public void autofill(@NonNull SparseArray<AutofillValue> values) {
-    textInputPlugin.autofill(values);
+    // Defensive null check to prevent NPE when textInputPlugin is not yet initialized
+    // (e.g., when attachToEngineAutomatically is false).
+    if (textInputPlugin != null) {
+      textInputPlugin.autofill(values);
+    }
   }
 
   @Override

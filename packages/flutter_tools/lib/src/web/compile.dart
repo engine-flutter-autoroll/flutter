@@ -7,89 +7,114 @@ import 'package:unified_analytics/unified_analytics.dart';
 
 import '../artifacts.dart';
 import '../base/common.dart';
+import '../base/config.dart';
 import '../base/file_system.dart';
 import '../base/logger.dart';
+import '../base/platform.dart';
 import '../base/project_migrator.dart';
 import '../base/terminal.dart';
 import '../build_info.dart';
 import '../build_system/build_system.dart';
+import '../build_system/build_targets.dart';
 import '../cache.dart';
+import '../compile.dart' show kDdcCanaryFeatures;
+import '../context/tool_context.dart';
+import '../features.dart' show FeatureFlags;
 import '../flutter_plugins.dart';
-import '../globals.dart' as globals;
 import '../platform_plugins.dart';
 import '../plugins.dart';
 import '../project.dart';
 import '../version.dart';
 import 'compiler_config.dart';
-import 'file_generators/flutter_service_worker_js.dart';
 import 'migrations/scrub_generated_plugin_registrant.dart';
 
 export 'compiler_config.dart';
 
 /// Whether the application has web plugins.
-const String kHasWebPlugins = 'HasWebPlugins';
+const kHasWebPlugins = 'HasWebPlugins';
 
 /// Base href to set in index.html in flutter build command
-const String kBaseHref = 'baseHref';
+const kBaseHref = 'baseHref';
 
-/// The caching strategy to use for service worker generation.
-const String kServiceWorkerStrategy = 'ServiceWorkerStrategy';
+/// Static assets url to set in index.html in flutter build command
+const kStaticAssetsUrl = 'staticAssetsUrl';
+
+/// Prefix for web-define variables stored in [Environment.defines].
+const kWebDefinePrefix = 'webDefine:';
 
 class WebBuilder {
   WebBuilder({
-    required Logger logger,
-    required ProcessManager processManager,
-    required BuildSystem buildSystem,
-    required Analytics analytics,
-    required FlutterVersion flutterVersion,
-    required FileSystem fileSystem,
-  }) : _logger = logger,
-       _processManager = processManager,
-       _buildSystem = buildSystem,
-       _analytics = analytics,
-       _flutterVersion = flutterVersion,
-       _fileSystem = fileSystem;
+    required this._analytics,
+    required this._buildSystem,
+    required this._buildTargets,
+    required this._featureFlags,
+    required this._toolContext,
+  });
 
-  final Logger _logger;
-  final ProcessManager _processManager;
-  final BuildSystem _buildSystem;
   final Analytics _analytics;
-  final FlutterVersion _flutterVersion;
-  final FileSystem _fileSystem;
+  final BuildSystem _buildSystem;
+  final BuildTargets _buildTargets;
+  final FeatureFlags _featureFlags;
+  final ToolContext _toolContext;
 
+  /// Builds the web application using the specified compiler configurations
+  /// and generates the necessary web assets in the output directory.
   Future<void> buildWeb(
     FlutterProject flutterProject,
     String target,
-    BuildInfo buildInfo,
-    ServiceWorkerStrategy serviceWorkerStrategy, {
+    BuildInfo buildInfo, {
     required List<WebCompilerConfig> compilerConfigs,
     String? baseHref,
+    String? staticAssetsUrl,
     String? outputDirectoryPath,
+    Map<String, String> webDefines = const <String, String>{},
   }) async {
+    final ToolContext(
+      :Artifacts artifacts,
+      :Cache cache,
+      :Config config,
+      :FlutterVersion flutterVersion,
+      fs: FileSystem fileSystem,
+      :Logger logger,
+      :Platform platform,
+      :ProcessManager processManager,
+      :FlutterProjectFactory projectFactory,
+      :Terminal terminal,
+    ) = _toolContext;
     final bool hasWebPlugins = (await findPlugins(
       flutterProject,
+      logger: logger,
     )).any((Plugin p) => p.platforms.containsKey(WebPlugin.kConfigKey));
-    final Directory outputDirectory =
-        outputDirectoryPath == null
-            ? _fileSystem.directory(getWebBuildDirectory())
-            : _fileSystem.directory(outputDirectoryPath);
+    final Directory outputDirectory = outputDirectoryPath == null
+        ? fileSystem.directory(
+            fileSystem.path.join(
+              flutterProject.directory.path,
+              getWebBuildDirectory(config: config, fileSystem: fileSystem),
+            ),
+          )
+        : fileSystem.directory(outputDirectoryPath);
     outputDirectory.createSync(recursive: true);
 
     // The migrators to apply to a Web project.
-    final List<ProjectMigrator> migrators = <ProjectMigrator>[
-      ScrubGeneratedPluginRegistrant(flutterProject.web, _logger),
-    ];
+    final migrators = <ProjectMigrator>[ScrubGeneratedPluginRegistrant(flutterProject.web, logger)];
 
-    final ProjectMigration migration = ProjectMigration(migrators);
+    final migration = ProjectMigration(migrators);
     await migration.run();
 
-    final Status status = _logger.startProgress('Compiling $target for the Web...');
-    final Stopwatch sw = Stopwatch()..start();
+    final String buildSettingsString = _buildEventAnalyticsSettings(configs: compilerConfigs);
+    final Status status = logger.startProgress('Compiling $target for the Web...');
+    final sw = Stopwatch()..start();
     try {
       final BuildResult result = await _buildSystem.build(
-        globals.buildTargets.webServiceWorker(_fileSystem, compilerConfigs),
+        _buildTargets.webServiceWorker(
+          fileSystem,
+          compilerConfigs,
+          _analytics,
+          artifacts,
+          engineRevision: flutterVersion.engineRevision,
+        ),
         Environment(
-          projectDir: _fileSystem.currentDirectory,
+          projectDir: flutterProject.directory,
           outputDir: outputDirectory,
           buildDir: flutterProject.directory
               .childDirectory('.dart_tool')
@@ -97,21 +122,26 @@ class WebBuilder {
           defines: <String, String>{
             kTargetFile: target,
             kHasWebPlugins: hasWebPlugins.toString(),
-            if (baseHref != null) kBaseHref: baseHref,
-            kServiceWorkerStrategy: serviceWorkerStrategy.cliName,
+            kBaseHref: ?baseHref,
+            kStaticAssetsUrl: ?staticAssetsUrl,
             ...buildInfo.toBuildSystemEnvironment(),
+            for (final MapEntry(:key, :value) in webDefines.entries) '$kWebDefinePrefix$key': value,
           },
           packageConfigPath: buildInfo.packageConfigPath,
-          artifacts: globals.artifacts!,
-          fileSystem: _fileSystem,
-          logger: _logger,
-          processManager: _processManager,
-          platform: globals.platform,
+          artifacts: artifacts,
+          fileSystem: fileSystem,
+          logger: logger,
+          processManager: processManager,
+          platform: platform,
           analytics: _analytics,
-          cacheDir: globals.cache.getRoot(),
-          engineVersion:
-              globals.artifacts!.usesLocalArtifacts ? null : _flutterVersion.engineRevision,
-          flutterRootDir: _fileSystem.directory(Cache.flutterRoot),
+          androidSdkBuilder: null,
+          featureFlags: _featureFlags,
+          projectFactory: projectFactory,
+          visualStudio: null,
+          xcode: null,
+          cacheDir: cache.getRoot(),
+          engineVersion: artifacts.usesLocalArtifacts ? null : flutterVersion.engineRevision,
+          flutterRootDir: fileSystem.directory(cache.flutterRoot),
           // Web uses a different Dart plugin registry.
           // https://github.com/flutter/flutter/issues/80406
           generateDartPluginRegistry: false,
@@ -119,11 +149,18 @@ class WebBuilder {
       );
       if (!result.success) {
         for (final ExceptionMeasurement measurement in result.exceptions.values) {
-          _logger.printError(
+          logger.printError(
             'Target ${measurement.target} failed: ${measurement.exception}',
-            stackTrace: measurement.fatal ? measurement.stackTrace : null,
+            stackTrace: (measurement.fatal && measurement.exception is! ToolExit)
+                ? measurement.stackTrace
+                : null,
           );
         }
+        _sendFailedBuildAnalytics(
+          compilerConfigs: compilerConfigs,
+          exceptions: result.exceptions,
+          settings: buildSettingsString,
+        );
         throwToolExit('Failed to compile application for the Web.');
       }
     } on Exception catch (err) {
@@ -134,20 +171,18 @@ class WebBuilder {
 
     // We don't print a size because the output directory can contain
     // optional files not needed by the user.
-    globals.printStatus(
-      '${globals.terminal.successMark} '
-      'Built ${globals.fs.path.relative(outputDirectory.path)}',
+    logger.printStatus(
+      '${terminal.successMark} '
+      'Built ${fileSystem.path.relative(outputDirectory.path)}',
       color: TerminalColor.green,
     );
-
-    final String buildSettingsString = _buildEventAnalyticsSettings(configs: compilerConfigs);
 
     _analytics.send(
       Event.flutterBuildInfo(label: 'web-compile', buildType: 'web', settings: buildSettingsString),
     );
 
     final Duration elapsedDuration = sw.elapsed;
-    final String variableName = compilerConfigs.length > 1 ? 'dual-compile' : 'dart2js';
+    final variableName = compilerConfigs.length > 1 ? 'dual-compile' : 'dart2js';
     _analytics.send(
       Event.timing(
         workflow: 'build',
@@ -156,34 +191,52 @@ class WebBuilder {
       ),
     );
   }
+
+  void _sendFailedBuildAnalytics({
+    required List<WebCompilerConfig> compilerConfigs,
+    required Map<String, ExceptionMeasurement> exceptions,
+    required String settings,
+  }) {
+    final bool hasDeprecatedJsInteropFlag = compilerConfigs.any(
+      (WebCompilerConfig config) =>
+          config is JsCompilerConfig && config.deprecatedJsInterop != null,
+    );
+    if (!hasDeprecatedJsInteropFlag) {
+      return;
+    }
+    final List<String> failedTargets = <String>{
+      for (final ExceptionMeasurement measurement in exceptions.values) measurement.target,
+    }.toList()..sort();
+    final rawError = failedTargets.isEmpty
+        ? 'web-compile-failure'
+        : '${failedTargets.join(',')}-failure';
+    final error = rawError.length > 100 ? '${rawError.substring(0, 92)}...-fail' : rawError;
+    _analytics.send(
+      Event.flutterBuildInfo(
+        label: 'web-compile',
+        buildType: 'web',
+        settings: settings,
+        error: error,
+      ),
+    );
+  }
 }
 
 /// Web rendering backend mode.
 enum WebRendererMode {
-  /// Auto detects which rendering backend to use.
-  auto,
-
   /// Always uses canvaskit.
   canvaskit,
-
-  /// Always uses html.
-  html,
 
   /// Always use skwasm.
   skwasm;
 
   factory WebRendererMode.fromDartDefines(Iterable<String> defines, {required bool useWasm}) {
-    if (defines.contains('FLUTTER_WEB_AUTO_DETECT=true')) {
-      return auto;
-    } else if (defines.contains('FLUTTER_WEB_USE_SKIA=false') &&
+    if (defines.contains('FLUTTER_WEB_USE_SKIA=false') &&
         defines.contains('FLUTTER_WEB_USE_SKWASM=true')) {
       return skwasm;
     } else if (defines.contains('FLUTTER_WEB_USE_SKIA=true') &&
         defines.contains('FLUTTER_WEB_USE_SKWASM=false')) {
       return canvaskit;
-    } else if (defines.contains('FLUTTER_WEB_USE_SKIA=false') &&
-        defines.contains('FLUTTER_WEB_USE_SKWASM=false')) {
-      return html; // The horror!
     }
     return getDefault(useWasm: useWasm);
   }
@@ -195,30 +248,6 @@ enum WebRendererMode {
   static const WebRendererMode defaultForJs = WebRendererMode.canvaskit;
   static const WebRendererMode defaultForWasm = WebRendererMode.skwasm;
 
-  /// Returns whether the WebRendererMode is considered deprecated or not.
-  ///
-  /// Deprecated modes: auto, html.
-  bool get isDeprecated => switch (this) {
-    auto => true,
-    canvaskit => false,
-    html => true,
-    skwasm => false,
-  };
-
-  /// Returns a consistent deprecation warning for the WebRendererMode.
-  String get deprecationWarning =>
-      'The HTML Renderer is deprecated and will be removed. Please, stop using it.'
-      '\nSee: https://docs.flutter.dev/to/web-html-renderer-deprecation';
-
-  String get helpText => switch (this) {
-    auto => 'Use the HTML renderer on mobile devices, and CanvasKit on desktop devices.',
-    canvaskit =>
-      'Always use the CanvasKit renderer. This renderer uses WebGL and WebAssembly to render graphics.',
-    html =>
-      'Always use the HTML renderer. This renderer uses a combination of HTML, CSS, SVG, 2D Canvas, and WebGL.',
-    skwasm => 'Always use the experimental skwasm renderer.',
-  };
-
   /// Returns [dartDefines] in a way usable from the CLI.
   ///
   /// This is used to start integration tests.
@@ -226,9 +255,7 @@ enum WebRendererMode {
       dartDefines.map((String define) => '--dart-define=$define');
 
   Iterable<String> get dartDefines => switch (this) {
-    auto => const <String>{'FLUTTER_WEB_AUTO_DETECT=true'},
     canvaskit => const <String>{'FLUTTER_WEB_USE_SKIA=true', 'FLUTTER_WEB_USE_SKWASM=false'},
-    html => const <String>{'FLUTTER_WEB_USE_SKIA=false', 'FLUTTER_WEB_USE_SKWASM=false'},
     skwasm => const <String>{'FLUTTER_WEB_USE_SKIA=false', 'FLUTTER_WEB_USE_SKWASM=true'},
   };
 
@@ -238,9 +265,7 @@ enum WebRendererMode {
 
     dartDefinesSet
       ..removeWhere((String d) {
-        return d.startsWith('FLUTTER_WEB_AUTO_DETECT=') ||
-            d.startsWith('FLUTTER_WEB_USE_SKIA=') ||
-            d.startsWith('FLUTTER_WEB_USE_SKWASM=');
+        return d.startsWith('FLUTTER_WEB_USE_SKIA=') || d.startsWith('FLUTTER_WEB_USE_SKWASM=');
       })
       ..addAll(dartDefines);
 
@@ -248,80 +273,41 @@ enum WebRendererMode {
   }
 }
 
-/// The correct precompiled artifact to use for each build and render mode for DDC with AMD modules.
-// TODO(markzipan): delete this when DDC's AMD module system is deprecated, https://github.com/flutter/flutter/issues/142060.
-const Map<WebRendererMode, Map<NullSafetyMode, HostArtifact>> kAmdDartSdkJsArtifactMap =
-    <WebRendererMode, Map<NullSafetyMode, HostArtifact>>{
-      WebRendererMode.auto: <NullSafetyMode, HostArtifact>{
-        NullSafetyMode.sound: HostArtifact.webPrecompiledAmdCanvaskitAndHtmlSoundSdk,
-        NullSafetyMode.unsound: HostArtifact.webPrecompiledAmdCanvaskitAndHtmlSdk,
-      },
-      WebRendererMode.canvaskit: <NullSafetyMode, HostArtifact>{
-        NullSafetyMode.sound: HostArtifact.webPrecompiledAmdCanvaskitSoundSdk,
-        NullSafetyMode.unsound: HostArtifact.webPrecompiledAmdCanvaskitSdk,
-      },
-      WebRendererMode.html: <NullSafetyMode, HostArtifact>{
-        NullSafetyMode.sound: HostArtifact.webPrecompiledAmdSoundSdk,
-        NullSafetyMode.unsound: HostArtifact.webPrecompiledAmdSdk,
-      },
-    };
-
-/// The correct source map artifact to use for each build and render mode for DDC with AMD modules.
-// TODO(markzipan): delete this when DDC's AMD module system is deprecated, https://github.com/flutter/flutter/issues/142060.
-const Map<WebRendererMode, Map<NullSafetyMode, HostArtifact>> kAmdDartSdkJsMapArtifactMap =
-    <WebRendererMode, Map<NullSafetyMode, HostArtifact>>{
-      WebRendererMode.auto: <NullSafetyMode, HostArtifact>{
-        NullSafetyMode.sound: HostArtifact.webPrecompiledAmdCanvaskitAndHtmlSoundSdkSourcemaps,
-        NullSafetyMode.unsound: HostArtifact.webPrecompiledAmdCanvaskitAndHtmlSdkSourcemaps,
-      },
-      WebRendererMode.canvaskit: <NullSafetyMode, HostArtifact>{
-        NullSafetyMode.sound: HostArtifact.webPrecompiledAmdCanvaskitSoundSdkSourcemaps,
-        NullSafetyMode.unsound: HostArtifact.webPrecompiledAmdCanvaskitSdkSourcemaps,
-      },
-      WebRendererMode.html: <NullSafetyMode, HostArtifact>{
-        NullSafetyMode.sound: HostArtifact.webPrecompiledAmdSoundSdkSourcemaps,
-        NullSafetyMode.unsound: HostArtifact.webPrecompiledAmdSdkSourcemaps,
-      },
-    };
-
-/// The correct precompiled artifact to use for each build and render mode for
-/// DDC with DDC library bundle module format. Only artifacts with sound
-/// null-safety are provided.
-const Map<WebRendererMode, Map<NullSafetyMode, HostArtifact>>
-kDdcLibraryBundleDartSdkJsArtifactMap = <WebRendererMode, Map<NullSafetyMode, HostArtifact>>{
-  WebRendererMode.auto: <NullSafetyMode, HostArtifact>{
-    NullSafetyMode.sound: HostArtifact.webPrecompiledDdcLibraryBundleCanvaskitAndHtmlSoundSdk,
-  },
-  WebRendererMode.canvaskit: <NullSafetyMode, HostArtifact>{
-    NullSafetyMode.sound: HostArtifact.webPrecompiledDdcLibraryBundleCanvaskitSoundSdk,
-  },
-  WebRendererMode.html: <NullSafetyMode, HostArtifact>{
-    NullSafetyMode.sound: HostArtifact.webPrecompiledDdcLibraryBundleSoundSdk,
-  },
+/// The correct precompiled artifact to use for each build and render mode for stable DDC.
+const kDDCStableSdkArtifactMap = <WebRendererMode, HostArtifact>{
+  WebRendererMode.canvaskit: HostArtifact.webPrecompiledDDCStableSdk,
 };
 
-/// The correct source map artifact to use for each build and render mode for
-/// DDC with DDC library bundle module format. Only artifacts with sound
-/// null-safety are provided.
-const Map<WebRendererMode, Map<NullSafetyMode, HostArtifact>>
-kDdcLibraryBundleDartSdkJsMapArtifactMap = <WebRendererMode, Map<NullSafetyMode, HostArtifact>>{
-  WebRendererMode.auto: <NullSafetyMode, HostArtifact>{
-    NullSafetyMode.sound:
-        HostArtifact.webPrecompiledDdcLibraryBundleCanvaskitAndHtmlSoundSdkSourcemaps,
-  },
-  WebRendererMode.canvaskit: <NullSafetyMode, HostArtifact>{
-    NullSafetyMode.sound: HostArtifact.webPrecompiledDdcLibraryBundleCanvaskitSoundSdkSourcemaps,
-  },
-  WebRendererMode.html: <NullSafetyMode, HostArtifact>{
-    NullSafetyMode.sound: HostArtifact.webPrecompiledDdcLibraryBundleSoundSdkSourcemaps,
-  },
+/// The correct source map artifact to use for each build and render mode for stable DDC.
+const kDDCStableSdkSourcemapsArtifactMap = <WebRendererMode, HostArtifact>{
+  WebRendererMode.canvaskit: HostArtifact.webPrecompiledDDCStableSdkSourcemaps,
 };
+
+/// The correct precompiled artifact to use for each build and render mode for canary DDC.
+const kDDCCanarySdkArtifactMap = <WebRendererMode, HostArtifact>{
+  WebRendererMode.canvaskit: HostArtifact.webPrecompiledDDCCanarySdk,
+};
+
+/// The correct source map artifact to use for each build and render mode for canary DDC.
+const kDDCCanarySdkSourcemapsArtifactMap = <WebRendererMode, HostArtifact>{
+  WebRendererMode.canvaskit: HostArtifact.webPrecompiledDDCCanarySdkSourcemaps,
+};
+
+/// The precompiled DDC SDK artifacts matching [kDdcCanaryFeatures].
+const Map<WebRendererMode, HostArtifact> kDDCSdkArtifactMap = kDdcCanaryFeatures
+    ? kDDCCanarySdkArtifactMap
+    : kDDCStableSdkArtifactMap;
+
+/// The precompiled DDC SDK source map artifacts matching [kDdcCanaryFeatures].
+const Map<WebRendererMode, HostArtifact> kDDCSdkSourcemapsArtifactMap = kDdcCanaryFeatures
+    ? kDDCCanarySdkSourcemapsArtifactMap
+    : kDDCStableSdkSourcemapsArtifactMap;
 
 String _buildEventAnalyticsSettings({required List<WebCompilerConfig> configs}) {
-  final Map<String, Object> values = <String, Object>{};
-  final List<String> renderers = <String>[];
-  final List<String> targets = <String>[];
-  for (final WebCompilerConfig config in configs) {
+  final values = <String, Object>{};
+  final renderers = <String>[];
+  final targets = <String>[];
+  for (final config in configs) {
     values.addAll(config.buildEventAnalyticsValues);
     renderers.add(config.renderer.name);
     targets.add(config.compileTarget.name);
@@ -329,8 +315,41 @@ String _buildEventAnalyticsSettings({required List<WebCompilerConfig> configs}) 
   values['web-renderer'] = renderers.join(',');
   values['web-target'] = targets.join(',');
 
-  final List<String> sortedList =
-      values.entries.map((MapEntry<String, Object> e) => '${e.key}: ${e.value};').toList()..sort();
+  String formatValues(Map<String, Object> entries) {
+    final List<String> sortedList =
+        entries.entries.map((MapEntry<String, Object> e) => '${e.key}: ${e.value};').toList()
+          ..sort();
+    return sortedList.join(' ');
+  }
 
-  return sortedList.join(' ');
+  final String result = formatValues(values);
+  // GA4 / package:unified_analytics enforces a 100-character limit on event
+  // parameter values. Drop `optimizationLevel` if the combined settings
+  // exceed the limit.
+  if (result.length > 100 && values.remove('optimizationLevel') != null) {
+    return formatValues(values);
+  }
+  return result;
+}
+
+/// Sends an [Event.flutterBuildInfo] event for a DDC web compilation when
+/// `--[no-]deprecated-js-interop` (`[deprecatedJsInterop]`) was explicitly set.
+void sendDdcCompileAnalytics({
+  required bool? deprecatedJsInterop,
+  required String command,
+  required bool succeeded,
+  required Analytics analytics,
+}) {
+  if (deprecatedJsInterop == null) {
+    return;
+  }
+  analytics.send(
+    Event.flutterBuildInfo(
+      label: 'web-compile',
+      buildType: 'web',
+      command: command,
+      settings: 'deprecatedJsInterop: $deprecatedJsInterop; web-compiler: ddc;',
+      error: succeeded ? null : 'ddc-compile-failure',
+    ),
+  );
 }

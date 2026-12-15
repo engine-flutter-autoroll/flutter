@@ -13,13 +13,13 @@ import 'package:vm_service/vm_service.dart';
 import '../../src/common.dart';
 import '../../src/fake_process_manager.dart';
 
-const int kLollipopVersionCode = 21;
-const String kLastLogcatTimestamp = '11-27 15:39:04.506';
+const kLollipopVersionCode = 21;
+const kLastLogcatTimestamp = '11-27 15:39:04.506';
 
 /// By default the android log reader accepts lines that match no patterns
 /// if the previous line was a match. Include an intentionally non-matching
 /// line as the first input to disable this behavior.
-const String kDummyLine = 'Contents are not important\n';
+const kDummyLine = 'Contents are not important\n';
 
 class _FakeVm extends Fake implements VM {
   _FakeVm(this._appPid);
@@ -36,13 +36,13 @@ class _FakeFlutterVmService extends Fake implements FlutterVmService {
   final int _appPid;
 
   @override
-  Future<VM?> getVmGuarded() async => _FakeVm(_appPid);
+  Future<VM?> getVmGuarded({required Logger logger}) async => _FakeVm(_appPid);
 }
 
 void main() {
-  testWithoutContext('AdbLogReader ignores spam from SurfaceSyncer', () async {
-    const int appPid = 1;
-    final FakeProcessManager processManager = FakeProcessManager.list(<FakeCommand>[
+  test('AdbLogReader ignores spam from SurfaceSyncer', () async {
+    const appPid = 1;
+    final processManager = FakeProcessManager.list(<FakeCommand>[
       FakeCommand(
         command: const <String>['adb', '-s', '1234', 'shell', '-x', 'logcat', '-v', 'time'],
         completer: Completer<void>.sync(),
@@ -59,20 +59,20 @@ void main() {
       BufferLogger.test(),
     );
     await logReader.provideVmService(_FakeFlutterVmService(appPid));
-    final Completer<void> onDone = Completer<void>.sync();
-    final List<String> emittedLines = <String>[];
+    final onDone = Completer<void>.sync();
+    final emittedLines = <String>[];
     logReader.logLines.listen((String line) {
       emittedLines.add(line);
     }, onDone: onDone.complete);
     await null;
-    logReader.dispose();
+    await logReader.dispose();
     await onDone.future;
     expect(emittedLines, const <String>['W/flutter($appPid): Hello there!']);
   });
 
-  testWithoutContext('AdbLogReader ignores spam from Samsung/Mali', () async {
-    const int appPid = 1;
-    final FakeProcessManager processManager = FakeProcessManager.list(<FakeCommand>[
+  test('AdbLogReader ignores spam from Samsung/Mali', () async {
+    const appPid = 1;
+    final processManager = FakeProcessManager.list(<FakeCommand>[
       FakeCommand(
         command: const <String>['adb', '-s', '1234', 'shell', '-x', 'logcat', '-v', 'time'],
         completer: Completer<void>.sync(),
@@ -90,19 +90,82 @@ void main() {
       BufferLogger.test(),
     );
     await logReader.provideVmService(_FakeFlutterVmService(appPid));
-    final Completer<void> onDone = Completer<void>.sync();
-    final List<String> emittedLines = <String>[];
+    final onDone = Completer<void>.sync();
+    final emittedLines = <String>[];
     logReader.logLines.listen((String line) {
       emittedLines.add(line);
     }, onDone: onDone.complete);
     await null;
-    logReader.dispose();
+    await logReader.dispose();
     await onDone.future;
     expect(emittedLines, const <String>['W/flutter($appPid): Hello there!']);
   });
 
-  testWithoutContext('AdbLogReader calls adb logcat with expected flags apiVersion 21', () async {
-    final FakeProcessManager processManager = FakeProcessManager.list(<FakeCommand>[
+  // Regression test for https://github.com/flutter/flutter/issues/104268
+  test('AdbLogReader ignores spam from FrameEvents/updateAcquireFence', () async {
+    const appPid = 1;
+    final processManager = FakeProcessManager.list(<FakeCommand>[
+      FakeCommand(
+        command: const <String>['adb', '-s', '1234', 'shell', '-x', 'logcat', '-v', 'time'],
+        completer: Completer<void>.sync(),
+        stdout:
+            '$kDummyLine'
+            '05-11 12:54:46.665 W/flutter($appPid): Hello there!\n'
+            '05-11 12:54:46.665 E/FrameEvents($appPid): updateAcquireFence: Did not find frame.\n'
+            '05-11 12:54:46.666 E/FrameEvents($appPid): updateAcquireFence: Did not find frame.\n'
+            '05-11 12:54:46.667 E/FrameEvents($appPid): updateAcquireFence: Did not find frame.\n',
+      ),
+    ]);
+    final AdbLogReader logReader = await AdbLogReader.createLogReader(
+      createFakeDevice(null),
+      processManager,
+      BufferLogger.test(),
+    );
+    await logReader.provideVmService(_FakeFlutterVmService(appPid));
+    final onDone = Completer<void>.sync();
+    final emittedLines = <String>[];
+    logReader.logLines.listen((String line) {
+      emittedLines.add(line);
+    }, onDone: onDone.complete);
+    await null;
+    await logReader.dispose();
+    await onDone.future;
+    expect(emittedLines, const <String>['W/flutter($appPid): Hello there!']);
+  });
+
+  // Regression test for https://github.com/flutter/flutter/issues/174783
+  test('AdbLogReader ignores spam from MotionEvent-JNI', () async {
+    const appPid = 1;
+    final processManager = FakeProcessManager.list(<FakeCommand>[
+      FakeCommand(
+        command: const <String>['adb', '-s', '1234', 'shell', '-x', 'logcat', '-v', 'time'],
+        completer: Completer<void>.sync(),
+        stdout:
+            '$kDummyLine'
+            '05-11 12:54:46.665 W/flutter($appPid): Hello there!\n'
+            '05-11 12:54:46.665 W/MotionEvent-JNI($appPid): android_view_MotionEvent_nativeGetPointerCount: -1\n'
+            '05-11 12:54:46.666 W/MotionEvent-JNI($appPid): android_view_MotionEvent_nativeGetPointerCount: -1\n',
+      ),
+    ]);
+    final AdbLogReader logReader = await AdbLogReader.createLogReader(
+      createFakeDevice(null),
+      processManager,
+      BufferLogger.test(),
+    );
+    await logReader.provideVmService(_FakeFlutterVmService(appPid));
+    final onDone = Completer<void>.sync();
+    final emittedLines = <String>[];
+    logReader.logLines.listen((String line) {
+      emittedLines.add(line);
+    }, onDone: onDone.complete);
+    await null;
+    await logReader.dispose();
+    await onDone.future;
+    expect(emittedLines, const <String>['W/flutter($appPid): Hello there!']);
+  });
+
+  test('AdbLogReader calls adb logcat with expected flags apiVersion 21', () async {
+    final processManager = FakeProcessManager.list(<FakeCommand>[
       const FakeCommand(
         command: <String>[
           'adb',
@@ -127,8 +190,8 @@ void main() {
     expect(processManager, hasNoRemainingExpectations);
   });
 
-  testWithoutContext('AdbLogReader calls adb logcat with expected flags apiVersion < 21', () async {
-    final FakeProcessManager processManager = FakeProcessManager.list(<FakeCommand>[
+  test('AdbLogReader calls adb logcat with expected flags apiVersion < 21', () async {
+    final processManager = FakeProcessManager.list(<FakeCommand>[
       const FakeCommand(
         command: <String>['adb', '-s', '1234', 'shell', '-x', 'logcat', '-v', 'time'],
       ),
@@ -142,8 +205,8 @@ void main() {
     expect(processManager, hasNoRemainingExpectations);
   });
 
-  testWithoutContext('AdbLogReader calls adb logcat with expected flags null apiVersion', () async {
-    final FakeProcessManager processManager = FakeProcessManager.list(<FakeCommand>[
+  test('AdbLogReader calls adb logcat with expected flags null apiVersion', () async {
+    final processManager = FakeProcessManager.list(<FakeCommand>[
       const FakeCommand(
         command: <String>['adb', '-s', '1234', 'shell', '-x', 'logcat', '-v', 'time'],
       ),
@@ -153,38 +216,35 @@ void main() {
     expect(processManager, hasNoRemainingExpectations);
   });
 
-  testWithoutContext(
-    'AdbLogReader calls adb logcat with expected flags when requesting past logs',
-    () async {
-      final FakeProcessManager processManager = FakeProcessManager.list(<FakeCommand>[
-        const FakeCommand(
-          command: <String>[
-            'adb',
-            '-s',
-            '1234',
-            'shell',
-            '-x',
-            'logcat',
-            '-v',
-            'time',
-            '-s',
-            'flutter',
-          ],
-        ),
-      ]);
-      await AdbLogReader.createLogReader(
-        createFakeDevice(null),
-        processManager,
-        BufferLogger.test(),
-        includePastLogs: true,
-      );
+  test('AdbLogReader calls adb logcat with expected flags when requesting past logs', () async {
+    final processManager = FakeProcessManager.list(<FakeCommand>[
+      const FakeCommand(
+        command: <String>[
+          'adb',
+          '-s',
+          '1234',
+          'shell',
+          '-x',
+          'logcat',
+          '-v',
+          'time',
+          '-s',
+          'flutter',
+        ],
+      ),
+    ]);
+    await AdbLogReader.createLogReader(
+      createFakeDevice(null),
+      processManager,
+      BufferLogger.test(),
+      includePastLogs: true,
+    );
 
-      expect(processManager, hasNoRemainingExpectations);
-    },
-  );
+    expect(processManager, hasNoRemainingExpectations);
+  });
 
-  testWithoutContext('AdbLogReader handles process early exit', () async {
-    final FakeProcessManager processManager = FakeProcessManager.list(<FakeCommand>[
+  test('AdbLogReader handles process early exit', () async {
+    final processManager = FakeProcessManager.list(<FakeCommand>[
       FakeCommand(
         command: const <String>['adb', '-s', '1234', 'shell', '-x', 'logcat', '-v', 'time'],
         completer: Completer<void>.sync(),
@@ -196,15 +256,15 @@ void main() {
       processManager,
       BufferLogger.test(),
     );
-    final Completer<void> onDone = Completer<void>.sync();
+    final onDone = Completer<void>.sync();
     logReader.logLines.listen((String _) {}, onDone: onDone.complete);
 
-    logReader.dispose();
+    await logReader.dispose();
     await onDone.future;
   });
 
-  testWithoutContext('AdbLogReader does not filter output from AndroidRuntime crashes', () async {
-    final FakeProcessManager processManager = FakeProcessManager.list(<FakeCommand>[
+  test('AdbLogReader does not filter output from AndroidRuntime crashes', () async {
+    final processManager = FakeProcessManager.list(<FakeCommand>[
       FakeCommand(
         command: const <String>['adb', '-s', '1234', 'shell', '-x', 'logcat', '-v', 'time'],
         completer: Completer<void>.sync(),
@@ -231,7 +291,7 @@ void main() {
       ]),
     );
 
-    logReader.dispose();
+    await logReader.dispose();
   });
 }
 

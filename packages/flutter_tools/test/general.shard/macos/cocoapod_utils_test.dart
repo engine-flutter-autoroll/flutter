@@ -9,29 +9,34 @@ import 'package:file/memory.dart';
 import 'package:file_testing/file_testing.dart';
 import 'package:flutter_tools/src/base/logger.dart';
 import 'package:flutter_tools/src/build_info.dart';
-import 'package:flutter_tools/src/dart/pub.dart';
 import 'package:flutter_tools/src/flutter_manifest.dart';
+import 'package:flutter_tools/src/isolated/mustache_template.dart';
 import 'package:flutter_tools/src/macos/cocoapod_utils.dart';
 import 'package:flutter_tools/src/macos/cocoapods.dart';
 import 'package:flutter_tools/src/project.dart';
 import 'package:test/fake.dart';
+import 'package:yaml/yaml.dart';
 
 import '../../src/common.dart';
-import '../../src/context.dart';
-import '../../src/fake_pub_deps.dart';
+import '../../src/fakes.dart';
+import '../../src/package_config.dart';
 
 void main() {
   group('processPodsIfNeeded', () {
     late MemoryFileSystem fs;
     late FakeCocoaPods cocoaPods;
     late BufferLogger logger;
+    late FakeToolContext toolContext;
 
     // Adds basic properties to the flutterProject and its subprojects.
-    void setUpProject(FakeFlutterProject flutterProject, MemoryFileSystem fileSystem) {
+    void setUpProject(
+      FakeFlutterProject flutterProject,
+      MemoryFileSystem fileSystem, {
+      List<String> pluginNames = const <String>[],
+    }) {
       flutterProject
         ..manifest = FakeFlutterManifest()
         ..directory = fileSystem.systemTempDirectory.childDirectory('app')
-        ..flutterPluginsFile = flutterProject.directory.childFile('.flutter-plugins')
         ..flutterPluginsDependenciesFile = flutterProject.directory.childFile(
           '.flutter-plugins-dependencies',
         )
@@ -40,29 +45,12 @@ void main() {
         ..android = FakeAndroidProject()
         ..web = FakeWebProject()
         ..windows = FakeWindowsProject()
-        ..linux = FakeLinuxProject();
-      flutterProject.directory.childDirectory('.dart_tool').childFile('package_config.json')
-        ..createSync(recursive: true)
-        ..writeAsStringSync('''
-{
-  "packages": [],
-  "configVersion": 2
-}
-''');
-    }
+        ..linux = FakeLinuxProject()
+        ..packageConfig = flutterProject.directory
+            .childDirectory('.dart_tool')
+            .childFile('package_config.json');
 
-    setUp(() async {
-      fs = MemoryFileSystem.test();
-      cocoaPods = FakeCocoaPods();
-      logger = BufferLogger.test();
-    });
-
-    void createFakePlugins(
-      FlutterProject flutterProject,
-      FileSystem fileSystem,
-      List<String> pluginNames,
-    ) {
-      const String pluginYamlTemplate = '''
+      const pluginYamlTemplate = '''
       flutter:
         plugin:
           platforms:
@@ -73,79 +61,72 @@ void main() {
       ''';
 
       final Directory fakePubCache = fileSystem.systemTempDirectory.childDirectory('cache');
-      final File packageConfigFile = flutterProject.directory
-        .childDirectory('.dart_tool')
-        .childFile('package_config.json')..createSync(recursive: true);
-      final Map<String, Object?> packageConfig = <String, Object?>{
-        'packages': <Object?>[],
-        'configVersion': 2,
-      };
-      for (final String name in pluginNames) {
+
+      writePackageConfigFiles(
+        directory: flutterProject.directory,
+        mainLibName: 'my_app',
+        packages: <String, String>{
+          for (final String plugin in pluginNames)
+            plugin: fakePubCache.childDirectory(plugin).uri.toString(),
+        },
+      );
+
+      for (final name in pluginNames) {
+        flutterProject.manifest.dependencies.add(name);
         final Directory pluginDirectory = fakePubCache.childDirectory(name);
-        (packageConfig['packages']! as List<Object?>).add(<String, Object?>{
-          'name': name,
-          'rootUri': pluginDirectory.uri.toString(),
-          'packageUri': 'lib/',
-        });
         pluginDirectory.childFile('pubspec.yaml')
           ..createSync(recursive: true)
           ..writeAsStringSync(pluginYamlTemplate.replaceAll('PLUGIN_CLASS', name));
       }
-
-      packageConfigFile.writeAsStringSync(jsonEncode(packageConfig));
     }
+
+    setUp(() async {
+      fs = MemoryFileSystem.test();
+      cocoaPods = FakeCocoaPods();
+      logger = BufferLogger.test();
+      toolContext = FakeToolContext(fs: fs, logger: logger);
+    });
 
     group('for iOS', () {
       group('using CocoaPods only', () {
-        testUsingContext(
-          'processes when there are plugins',
-          () async {
-            final FakeFlutterProject flutterProject = FakeFlutterProject();
-            setUpProject(flutterProject, fs);
-            createFakePlugins(flutterProject, fs, <String>['plugin_one', 'plugin_two']);
+        test('processes when there are plugins', () async {
+          final flutterProject = FakeFlutterProject();
+          setUpProject(flutterProject, fs, pluginNames: <String>['plugin_one', 'plugin_two']);
 
-            await processPodsIfNeeded(
-              flutterProject.ios,
-              fs.currentDirectory.childDirectory('build').path,
-              BuildMode.debug,
-            );
-            expect(cocoaPods.processedPods, isTrue);
-          },
-          overrides: <Type, Generator>{
-            FileSystem: () => fs,
-            ProcessManager: FakeProcessManager.empty,
-            Pub: FakePubWithPrimedDeps.new,
-            CocoaPods: () => cocoaPods,
-          },
-        );
+          await processPodsIfNeeded(
+            flutterProject.ios,
+            fs.currentDirectory.childDirectory('build').path,
+            BuildMode.debug,
+            cocoaPods: cocoaPods,
+            featureFlags: TestFeatureFlags(),
+            templateRenderer: const MustacheTemplateRenderer(),
+            toolContext: toolContext,
+          );
+          expect(cocoaPods.processedPods, isTrue);
+        });
 
-        testUsingContext(
-          'processes when no plugins but the project is a module and podfile exists',
-          () async {
-            final FakeFlutterProject flutterProject = FakeFlutterProject();
-            setUpProject(flutterProject, fs);
-            flutterProject.isModule = true;
-            flutterProject.ios.podfile.createSync(recursive: true);
+        test('processes when no plugins but the project is a module and podfile exists', () async {
+          final flutterProject = FakeFlutterProject();
+          setUpProject(flutterProject, fs);
+          flutterProject.isModule = true;
+          flutterProject.ios.podfile.createSync(recursive: true);
 
-            await processPodsIfNeeded(
-              flutterProject.ios,
-              fs.currentDirectory.childDirectory('build').path,
-              BuildMode.debug,
-            );
-            expect(cocoaPods.processedPods, isTrue);
-          },
-          overrides: <Type, Generator>{
-            FileSystem: () => fs,
-            ProcessManager: FakeProcessManager.empty,
-            Pub: FakePubWithPrimedDeps.new,
-            CocoaPods: () => cocoaPods,
-          },
-        );
+          await processPodsIfNeeded(
+            flutterProject.ios,
+            fs.currentDirectory.childDirectory('build').path,
+            BuildMode.debug,
+            cocoaPods: cocoaPods,
+            featureFlags: TestFeatureFlags(),
+            templateRenderer: const MustacheTemplateRenderer(),
+            toolContext: toolContext,
+          );
+          expect(cocoaPods.processedPods, isTrue);
+        });
 
-        testUsingContext(
+        test(
           "skips when no plugins and the project is a module but podfile doesn't exist",
           () async {
-            final FakeFlutterProject flutterProject = FakeFlutterProject();
+            final flutterProject = FakeFlutterProject();
             setUpProject(flutterProject, fs);
             flutterProject.isModule = true;
 
@@ -153,175 +134,165 @@ void main() {
               flutterProject.ios,
               fs.currentDirectory.childDirectory('build').path,
               BuildMode.debug,
+              cocoaPods: cocoaPods,
+              featureFlags: TestFeatureFlags(),
+              templateRenderer: const MustacheTemplateRenderer(),
+              toolContext: toolContext,
             );
             expect(cocoaPods.processedPods, isFalse);
           },
-          overrides: <Type, Generator>{
-            FileSystem: () => fs,
-            ProcessManager: FakeProcessManager.empty,
-            Pub: FakePubWithPrimedDeps.new,
-            CocoaPods: () => cocoaPods,
-          },
         );
 
-        testUsingContext(
-          'skips when no plugins and project is not a module',
-          () async {
-            final FakeFlutterProject flutterProject = FakeFlutterProject();
-            setUpProject(flutterProject, fs);
+        test('skips when no plugins and project is not a module', () async {
+          final flutterProject = FakeFlutterProject();
+          setUpProject(flutterProject, fs);
 
-            await processPodsIfNeeded(
-              flutterProject.ios,
-              fs.currentDirectory.childDirectory('build').path,
-              BuildMode.debug,
-            );
-            expect(cocoaPods.processedPods, isFalse);
-          },
-          overrides: <Type, Generator>{
-            FileSystem: () => fs,
-            ProcessManager: FakeProcessManager.empty,
-            Pub: FakePubWithPrimedDeps.new,
-            CocoaPods: () => cocoaPods,
-          },
-        );
+          await processPodsIfNeeded(
+            flutterProject.ios,
+            fs.currentDirectory.childDirectory('build').path,
+            BuildMode.debug,
+            cocoaPods: cocoaPods,
+            featureFlags: TestFeatureFlags(),
+            templateRenderer: const MustacheTemplateRenderer(),
+            toolContext: toolContext,
+          );
+          expect(cocoaPods.processedPods, isFalse);
+        });
       });
 
       group('using Swift Package Manager', () {
-        testUsingContext(
-          'processes if podfile exists',
-          () async {
-            final FakeFlutterProject flutterProject = FakeFlutterProject();
-            setUpProject(flutterProject, fs);
-            createFakePlugins(flutterProject, fs, <String>['plugin_one', 'plugin_two']);
-            flutterProject.ios.usesSwiftPackageManager = true;
-            flutterProject.ios.podfile.createSync(recursive: true);
+        test('processes if podfile exists', () async {
+          final flutterProject = FakeFlutterProject();
+          setUpProject(flutterProject, fs, pluginNames: <String>['plugin_one', 'plugin_two']);
+          flutterProject.ios.usesSwiftPackageManager = true;
+          flutterProject.ios.podfile.createSync(recursive: true);
 
-            await processPodsIfNeeded(
-              flutterProject.ios,
-              fs.currentDirectory.childDirectory('build').path,
-              BuildMode.debug,
-            );
-            expect(cocoaPods.processedPods, isTrue);
-          },
-          overrides: <Type, Generator>{
-            FileSystem: () => fs,
-            ProcessManager: FakeProcessManager.empty,
-            Pub: FakePubWithPrimedDeps.new,
-            CocoaPods: () => cocoaPods,
-          },
-        );
+          await processPodsIfNeeded(
+            flutterProject.ios,
+            fs.currentDirectory.childDirectory('build').path,
+            BuildMode.debug,
+            cocoaPods: cocoaPods,
+            featureFlags: TestFeatureFlags(),
+            templateRenderer: const MustacheTemplateRenderer(),
+            toolContext: toolContext,
+          );
+          expect(cocoaPods.processedPods, isTrue);
+        });
 
-        testUsingContext(
-          'skip if podfile does not exists',
-          () async {
-            final FakeFlutterProject flutterProject = FakeFlutterProject();
-            setUpProject(flutterProject, fs);
-            createFakePlugins(flutterProject, fs, <String>['plugin_one', 'plugin_two']);
-            flutterProject.ios.usesSwiftPackageManager = true;
+        test('skip if podfile does not exists', () async {
+          final flutterProject = FakeFlutterProject();
+          setUpProject(flutterProject, fs, pluginNames: <String>['plugin_one', 'plugin_two']);
+          flutterProject.ios.usesSwiftPackageManager = true;
 
-            await processPodsIfNeeded(
-              flutterProject.ios,
-              fs.currentDirectory.childDirectory('build').path,
-              BuildMode.debug,
-            );
-            expect(cocoaPods.processedPods, isFalse);
-          },
-          overrides: <Type, Generator>{
-            FileSystem: () => fs,
-            ProcessManager: FakeProcessManager.empty,
-            CocoaPods: () => cocoaPods,
-          },
-        );
+          await processPodsIfNeeded(
+            flutterProject.ios,
+            fs.currentDirectory.childDirectory('build').path,
+            BuildMode.debug,
+            cocoaPods: cocoaPods,
+            featureFlags: TestFeatureFlags(),
+            templateRenderer: const MustacheTemplateRenderer(),
+            toolContext: toolContext,
+          );
+          expect(cocoaPods.processedPods, isFalse);
+        });
 
-        testUsingContext(
-          'process if podfile does not exists but forceCocoaPodsOnly is true',
-          () async {
-            final FakeFlutterProject flutterProject = FakeFlutterProject();
-            setUpProject(flutterProject, fs);
-            createFakePlugins(flutterProject, fs, <String>['plugin_one', 'plugin_two']);
-            flutterProject.ios.usesSwiftPackageManager = true;
-            final File generatedManifestFile = flutterProject.ios.flutterPluginSwiftPackageManifest;
-            generatedManifestFile.createSync(recursive: true);
+        test('process if podfile does not exists but forceCocoaPodsOnly is true', () async {
+          final flutterProject = FakeFlutterProject();
+          setUpProject(flutterProject, fs, pluginNames: <String>['plugin_one', 'plugin_two']);
+          flutterProject.ios.usesSwiftPackageManager = true;
+          final File generatedManifestFile = flutterProject.ios.flutterPluginSwiftPackageManifest;
+          generatedManifestFile.createSync(recursive: true);
 
-            await processPodsIfNeeded(
-              flutterProject.ios,
-              fs.currentDirectory.childDirectory('build').path,
-              BuildMode.debug,
-              forceCocoaPodsOnly: true,
-            );
-            expect(cocoaPods.processedPods, isTrue);
-            expect(cocoaPods.podfileSetup, isTrue);
-            expect(
-              logger.warningText,
-              'Swift Package Manager does not yet support this command. '
-              'CocoaPods will be used instead.\n',
-            );
-            expect(generatedManifestFile, exists);
-            const String emptyDependencies = 'dependencies: [\n        \n    ],\n';
-            expect(generatedManifestFile.readAsStringSync(), contains(emptyDependencies));
-          },
-          overrides: <Type, Generator>{
-            FileSystem: () => fs,
-            ProcessManager: FakeProcessManager.empty,
-            Pub: FakePubWithPrimedDeps.new,
-            CocoaPods: () => cocoaPods,
-            Logger: () => logger,
-          },
-        );
+          await processPodsIfNeeded(
+            flutterProject.ios,
+            fs.currentDirectory.childDirectory('build').path,
+            BuildMode.debug,
+            cocoaPods: cocoaPods,
+            featureFlags: TestFeatureFlags(),
+            templateRenderer: const MustacheTemplateRenderer(),
+            toolContext: toolContext,
+            forceCocoaPodsOnly: true,
+          );
+          expect(cocoaPods.processedPods, isTrue);
+          expect(cocoaPods.podfileSetup, isTrue);
+          expect(
+            logger.warningText,
+            'Swift Package Manager does not yet support this command. '
+            'CocoaPods will be used instead.\n',
+          );
+          expect(generatedManifestFile, exists);
+          const emptyDependencies = 'dependencies: [\n        \n    ],\n';
+          expect(generatedManifestFile.readAsStringSync(), contains(emptyDependencies));
+        });
+
+        test('sets swift_package_manager_enabled when forceSwiftPM is true', () async {
+          final flutterProject = FakeFlutterProject();
+          setUpProject(flutterProject, fs, pluginNames: <String>['plugin_one', 'plugin_two']);
+
+          await processPodsIfNeeded(
+            flutterProject.ios,
+            fs.currentDirectory.childDirectory('build').path,
+            BuildMode.debug,
+            cocoaPods: cocoaPods,
+            featureFlags: TestFeatureFlags(),
+            templateRenderer: const MustacheTemplateRenderer(),
+            toolContext: toolContext,
+            forceSwiftPM: true,
+          );
+
+          expect(flutterProject.flutterPluginsDependenciesFile, exists);
+          final String pluginsString = flutterProject.flutterPluginsDependenciesFile
+              .readAsStringSync();
+          final jsonContent = json.decode(pluginsString) as Map<String, Object?>;
+
+          expect(jsonContent['swift_package_manager_enabled'], <String, Object?>{
+            'ios': true,
+            'macos': true,
+          });
+        });
       });
     });
 
     group('for macOS', () {
       group('using CocoaPods only', () {
-        testUsingContext(
-          'processes when there are plugins',
-          () async {
-            final FakeFlutterProject flutterProject = FakeFlutterProject();
-            setUpProject(flutterProject, fs);
-            createFakePlugins(flutterProject, fs, <String>['plugin_one', 'plugin_two']);
+        test('processes when there are plugins', () async {
+          final flutterProject = FakeFlutterProject();
+          setUpProject(flutterProject, fs, pluginNames: <String>['plugin_one', 'plugin_two']);
 
-            await processPodsIfNeeded(
-              flutterProject.macos,
-              fs.currentDirectory.childDirectory('build').path,
-              BuildMode.debug,
-            );
-            expect(cocoaPods.processedPods, isTrue);
-          },
-          overrides: <Type, Generator>{
-            FileSystem: () => fs,
-            ProcessManager: FakeProcessManager.empty,
-            Pub: FakePubWithPrimedDeps.new,
-            CocoaPods: () => cocoaPods,
-          },
-        );
+          await processPodsIfNeeded(
+            flutterProject.macos,
+            fs.currentDirectory.childDirectory('build').path,
+            BuildMode.debug,
+            cocoaPods: cocoaPods,
+            featureFlags: TestFeatureFlags(),
+            templateRenderer: const MustacheTemplateRenderer(),
+            toolContext: toolContext,
+          );
+          expect(cocoaPods.processedPods, isTrue);
+        });
 
-        testUsingContext(
-          'processes when no plugins but the project is a module and podfile exists',
-          () async {
-            final FakeFlutterProject flutterProject = FakeFlutterProject();
-            setUpProject(flutterProject, fs);
-            flutterProject.isModule = true;
-            flutterProject.macos.podfile.createSync(recursive: true);
+        test('processes when no plugins but the project is a module and podfile exists', () async {
+          final flutterProject = FakeFlutterProject();
+          setUpProject(flutterProject, fs);
+          flutterProject.isModule = true;
+          flutterProject.macos.podfile.createSync(recursive: true);
 
-            await processPodsIfNeeded(
-              flutterProject.macos,
-              fs.currentDirectory.childDirectory('build').path,
-              BuildMode.debug,
-            );
-            expect(cocoaPods.processedPods, isTrue);
-          },
-          overrides: <Type, Generator>{
-            FileSystem: () => fs,
-            ProcessManager: FakeProcessManager.empty,
-            Pub: FakePubWithPrimedDeps.new,
-            CocoaPods: () => cocoaPods,
-          },
-        );
+          await processPodsIfNeeded(
+            flutterProject.macos,
+            fs.currentDirectory.childDirectory('build').path,
+            BuildMode.debug,
+            cocoaPods: cocoaPods,
+            featureFlags: TestFeatureFlags(),
+            templateRenderer: const MustacheTemplateRenderer(),
+            toolContext: toolContext,
+          );
+          expect(cocoaPods.processedPods, isTrue);
+        });
 
-        testUsingContext(
+        test(
           "skips when no plugins and the project is a module but podfile doesn't exist",
           () async {
-            final FakeFlutterProject flutterProject = FakeFlutterProject();
+            final flutterProject = FakeFlutterProject();
             setUpProject(flutterProject, fs);
             flutterProject.isModule = true;
 
@@ -329,123 +300,97 @@ void main() {
               flutterProject.macos,
               fs.currentDirectory.childDirectory('build').path,
               BuildMode.debug,
+              cocoaPods: cocoaPods,
+              featureFlags: TestFeatureFlags(),
+              templateRenderer: const MustacheTemplateRenderer(),
+              toolContext: toolContext,
             );
             expect(cocoaPods.processedPods, isFalse);
           },
-          overrides: <Type, Generator>{
-            FileSystem: () => fs,
-            ProcessManager: FakeProcessManager.empty,
-            Pub: FakePubWithPrimedDeps.new,
-            CocoaPods: () => cocoaPods,
-          },
         );
 
-        testUsingContext(
-          'skips when no plugins and project is not a module',
-          () async {
-            final FakeFlutterProject flutterProject = FakeFlutterProject();
-            setUpProject(flutterProject, fs);
+        test('skips when no plugins and project is not a module', () async {
+          final flutterProject = FakeFlutterProject();
+          setUpProject(flutterProject, fs);
 
-            await processPodsIfNeeded(
-              flutterProject.macos,
-              fs.currentDirectory.childDirectory('build').path,
-              BuildMode.debug,
-            );
-            expect(cocoaPods.processedPods, isFalse);
-          },
-          overrides: <Type, Generator>{
-            FileSystem: () => fs,
-            ProcessManager: FakeProcessManager.empty,
-            Pub: FakePubWithPrimedDeps.new,
-            CocoaPods: () => cocoaPods,
-          },
-        );
+          await processPodsIfNeeded(
+            flutterProject.macos,
+            fs.currentDirectory.childDirectory('build').path,
+            BuildMode.debug,
+            cocoaPods: cocoaPods,
+            featureFlags: TestFeatureFlags(),
+            templateRenderer: const MustacheTemplateRenderer(),
+            toolContext: toolContext,
+          );
+          expect(cocoaPods.processedPods, isFalse);
+        });
       });
 
       group('using Swift Package Manager', () {
-        testUsingContext(
-          'processes if podfile exists',
-          () async {
-            final FakeFlutterProject flutterProject = FakeFlutterProject();
-            setUpProject(flutterProject, fs);
-            createFakePlugins(flutterProject, fs, <String>['plugin_one', 'plugin_two']);
-            flutterProject.macos.usesSwiftPackageManager = true;
-            flutterProject.macos.podfile.createSync(recursive: true);
+        test('processes if podfile exists', () async {
+          final flutterProject = FakeFlutterProject();
+          setUpProject(flutterProject, fs, pluginNames: <String>['plugin_one', 'plugin_two']);
+          flutterProject.macos.usesSwiftPackageManager = true;
+          flutterProject.macos.podfile.createSync(recursive: true);
 
-            await processPodsIfNeeded(
-              flutterProject.macos,
-              fs.currentDirectory.childDirectory('build').path,
-              BuildMode.debug,
-            );
-            expect(cocoaPods.processedPods, isTrue);
-          },
-          overrides: <Type, Generator>{
-            FileSystem: () => fs,
-            ProcessManager: FakeProcessManager.empty,
-            Pub: FakePubWithPrimedDeps.new,
-            CocoaPods: () => cocoaPods,
-          },
-        );
+          await processPodsIfNeeded(
+            flutterProject.macos,
+            fs.currentDirectory.childDirectory('build').path,
+            BuildMode.debug,
+            cocoaPods: cocoaPods,
+            featureFlags: TestFeatureFlags(),
+            templateRenderer: const MustacheTemplateRenderer(),
+            toolContext: toolContext,
+          );
+          expect(cocoaPods.processedPods, isTrue);
+        });
 
-        testUsingContext(
-          'skip if podfile does not exists',
-          () async {
-            final FakeFlutterProject flutterProject = FakeFlutterProject();
-            setUpProject(flutterProject, fs);
-            createFakePlugins(flutterProject, fs, <String>['plugin_one', 'plugin_two']);
-            flutterProject.macos.usesSwiftPackageManager = true;
+        test('skip if podfile does not exists', () async {
+          final flutterProject = FakeFlutterProject();
+          setUpProject(flutterProject, fs, pluginNames: <String>['plugin_one', 'plugin_two']);
+          flutterProject.macos.usesSwiftPackageManager = true;
 
-            await processPodsIfNeeded(
-              flutterProject.macos,
-              fs.currentDirectory.childDirectory('build').path,
-              BuildMode.debug,
-            );
-            expect(cocoaPods.processedPods, isFalse);
-          },
-          overrides: <Type, Generator>{
-            FileSystem: () => fs,
-            ProcessManager: FakeProcessManager.empty,
-            CocoaPods: () => cocoaPods,
-          },
-        );
+          await processPodsIfNeeded(
+            flutterProject.macos,
+            fs.currentDirectory.childDirectory('build').path,
+            BuildMode.debug,
+            cocoaPods: cocoaPods,
+            featureFlags: TestFeatureFlags(),
+            templateRenderer: const MustacheTemplateRenderer(),
+            toolContext: toolContext,
+          );
+          expect(cocoaPods.processedPods, isFalse);
+        });
 
-        testUsingContext(
-          'process if podfile does not exists but forceCocoaPodsOnly is true',
-          () async {
-            final FakeFlutterProject flutterProject = FakeFlutterProject();
-            setUpProject(flutterProject, fs);
-            createFakePlugins(flutterProject, fs, <String>['plugin_one', 'plugin_two']);
-            flutterProject.macos.usesSwiftPackageManager = true;
-            final File generatedManifestFile =
-                flutterProject.macos.flutterPluginSwiftPackageManifest;
-            generatedManifestFile.createSync(recursive: true);
+        test('process if podfile does not exists but forceCocoaPodsOnly is true', () async {
+          final flutterProject = FakeFlutterProject();
+          setUpProject(flutterProject, fs, pluginNames: <String>['plugin_one', 'plugin_two']);
+          flutterProject.macos.usesSwiftPackageManager = true;
+          final File generatedManifestFile = flutterProject.macos.flutterPluginSwiftPackageManifest;
+          generatedManifestFile.createSync(recursive: true);
 
-            await processPodsIfNeeded(
-              flutterProject.macos,
-              fs.currentDirectory.childDirectory('build').path,
-              BuildMode.debug,
-              forceCocoaPodsOnly: true,
-            );
-            expect(cocoaPods.processedPods, isTrue);
-            expect(cocoaPods.podfileSetup, isTrue);
-            expect(
-              logger.warningText,
-              'Swift Package Manager does not yet support this command. '
-              'CocoaPods will be used instead.\n',
-            );
+          await processPodsIfNeeded(
+            flutterProject.macos,
+            fs.currentDirectory.childDirectory('build').path,
+            BuildMode.debug,
+            cocoaPods: cocoaPods,
+            featureFlags: TestFeatureFlags(),
+            templateRenderer: const MustacheTemplateRenderer(),
+            toolContext: toolContext,
+            forceCocoaPodsOnly: true,
+          );
+          expect(cocoaPods.processedPods, isTrue);
+          expect(cocoaPods.podfileSetup, isTrue);
+          expect(
+            logger.warningText,
+            'Swift Package Manager does not yet support this command. '
+            'CocoaPods will be used instead.\n',
+          );
 
-            expect(generatedManifestFile, exists);
-            const String emptyDependencies = 'dependencies: [\n        \n    ],\n';
-            expect(generatedManifestFile.readAsStringSync(), contains(emptyDependencies));
-          },
-          overrides: <Type, Generator>{
-            FileSystem: () => fs,
-            ProcessManager: FakeProcessManager.empty,
-            Pub: FakePubWithPrimedDeps.new,
-            CocoaPods: () => cocoaPods,
-            Logger: () => logger,
-          },
-        );
+          expect(generatedManifestFile, exists);
+          const emptyDependencies = 'dependencies: [\n        \n    ],\n';
+          expect(generatedManifestFile.readAsStringSync(), contains(emptyDependencies));
+        });
       });
     });
   });
@@ -453,7 +398,13 @@ void main() {
 
 class FakeFlutterManifest extends Fake implements FlutterManifest {
   @override
-  Set<String> get dependencies => <String>{};
+  Logger get logger => BufferLogger.test();
+  @override
+  late Set<String> dependencies = <String>{};
+  @override
+  String get appName => 'my_app';
+  @override
+  YamlMap toYaml() => YamlMap.wrap(<String, String>{});
 }
 
 class FakeFlutterProject extends Fake implements FlutterProject {
@@ -465,9 +416,6 @@ class FakeFlutterProject extends Fake implements FlutterProject {
 
   @override
   late Directory directory;
-
-  @override
-  late File flutterPluginsFile;
 
   @override
   late File flutterPluginsDependenciesFile;
@@ -489,6 +437,9 @@ class FakeFlutterProject extends Fake implements FlutterProject {
 
   @override
   late WindowsProject windows;
+
+  @override
+  late File packageConfig;
 }
 
 class FakeMacOSProject extends Fake implements MacOSProject {
@@ -517,12 +468,23 @@ class FakeMacOSProject extends Fake implements MacOSProject {
       hostAppRoot.childDirectory('Runner.xcodeproj').childFile('project.pbxproj');
 
   @override
-  File get flutterPluginSwiftPackageManifest => hostAppRoot
-      .childDirectory('Flutter')
-      .childDirectory('ephemeral')
-      .childDirectory('Packages')
-      .childDirectory('FlutterGeneratedPluginSwiftPackage')
-      .childFile('Package.swift');
+  Directory get ephemeralDirectory =>
+      hostAppRoot.childDirectory('Flutter').childDirectory('ephemeral');
+
+  @override
+  Directory get flutterSwiftPackagesDirectory => ephemeralDirectory.childDirectory('Packages');
+
+  @override
+  Directory get relativeSwiftPackagesDirectory =>
+      flutterSwiftPackagesDirectory.childDirectory('.packages');
+
+  @override
+  Directory get flutterPluginSwiftPackageDirectory =>
+      flutterSwiftPackagesDirectory.childDirectory('FlutterGeneratedPluginSwiftPackage');
+
+  @override
+  File get flutterPluginSwiftPackageManifest =>
+      flutterPluginSwiftPackageDirectory.childFile('Package.swift');
 
   @override
   bool usesSwiftPackageManager = false;
@@ -558,12 +520,23 @@ class FakeIosProject extends Fake implements IosProject {
       hostAppRoot.childDirectory('Runner.xcodeproj').childFile('project.pbxproj');
 
   @override
-  File get flutterPluginSwiftPackageManifest => hostAppRoot
-      .childDirectory('Flutter')
-      .childDirectory('ephemeral')
-      .childDirectory('Packages')
-      .childDirectory('FlutterGeneratedPluginSwiftPackage')
-      .childFile('Package.swift');
+  Directory get ephemeralDirectory =>
+      hostAppRoot.childDirectory('Flutter').childDirectory('ephemeral');
+
+  @override
+  Directory get flutterSwiftPackagesDirectory => ephemeralDirectory.childDirectory('Packages');
+
+  @override
+  Directory get relativeSwiftPackagesDirectory =>
+      flutterSwiftPackagesDirectory.childDirectory('.packages');
+
+  @override
+  Directory get flutterPluginSwiftPackageDirectory =>
+      flutterSwiftPackagesDirectory.childDirectory('FlutterGeneratedPluginSwiftPackage');
+
+  @override
+  File get flutterPluginSwiftPackageManifest =>
+      flutterPluginSwiftPackageDirectory.childFile('Package.swift');
 
   @override
   bool usesSwiftPackageManager = false;

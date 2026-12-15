@@ -6,11 +6,14 @@ import 'dart:async';
 
 import 'package:meta/meta.dart';
 import 'package:process/process.dart';
+import 'package:unified_analytics/unified_analytics.dart';
 
 import '../convert.dart';
-import '../globals.dart' as globals;
+import 'async_guard.dart';
+import 'exit.dart';
 import 'io.dart';
 import 'logger.dart';
+import 'utils.dart';
 
 typedef StringConverter = String? Function(String string);
 
@@ -26,6 +29,9 @@ typedef ShutdownHook = FutureOr<void> Function();
 abstract class ShutdownHooks {
   factory ShutdownHooks() = _DefaultShutdownHooks;
 
+  /// Indicates whether the shutdown hooks have been run.
+  bool get isShuttingDown;
+
   /// Registers a [ShutdownHook] to be executed before the VM exits.
   void addShutdownHook(ShutdownHook shutdownHook);
 
@@ -35,7 +41,7 @@ abstract class ShutdownHooks {
   /// Runs all registered shutdown hooks and returns a future that completes when
   /// all such hooks have finished.
   ///
-  /// Shutdown hooks will be run in groups by their [ShutdownStage]. All shutdown
+  /// Shutdown hooks will be run in groups by their shutdown stage. All shutdown
   /// hooks within a given stage will be started in parallel and will be
   /// guaranteed to run to completion before shutdown hooks in the next stage are
   /// started.
@@ -49,9 +55,13 @@ class _DefaultShutdownHooks implements ShutdownHooks {
   _DefaultShutdownHooks();
 
   @override
-  final List<ShutdownHook> registeredHooks = <ShutdownHook>[];
+  final registeredHooks = <ShutdownHook>[];
 
-  bool _shutdownHooksRunning = false;
+  @override
+  bool get isShuttingDown => _isShuttingDown;
+  var _isShuttingDown = false;
+
+  var _shutdownHooksRunning = false;
 
   @override
   void addShutdownHook(ShutdownHook shutdownHook) {
@@ -61,18 +71,40 @@ class _DefaultShutdownHooks implements ShutdownHooks {
 
   @override
   Future<void> runShutdownHooks(Logger logger) async {
+    if (_isShuttingDown) {
+      return;
+    }
+    _isShuttingDown = true;
     logger.printTrace(
       'Running ${registeredHooks.length} shutdown hook${registeredHooks.length == 1 ? '' : 's'}',
     );
     _shutdownHooksRunning = true;
+    final uncaught = <(Object, StackTrace)>[];
     try {
-      final List<Future<dynamic>> futures = <Future<dynamic>>[
-        for (final ShutdownHook shutdownHook in registeredHooks)
-          if (shutdownHook() case final Future<dynamic> result) result,
-      ];
-      await Future.wait<dynamic>(futures);
+      final futures = <Future<void>>[];
+      for (final ShutdownHook shutdownHook in registeredHooks) {
+        try {
+          final Future<void> future = asyncGuard<void>(
+            () async => shutdownHook(),
+            onError: (Object e, StackTrace s) {
+              uncaught.add((e, s));
+            },
+          );
+          futures.add(future);
+        } on Object catch (e, s) {
+          uncaught.add((e, s));
+        }
+      }
+      await Future.wait<void>(futures);
     } finally {
       _shutdownHooksRunning = false;
+    }
+    if (uncaught.isNotEmpty) {
+      logger.printWarning('One or more uncaught errors occurred shutting down:');
+      for (final (Object e, StackTrace s) in uncaught) {
+        logger.printWarning('$e', indent: 2);
+        logger.printTrace('$s');
+      }
     }
     logger.printTrace('Shutdown hooks complete');
   }
@@ -101,9 +133,12 @@ class RunResult {
   String get stdout => processResult.stdout as String;
   String get stderr => processResult.stderr as String;
 
+  /// Returns the command executed.
+  List<String> get command => [..._command];
+
   @override
   String toString() {
-    final StringBuffer out = StringBuffer();
+    final out = StringBuffer();
     if (stdout.isNotEmpty) {
       out.writeln(stdout);
     }
@@ -143,11 +178,15 @@ abstract class ProcessUtils {
   /// When [environment] is supplied, it is used as the environment for the child
   /// process.
   ///
-  /// When [timeout] is supplied, [runAsync] will kill the child process and
-  /// throw a [ProcessException] when it doesn't finish in time.
+  /// When [timeout] is supplied, kills the child process and
+  /// throws a [ProcessException] when it doesn't finish in time.
   ///
   /// If [timeout] is supplied, the command will be retried [timeoutRetries] times
   /// if it times out.
+  ///
+  /// The child process's stdout and stderr are decoded with [encoding], which
+  /// defaults to the system encoding. When [timeout] is supplied, they are
+  /// always decoded as UTF-8.
   Future<RunResult> run(
     List<String> cmd, {
     bool throwOnError = false,
@@ -157,6 +196,7 @@ abstract class ProcessUtils {
     Map<String, String>? environment,
     Duration? timeout,
     int timeoutRetries = 0,
+    Encoding encoding = systemEncoding,
   });
 
   /// Run the command and block waiting for its result.
@@ -228,7 +268,7 @@ abstract class ProcessUtils {
   ///
   /// However it did not catch a [SocketException] on Linux.
   ///
-  /// As part of making sure errors are caught, this function will call [flush]
+  /// As part of making sure errors are caught, this function will call [IOSink.flush]
   /// on [stdin] to ensure that [line] is written to the pipe before this
   /// function returns. This means completion will be blocked if the kernel
   /// buffer of the pipe is full.
@@ -277,7 +317,7 @@ abstract class ProcessUtils {
     required String content,
     required bool isLine,
   }) {
-    final Completer<void> completer = Completer<void>();
+    final completer = Completer<void>();
 
     void handleError(Object error, StackTrace stackTrace) {
       completer.completeError(error, stackTrace);
@@ -301,9 +341,7 @@ abstract class ProcessUtils {
 }
 
 class _DefaultProcessUtils implements ProcessUtils {
-  _DefaultProcessUtils({required ProcessManager processManager, required Logger logger})
-    : _processManager = processManager,
-      _logger = logger;
+  _DefaultProcessUtils({required this._processManager, required this._logger});
 
   final ProcessManager _processManager;
 
@@ -319,6 +357,7 @@ class _DefaultProcessUtils implements ProcessUtils {
     Map<String, String>? environment,
     Duration? timeout,
     int timeoutRetries = 0,
+    Encoding encoding = systemEncoding,
   }) async {
     if (cmd.isEmpty) {
       throw ArgumentError('cmd must be a non-empty list');
@@ -335,8 +374,10 @@ class _DefaultProcessUtils implements ProcessUtils {
         cmd,
         workingDirectory: workingDirectory,
         environment: _environment(allowReentrantFlutter, environment),
+        stdoutEncoding: encoding,
+        stderrEncoding: encoding,
       );
-      final RunResult runResult = RunResult(results, cmd);
+      final runResult = RunResult(results, cmd);
       _logger.printTrace(runResult.toString());
       if (throwOnError &&
           runResult.exitCode != 0 &&
@@ -361,18 +402,16 @@ class _DefaultProcessUtils implements ProcessUtils {
         environment: environment,
       );
 
-      final StringBuffer stdoutBuffer = StringBuffer();
-      final StringBuffer stderrBuffer = StringBuffer();
-      final Future<void> stdoutFuture =
-          process.stdout
-              .transform<String>(const Utf8Decoder(reportErrors: false))
-              .listen(stdoutBuffer.write)
-              .asFuture<void>();
-      final Future<void> stderrFuture =
-          process.stderr
-              .transform<String>(const Utf8Decoder(reportErrors: false))
-              .listen(stderrBuffer.write)
-              .asFuture<void>();
+      final stdoutBuffer = StringBuffer();
+      final stderrBuffer = StringBuffer();
+      final Future<void> stdoutFuture = process.stdout
+          .transform<String>(const Utf8Decoder(reportErrors: false))
+          .listen(stdoutBuffer.write)
+          .asFuture<void>();
+      final Future<void> stderrFuture = process.stderr
+          .transform<String>(const Utf8Decoder(reportErrors: false))
+          .listen(stderrBuffer.write)
+          .asFuture<void>();
 
       int? exitCode;
       exitCode = await process.exitCode
@@ -404,13 +443,8 @@ class _DefaultProcessUtils implements ProcessUtils {
       stdoutString = stdoutBuffer.toString();
       stderrString = stderrBuffer.toString();
 
-      final ProcessResult result = ProcessResult(
-        process.pid,
-        exitCode ?? -1,
-        stdoutString,
-        stderrString,
-      );
-      final RunResult runResult = RunResult(result, cmd);
+      final result = ProcessResult(process.pid, exitCode ?? -1, stdoutString, stderrString);
+      final runResult = RunResult(result, cmd);
 
       // If the process did not timeout. We are done.
       if (exitCode != null) {
@@ -460,11 +494,11 @@ class _DefaultProcessUtils implements ProcessUtils {
       stderrEncoding: encoding,
       stdoutEncoding: encoding,
     );
-    final RunResult runResult = RunResult(results, cmd);
+    final runResult = RunResult(results, cmd);
 
     _logger.printTrace('Exit code ${runResult.exitCode} from: ${cmd.join(' ')}');
 
-    bool failedExitCode = runResult.exitCode != 0;
+    var failedExitCode = runResult.exitCode != 0;
     if (allowedFailures != null && failedExitCode) {
       failedExitCode = !allowedFailures(runResult.exitCode);
     }
@@ -486,7 +520,7 @@ class _DefaultProcessUtils implements ProcessUtils {
     }
 
     if (failedExitCode && throwOnError) {
-      String message = 'The command failed with exit code ${runResult.exitCode}';
+      var message = 'The command failed with exit code ${runResult.exitCode}';
       if (verboseExceptions) {
         message =
             'The command failed\nStdout:\n${runResult.stdout}\n'
@@ -534,8 +568,7 @@ class _DefaultProcessUtils implements ProcessUtils {
       environment: environment,
     );
     final StreamSubscription<String> stdoutSubscription = process.stdout
-        .transform<String>(utf8.decoder)
-        .transform<String>(const LineSplitter())
+        .transform(utf8AllowMalformedLineDecoder)
         .where((String line) => filter == null || filter.hasMatch(line))
         .listen((String line) {
           String? mappedLine = line;
@@ -543,7 +576,7 @@ class _DefaultProcessUtils implements ProcessUtils {
             mappedLine = mapFunction(line);
           }
           if (mappedLine != null) {
-            final String message = '$prefix$mappedLine';
+            final message = '$prefix$mappedLine';
             if (stdoutErrorMatcher?.hasMatch(mappedLine) ?? false) {
               _logger.printError(message, wrap: false);
             } else if (trace) {
@@ -554,8 +587,7 @@ class _DefaultProcessUtils implements ProcessUtils {
           }
         });
     final StreamSubscription<String> stderrSubscription = process.stderr
-        .transform<String>(utf8.decoder)
-        .transform<String>(const LineSplitter())
+        .transform(utf8AllowMalformedLineDecoder)
         .where((String line) => filter == null || filter.hasMatch(line))
         .listen((String line) {
           String? mappedLine = line;
@@ -642,36 +674,57 @@ class _DefaultProcessUtils implements ProcessUtils {
   }
 }
 
-Future<int> exitWithHooks(int code, {required ShutdownHooks shutdownHooks}) async {
-  if (globals.analytics.shouldShowMessage) {
-    globals.logger.printStatus(globals.analytics.getConsentMessage);
-    globals.analytics.clientShowedMessage();
+Future<int> exitWithHooks(
+  int code, {
+  required Analytics analytics,
+  required Logger logger,
+  required ShutdownHooks shutdownHooks,
+}) async {
+  // Suppress the consent notice in machine mode to avoid corrupting machine-readable
+  // output streams (e.g. JSON/daemon), and defer marking it as shown until an interactive run.
+  if (analytics.shouldShowMessage && !logger.isMachine) {
+    logger.printStatus(analytics.getConsentMessage);
+    analytics.clientShowedMessage();
 
     // This trace is searched for in tests.
-    globals.logger.printTrace('Showed analytics consent message.');
+    logger.printTrace('Showed analytics consent message.');
   }
 
   // Run shutdown hooks before flushing logs
-  await shutdownHooks.runShutdownHooks(globals.logger);
+  await shutdownHooks.runShutdownHooks(logger);
 
-  final Completer<void> completer = Completer<void>();
+  final completer = Completer<void>();
 
-  await globals.analytics.close();
+  await analytics.close();
 
   // Give the task / timer queue one cycle through before we hard exit.
   Timer.run(() {
     try {
-      globals.printTrace('exiting with code $code');
+      logger.printTrace('exiting with code $code');
       exit(code);
       completer.complete();
       // This catches all exceptions because the error is propagated on the
       // completer.
     } catch (error, stackTrace) {
-      // ignore: avoid_catches_without_on_clauses
       completer.completeError(error, stackTrace);
     }
   });
 
   await completer.future;
   return code;
+}
+
+/// Provides access to [ProcessManager].
+abstract interface class ProcessManagerProvider {
+  ProcessManager get processManager;
+}
+
+/// Provides access to [ProcessUtils].
+abstract interface class ProcessUtilsProvider {
+  ProcessUtils get processUtils;
+}
+
+/// Provides access to [ShutdownHooks].
+abstract interface class ShutdownHooksProvider {
+  ShutdownHooks get shutdownHooks;
 }

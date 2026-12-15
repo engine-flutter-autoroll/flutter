@@ -14,8 +14,11 @@
 #include "flutter/assets/asset_manager.h"
 #include "flutter/fml/time/time_point.h"
 #include "flutter/lib/ui/semantics/semantics_update.h"
+#include "flutter/lib/ui/window/hit_test_response.h"
 #include "flutter/lib/ui/window/platform_message_response.h"
+#include "flutter/lib/ui/window/point_data.h"
 #include "flutter/lib/ui/window/pointer_data_packet.h"
+#include "flutter/lib/ui/window/view_focus.h"
 #include "flutter/lib/ui/window/viewport_metrics.h"
 #include "flutter/shell/common/display.h"
 #include "fml/macros.h"
@@ -47,6 +50,10 @@ enum class AccessibilityFeatureFlag : int32_t {
   kReduceMotion = 1 << 4,
   kHighContrast = 1 << 5,
   kOnOffSwitchLabels = 1 << 6,
+  kNoAnnounce = 1 << 7,
+  kNoAutoPlayAnimatedImages = 1 << 8,
+  kNoAutoPlayVideos = 1 << 9,
+  kDeterministicCursor = 1 << 10,
 };
 
 //--------------------------------------------------------------------------
@@ -91,9 +98,24 @@ class PlatformConfigurationClient {
   //--------------------------------------------------------------------------
   /// @brief      Receives an updated semantics tree from the Framework.
   ///
+  /// @param[in] viewId The identifier of the view to update.
   /// @param[in] update The updated semantic tree to apply.
   ///
-  virtual void UpdateSemantics(SemanticsUpdate* update) = 0;
+  virtual void UpdateSemantics(int64_t viewId, SemanticsUpdate* update) = 0;
+
+  //--------------------------------------------------------------------------
+  /// @brief      Framework sets the application locale
+  ///
+  /// @param[in] locale The application locale in BCP 47 format.
+  ///
+  virtual void SetApplicationLocale(std::string locale) = 0;
+
+  //--------------------------------------------------------------------------
+  /// @brief      Notifies whether Framework starts generating semantics tree.
+  ///
+  /// @param[in] enabled True if Framework starts generating semantics tree.
+  ///
+  virtual void SetSemanticsTreeEnabled(bool enabled) = 0;
 
   //--------------------------------------------------------------------------
   /// @brief      When the Flutter application has a message to send to the
@@ -166,6 +188,18 @@ class PlatformConfigurationClient {
   /// and send back to Dart.
   ///
   virtual void SetNeedsReportTimings(bool value) = 0;
+
+  //--------------------------------------------------------------------------
+  /// @brief      Resets the engine's internal caches.
+  ///
+  ///             This is primarily intended for test harnesses to ensure test
+  ///             isolation and prevent cached offscreen render targets or other
+  ///             transient engine state from leaking across consecutive tests.
+  ///
+  ///             Production applications should not invoke this method
+  ///             directly. Doing so can cause unnecessary texture
+  ///             reallocation churn and frame hitches.
+  virtual void ResetInternalState() = 0;
 
   //--------------------------------------------------------------------------
   /// @brief      The embedder can specify data that the isolate can request
@@ -257,6 +291,14 @@ class PlatformConfigurationClient {
   virtual double GetScaledFontSize(double unscaled_font_size,
                                    int configuration_id) const = 0;
 
+  //--------------------------------------------------------------------------
+  /// @brief      Notifies the client that the Flutter view focus state has
+  ///             changed and the platform view should be updated.
+  ///
+  /// @param[in]  request  The request to change the focus state of the view.
+  virtual void RequestViewFocusChange(
+      const ViewFocusChangeRequest& request) = 0;
+
   virtual std::shared_ptr<PlatformIsolateManager>
   GetPlatformIsolateManager() = 0;
 
@@ -337,6 +379,23 @@ class PlatformConfiguration final {
   /// @return     Whether the view was removed.
   ///
   bool RemoveView(int64_t view_id);
+
+  //----------------------------------------------------------------------------
+  /// @brief      Notify the isolate that the focus state of a native view has
+  ///             changed.
+  ///
+  /// @param[in]  event  The focus event describing the change.
+  ///
+  /// @return     Whether the focus event was sent.
+  bool SendFocusEvent(const ViewFocusEvent& event);
+
+  /// @brief     Sets the opaque identifier of the engine.
+  ///
+  ///            The identifier can be passed from Dart to native code to
+  ///            retrieve the engine instance.
+  ///
+  /// @return    Whether the identifier was set.
+  bool SetEngineId(int64_t engine_id);
 
   //----------------------------------------------------------------------------
   /// @brief      Update the view metrics for the specified view.
@@ -420,17 +479,30 @@ class PlatformConfiguration final {
   void DispatchPointerDataPacket(const PointerDataPacket& packet);
 
   //----------------------------------------------------------------------------
+  /// @brief      Requests to perform framework hit test from the engine.
+  ///
+  /// @param[in]  view_id The identifier of the flutter view that
+  ///                     should be hit tested.
+  /// @param[in]  offset  The position in the view that should be hit tested.
+  ///
+  /// @return     The hit test response.
+  ///
+  HitTestResponse HitTest(int64_t view_id, const flutter::PointData offset);
+
+  //----------------------------------------------------------------------------
   /// @brief      Notifies the framework that the embedder encountered an
   ///             accessibility related action on the specified node. This call
   ///             originates on the platform view and has been forwarded to the
   ///             platform configuration here by the engine.
   ///
+  /// @param[in]  view_id The identifier of the view.
   /// @param[in]  node_id The identifier of the accessibility node.
   /// @param[in]  action  The accessibility related action performed on the
   ///                     node of the specified ID.
   /// @param[in]  args    Optional data that applies to the specified action.
   ///
-  void DispatchSemanticsAction(int32_t node_id,
+  void DispatchSemanticsAction(int64_t view_id,
+                               int32_t node_id,
                                SemanticsAction action,
                                fml::MallocMapping args);
 
@@ -529,6 +601,8 @@ class PlatformConfiguration final {
   tonic::DartPersistentValue on_error_;
   tonic::DartPersistentValue add_view_;
   tonic::DartPersistentValue remove_view_;
+  tonic::DartPersistentValue send_view_focus_event_;
+  tonic::DartPersistentValue set_engine_id_;
   tonic::DartPersistentValue update_window_metrics_;
   tonic::DartPersistentValue update_displays_;
   tonic::DartPersistentValue update_locales_;
@@ -538,6 +612,7 @@ class PlatformConfiguration final {
   tonic::DartPersistentValue update_accessibility_features_;
   tonic::DartPersistentValue dispatch_platform_message_;
   tonic::DartPersistentValue dispatch_pointer_data_packet_;
+  tonic::DartPersistentValue hit_test_;
   tonic::DartPersistentValue dispatch_semantics_action_;
   tonic::DartPersistentValue begin_frame_;
   tonic::DartPersistentValue draw_frame_;
@@ -592,9 +667,15 @@ class PlatformConfigurationNativeApi {
                      double width,
                      double height);
 
-  static void UpdateSemantics(SemanticsUpdate* update);
+  static void UpdateSemantics(int64_t viewId, SemanticsUpdate* update);
+
+  static void SetApplicationLocale(std::string locale);
+
+  static void SetSemanticsTreeEnabled(bool enabled);
 
   static void SetNeedsReportTimings(bool value);
+
+  static void ResetInternalState();
 
   static Dart_Handle GetPersistentIsolateData();
 
@@ -616,6 +697,10 @@ class PlatformConfigurationNativeApi {
                                        const tonic::DartByteData& data);
 
   static void SendChannelUpdate(const std::string& name, bool listening);
+
+  static void RequestViewFocusChange(int64_t view_id,
+                                     int64_t state,
+                                     int64_t direction);
 
   //--------------------------------------------------------------------------
   /// @brief      Requests the Dart VM to adjusts the GC heuristics based on

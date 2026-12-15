@@ -25,7 +25,6 @@ import 'colors.dart';
 import 'constants.dart';
 import 'material_button.dart';
 import 'theme.dart';
-import 'theme_data.dart' show MaterialTapTargetSize;
 
 // Examples can assume:
 // late BuildContext context;
@@ -124,7 +123,8 @@ class ButtonTheme extends InheritedTheme {
   /// Specifies the color and geometry of buttons.
   final ButtonThemeData data;
 
-  /// The closest instance of this class that encloses the given context.
+  /// Retrieves the [ButtonThemeData] from the closest ancestor [ButtonTheme]
+  /// widget.
   ///
   /// Typical usage is as follows:
   ///
@@ -132,8 +132,8 @@ class ButtonTheme extends InheritedTheme {
   /// ButtonThemeData theme = ButtonTheme.of(context);
   /// ```
   static ButtonThemeData of(BuildContext context) {
-    final ButtonTheme? inheritedButtonTheme =
-        context.dependOnInheritedWidgetOfExactType<ButtonTheme>();
+    final ButtonTheme? inheritedButtonTheme = context
+        .dependOnInheritedWidgetOfExactType<ButtonTheme>();
     ButtonThemeData? buttonTheme = inheritedButtonTheme?.data;
     if (buttonTheme?.colorScheme == null) {
       // if buttonTheme or buttonTheme.colorScheme is null
@@ -184,29 +184,20 @@ class ButtonThemeData with Diagnosticable {
     this.textTheme = ButtonTextTheme.normal,
     this.minWidth = 88.0,
     this.height = 36.0,
-    EdgeInsetsGeometry? padding,
-    ShapeBorder? shape,
+    this._padding,
+    this._shape,
     this.layoutBehavior = ButtonBarLayoutBehavior.padded,
     this.alignedDropdown = false,
-    Color? buttonColor,
-    Color? disabledColor,
-    Color? focusColor,
-    Color? hoverColor,
-    Color? highlightColor,
-    Color? splashColor,
+    this._buttonColor,
+    this._disabledColor,
+    this._focusColor,
+    this._hoverColor,
+    this._highlightColor,
+    this._splashColor,
     this.colorScheme,
-    MaterialTapTargetSize? materialTapTargetSize,
+    this._materialTapTargetSize,
   }) : assert(minWidth >= 0.0),
-       assert(height >= 0.0),
-       _buttonColor = buttonColor,
-       _disabledColor = disabledColor,
-       _focusColor = focusColor,
-       _hoverColor = hoverColor,
-       _highlightColor = highlightColor,
-       _splashColor = splashColor,
-       _padding = padding,
-       _shape = shape,
-       _materialTapTargetSize = materialTapTargetSize;
+       assert(height >= 0.0);
 
   /// The minimum width for buttons.
   ///
@@ -500,10 +491,9 @@ class ButtonThemeData with Diagnosticable {
 
       case ButtonTextTheme.primary:
         final Color? fillColor = getFillColor(button);
-        final bool fillIsDark =
-            fillColor != null
-                ? ThemeData.estimateBrightnessForColor(fillColor) == Brightness.dark
-                : getBrightness(button) == Brightness.dark;
+        final fillIsDark = fillColor != null
+            ? ThemeData.estimateBrightnessForColor(fillColor) == Brightness.dark
+            : getBrightness(button) == Brightness.dark;
         return fillIsDark ? Colors.white : Colors.black;
     }
   }
@@ -752,7 +742,7 @@ class ButtonThemeData with Diagnosticable {
   @override
   void debugFillProperties(DiagnosticPropertiesBuilder properties) {
     super.debugFillProperties(properties);
-    const ButtonThemeData defaultTheme = ButtonThemeData();
+    const defaultTheme = ButtonThemeData();
     properties.add(
       EnumProperty<ButtonTextTheme>('textTheme', textTheme, defaultValue: defaultTheme.textTheme),
     );

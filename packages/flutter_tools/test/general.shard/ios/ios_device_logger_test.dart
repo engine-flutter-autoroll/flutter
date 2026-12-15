@@ -7,12 +7,16 @@ import 'dart:async';
 import 'package:flutter_tools/src/artifacts.dart';
 import 'package:flutter_tools/src/base/async_guard.dart';
 import 'package:flutter_tools/src/base/logger.dart';
+import 'package:flutter_tools/src/base/version.dart' as base;
 import 'package:flutter_tools/src/cache.dart';
 import 'package:flutter_tools/src/convert.dart';
 import 'package:flutter_tools/src/device.dart';
+import 'package:flutter_tools/src/ios/core_devices.dart';
 import 'package:flutter_tools/src/ios/devices.dart';
 import 'package:flutter_tools/src/ios/ios_deploy.dart';
+import 'package:flutter_tools/src/ios/lldb.dart';
 import 'package:flutter_tools/src/ios/mac.dart';
+import 'package:flutter_tools/src/macos/xcode.dart';
 import 'package:flutter_tools/src/vmservice.dart';
 import 'package:test/fake.dart';
 import 'package:vm_service/vm_service.dart';
@@ -37,7 +41,7 @@ void main() {
   });
 
   group('syslog stream', () {
-    testWithoutContext('decodeSyslog decodes a syslog-encoded line', () {
+    test('decodeSyslog decodes a syslog-encoded line', () {
       final String decoded = decodeSyslog(
         r'I \M-b\M^]\M-$\M-o\M-8\M^O syslog '
         r'\M-B\M-/\134_(\M-c\M^C\M^D)_/\M-B\M-/ \M-l\M^F\240!',
@@ -46,76 +50,72 @@ void main() {
       expect(decoded, r'I ❤️ syslog ¯\_(ツ)_/¯ 솠!');
     });
 
-    testWithoutContext('decodeSyslog passes through un-decodeable lines as-is', () {
+    test('decodeSyslog passes through un-decodeable lines as-is', () {
       final String decoded = decodeSyslog(r'I \M-b\M^O syslog!');
 
       expect(decoded, r'I \M-b\M^O syslog!');
     });
 
-    testWithoutContext(
-      'IOSDeviceLogReader suppresses non-Flutter lines from output with syslog',
-      () async {
-        processManager.addCommand(
-          FakeCommand(
-            command: <String>[ideviceSyslogPath, '-u', '1234'],
-            stdout: '''
+    test('IOSDeviceLogReader suppresses non-Flutter lines from output with syslog', () async {
+      processManager.addCommand(
+        FakeCommand(
+          command: <String>[ideviceSyslogPath, '-u', '1234'],
+          stdout: '''
 Runner(Flutter)[297] <Notice>: A is for ari
 Runner(libsystem_asl.dylib)[297] <Notice>: libMobileGestalt MobileGestaltSupport.m:153: pid 123 (Runner) does not have sandbox access for frZQaeyWLUvLjeuEK43hmg and IS NOT appropriately entitled
 Runner(libsystem_asl.dylib)[297] <Notice>: libMobileGestalt MobileGestalt.c:550: no access to InverseDeviceID (see <rdar://problem/11744455>)
 Runner(Flutter)[297] <Notice>: I is for ichigo
 Runner(UIKit)[297] <Notice>: E is for enpitsu"
 ''',
-          ),
-        );
-        final DeviceLogReader logReader = IOSDeviceLogReader.test(
-          iMobileDevice: IMobileDevice(
-            artifacts: artifacts,
-            processManager: processManager,
-            cache: fakeCache,
-            logger: logger,
-          ),
-        );
-        final List<String> lines = await logReader.logLines.toList();
+        ),
+      );
+      final DeviceLogReader logReader = IOSDeviceLogReader.test(
+        iMobileDevice: IMobileDevice(
+          artifacts: artifacts,
+          processManager: processManager,
+          cache: fakeCache,
+          logger: logger,
+        ),
+        xcode: FakeXcode(),
+      );
+      final List<String> lines = await logReader.logLines.toList();
 
-        expect(lines, <String>['A is for ari', 'I is for ichigo']);
-      },
-    );
+      expect(lines, <String>['A is for ari', 'I is for ichigo']);
+    });
 
-    testWithoutContext(
-      'IOSDeviceLogReader includes multi-line Flutter logs in the output with syslog',
-      () async {
-        processManager.addCommand(
-          FakeCommand(
-            command: <String>[ideviceSyslogPath, '-u', '1234'],
-            stdout: '''
+    test('IOSDeviceLogReader includes multi-line Flutter logs in the output with syslog', () async {
+      processManager.addCommand(
+        FakeCommand(
+          command: <String>[ideviceSyslogPath, '-u', '1234'],
+          stdout: '''
 Runner(Flutter)[297] <Notice>: This is a multi-line message,
   with another Flutter message following it.
 Runner(Flutter)[297] <Notice>: This is a multi-line message,
   with a non-Flutter log message following it.
 Runner(libsystem_asl.dylib)[297] <Notice>: libMobileGestalt
 ''',
-          ),
-        );
-        final DeviceLogReader logReader = IOSDeviceLogReader.test(
-          iMobileDevice: IMobileDevice(
-            artifacts: artifacts,
-            processManager: processManager,
-            cache: fakeCache,
-            logger: logger,
-          ),
-        );
-        final List<String> lines = await logReader.logLines.toList();
+        ),
+      );
+      final DeviceLogReader logReader = IOSDeviceLogReader.test(
+        iMobileDevice: IMobileDevice(
+          artifacts: artifacts,
+          processManager: processManager,
+          cache: fakeCache,
+          logger: logger,
+        ),
+        xcode: FakeXcode(),
+      );
+      final List<String> lines = await logReader.logLines.toList();
 
-        expect(lines, <String>[
-          'This is a multi-line message,',
-          '  with another Flutter message following it.',
-          'This is a multi-line message,',
-          '  with a non-Flutter log message following it.',
-        ]);
-      },
-    );
+      expect(lines, <String>[
+        'This is a multi-line message,',
+        '  with another Flutter message following it.',
+        'This is a multi-line message,',
+        '  with a non-Flutter log message following it.',
+      ]);
+    });
 
-    testWithoutContext('includes multi-line Flutter logs in the output', () async {
+    test('includes multi-line Flutter logs in the output', () async {
       processManager.addCommand(
         FakeCommand(
           command: <String>[ideviceSyslogPath, '-u', '1234'],
@@ -136,6 +136,7 @@ Runner(libsystem_asl.dylib)[297] <Notice>: libMobileGestalt
           cache: fakeCache,
           logger: logger,
         ),
+        xcode: FakeXcode(),
       );
       final List<String> lines = await logReader.logLines.toList();
 
@@ -149,36 +150,35 @@ Runner(libsystem_asl.dylib)[297] <Notice>: libMobileGestalt
   });
 
   group('VM service', () {
-    testWithoutContext('IOSDeviceLogReader can listen to VM Service logs', () async {
-      final Event stdoutEvent = Event(
+    test('IOSDeviceLogReader can listen to VM Service logs', () async {
+      final stdoutEvent = Event(
         kind: 'Stdout',
         timestamp: 0,
         bytes: base64.encode(utf8.encode('  This is a message ')),
       );
-      final Event stderrEvent = Event(
+      final stderrEvent = Event(
         kind: 'Stderr',
         timestamp: 0,
         bytes: base64.encode(utf8.encode('  And this is an error ')),
       );
-      final FlutterVmService vmService =
-          FakeVmServiceHost(
-            requests: <VmServiceExpectation>[
-              const FakeVmServiceRequest(
-                method: 'streamListen',
-                args: <String, Object>{'streamId': 'Debug'},
-              ),
-              const FakeVmServiceRequest(
-                method: 'streamListen',
-                args: <String, Object>{'streamId': 'Stdout'},
-              ),
-              const FakeVmServiceRequest(
-                method: 'streamListen',
-                args: <String, Object>{'streamId': 'Stderr'},
-              ),
-              FakeVmServiceStreamResponse(event: stdoutEvent, streamId: 'Stdout'),
-              FakeVmServiceStreamResponse(event: stderrEvent, streamId: 'Stderr'),
-            ],
-          ).vmService;
+      final FlutterVmService vmService = FakeVmServiceHost(
+        requests: <VmServiceExpectation>[
+          const FakeVmServiceRequest(
+            method: 'streamListen',
+            args: <String, Object>{'streamId': 'Debug'},
+          ),
+          const FakeVmServiceRequest(
+            method: 'streamListen',
+            args: <String, Object>{'streamId': 'Stdout'},
+          ),
+          const FakeVmServiceRequest(
+            method: 'streamListen',
+            args: <String, Object>{'streamId': 'Stderr'},
+          ),
+          FakeVmServiceStreamResponse(event: stdoutEvent, streamId: 'Stdout'),
+          FakeVmServiceStreamResponse(event: stderrEvent, streamId: 'Stderr'),
+        ],
+      ).vmService;
       final DeviceLogReader logReader = IOSDeviceLogReader.test(
         useSyslog: false,
         iMobileDevice: IMobileDevice(
@@ -187,6 +187,7 @@ Runner(libsystem_asl.dylib)[297] <Notice>: libMobileGestalt
           cache: fakeCache,
           logger: logger,
         ),
+        xcode: FakeXcode(),
       );
       await logReader.provideVmService(vmService);
 
@@ -200,86 +201,82 @@ Runner(libsystem_asl.dylib)[297] <Notice>: libMobileGestalt
       );
     });
 
-    testWithoutContext(
-      'IOSDeviceLogReader ignores VM Service logs when attached to and received flutter logs from debugger',
-      () async {
-        final Event stdoutEvent = Event(
-          kind: 'Stdout',
-          timestamp: 0,
-          bytes: base64.encode(utf8.encode('  This is a message ')),
-        );
-        final Event stderrEvent = Event(
-          kind: 'Stderr',
-          timestamp: 0,
-          bytes: base64.encode(utf8.encode('  And this is an error ')),
-        );
-        final FlutterVmService vmService =
-            FakeVmServiceHost(
-              requests: <VmServiceExpectation>[
-                const FakeVmServiceRequest(
-                  method: 'streamListen',
-                  args: <String, Object>{'streamId': 'Debug'},
-                ),
-                const FakeVmServiceRequest(
-                  method: 'streamListen',
-                  args: <String, Object>{'streamId': 'Stdout'},
-                ),
-                const FakeVmServiceRequest(
-                  method: 'streamListen',
-                  args: <String, Object>{'streamId': 'Stderr'},
-                ),
-                FakeVmServiceStreamResponse(event: stdoutEvent, streamId: 'Stdout'),
-                FakeVmServiceStreamResponse(event: stderrEvent, streamId: 'Stderr'),
-              ],
-            ).vmService;
-        final IOSDeviceLogReader logReader = IOSDeviceLogReader.test(
-          useSyslog: false,
-          iMobileDevice: IMobileDevice(
-            artifacts: artifacts,
-            processManager: processManager,
-            cache: fakeCache,
-            logger: logger,
+    test('IOSDeviceLogReader ignores VM Service logs when attached to and received flutter logs from debugger', () async {
+      final stdoutEvent = Event(
+        kind: 'Stdout',
+        timestamp: 0,
+        bytes: base64.encode(utf8.encode('  This is a message ')),
+      );
+      final stderrEvent = Event(
+        kind: 'Stderr',
+        timestamp: 0,
+        bytes: base64.encode(utf8.encode('  And this is an error ')),
+      );
+      final FlutterVmService vmService = FakeVmServiceHost(
+        requests: <VmServiceExpectation>[
+          const FakeVmServiceRequest(
+            method: 'streamListen',
+            args: <String, Object>{'streamId': 'Debug'},
           ),
-        );
-        await logReader.provideVmService(vmService);
-
-        final FakeIOSDeployDebugger iosDeployDebugger = FakeIOSDeployDebugger();
-        iosDeployDebugger.debuggerAttached = true;
-
-        final Stream<String> debuggingLogs = Stream<String>.fromIterable(<String>[
-          'flutter: Message from debugger',
-        ]);
-        iosDeployDebugger.logLines = debuggingLogs;
-        logReader.debuggerStream = iosDeployDebugger;
-
-        // Wait for stream listeners to fire.
-        await expectLater(
-          logReader.logLines,
-          emitsInAnyOrder(<Matcher>[equals('flutter: Message from debugger')]),
-        );
-      },
-    );
-  });
-
-  group('debugger stream', () {
-    testWithoutContext('IOSDeviceLogReader removes metadata prefix from lldb output', () async {
-      final Stream<String> debuggingLogs = Stream<String>.fromIterable(<String>[
-        '2020-09-15 19:15:10.931434-0700 Runner[541:226276] Did finish launching.',
-        '2020-09-15 19:15:10.931434-0700 Runner[541:226276] [Category] Did finish launching from logging category.',
-        'stderr from dart',
-        '',
-      ]);
-
-      final IOSDeviceLogReader logReader = IOSDeviceLogReader.test(
+          const FakeVmServiceRequest(
+            method: 'streamListen',
+            args: <String, Object>{'streamId': 'Stdout'},
+          ),
+          const FakeVmServiceRequest(
+            method: 'streamListen',
+            args: <String, Object>{'streamId': 'Stderr'},
+          ),
+          FakeVmServiceStreamResponse(event: stdoutEvent, streamId: 'Stdout'),
+          FakeVmServiceStreamResponse(event: stderrEvent, streamId: 'Stderr'),
+        ],
+      ).vmService;
+      final logReader = IOSDeviceLogReader.test(
+        useSyslog: false,
         iMobileDevice: IMobileDevice(
           artifacts: artifacts,
           processManager: processManager,
           cache: fakeCache,
           logger: logger,
         ),
+        xcode: FakeXcode(),
+      );
+      await logReader.provideVmService(vmService);
+
+      final iosDeployDebugger = FakeIOSDeployDebugger();
+      iosDeployDebugger.debuggerAttached = true;
+
+      final debuggingLogs = Stream<String>.fromIterable(<String>['flutter: Message from debugger']);
+      iosDeployDebugger.logLines = debuggingLogs;
+      logReader.debuggerStream = iosDeployDebugger;
+
+      // Wait for stream listeners to fire.
+      await expectLater(
+        logReader.logLines,
+        emitsInAnyOrder(<Matcher>[equals('flutter: Message from debugger')]),
+      );
+    });
+  });
+
+  group('debugger stream', () {
+    test('IOSDeviceLogReader removes metadata prefix from lldb output', () async {
+      final debuggingLogs = Stream<String>.fromIterable(<String>[
+        '2020-09-15 19:15:10.931434-0700 Runner[541:226276] Did finish launching.',
+        '2020-09-15 19:15:10.931434-0700 Runner[541:226276] [Category] Did finish launching from logging category.',
+        'stderr from dart',
+        '',
+      ]);
+
+      final logReader = IOSDeviceLogReader.test(
+        iMobileDevice: IMobileDevice(
+          artifacts: artifacts,
+          processManager: processManager,
+          cache: fakeCache,
+          logger: logger,
+        ),
+        xcode: FakeXcode(),
         useSyslog: false,
       );
-      final FakeIOSDeployDebugger iosDeployDebugger = FakeIOSDeployDebugger();
+      final iosDeployDebugger = FakeIOSDeployDebugger();
       iosDeployDebugger.logLines = debuggingLogs;
       logReader.debuggerStream = iosDeployDebugger;
       final Future<List<String>> logLines = logReader.logLines.toList();
@@ -292,19 +289,20 @@ Runner(libsystem_asl.dylib)[297] <Notice>: libMobileGestalt
       ]);
     });
 
-    testWithoutContext('errors on debugger stream closes log stream', () async {
-      final Stream<String> debuggingLogs = Stream<String>.error('ios-deploy error');
-      final IOSDeviceLogReader logReader = IOSDeviceLogReader.test(
+    test('errors on debugger stream closes log stream', () async {
+      final debuggingLogs = Stream<String>.error('ios-deploy error');
+      final logReader = IOSDeviceLogReader.test(
         iMobileDevice: IMobileDevice(
           artifacts: artifacts,
           processManager: processManager,
           cache: fakeCache,
           logger: logger,
         ),
+        xcode: FakeXcode(),
         useSyslog: false,
       );
-      final Completer<void> streamComplete = Completer<void>();
-      final FakeIOSDeployDebugger iosDeployDebugger = FakeIOSDeployDebugger();
+      final streamComplete = Completer<void>();
+      final iosDeployDebugger = FakeIOSDeployDebugger();
       iosDeployDebugger.logLines = debuggingLogs;
       logReader.logLines.listen(null, onError: (Object error) => streamComplete.complete());
       logReader.debuggerStream = iosDeployDebugger;
@@ -312,38 +310,40 @@ Runner(libsystem_asl.dylib)[297] <Notice>: libMobileGestalt
       await streamComplete.future;
     });
 
-    testWithoutContext('detaches debugger', () async {
-      final IOSDeviceLogReader logReader = IOSDeviceLogReader.test(
+    test('detaches debugger', () async {
+      final logReader = IOSDeviceLogReader.test(
         iMobileDevice: IMobileDevice(
           artifacts: artifacts,
           processManager: processManager,
           cache: fakeCache,
           logger: logger,
         ),
+        xcode: FakeXcode(),
         useSyslog: false,
       );
-      final FakeIOSDeployDebugger iosDeployDebugger = FakeIOSDeployDebugger();
+      final iosDeployDebugger = FakeIOSDeployDebugger();
       logReader.debuggerStream = iosDeployDebugger;
 
-      logReader.dispose();
+      await logReader.dispose();
       expect(iosDeployDebugger.detached, true);
     });
 
-    testWithoutContext('Does not throw if debuggerStream set after logReader closed', () async {
-      final Stream<String> debuggingLogs = Stream<String>.fromIterable(<String>[
+    test('Does not throw if debuggerStream set after logReader closed', () async {
+      final debuggingLogs = Stream<String>.fromIterable(<String>[
         '2020-09-15 19:15:10.931434-0700 Runner[541:226276] Did finish launching.',
         '2020-09-15 19:15:10.931434-0700 Runner[541:226276] [Category] Did finish launching from logging category.',
         'stderr from dart',
         '',
       ]);
 
-      final IOSDeviceLogReader logReader = IOSDeviceLogReader.test(
+      final logReader = IOSDeviceLogReader.test(
         iMobileDevice: IMobileDevice(
           artifacts: artifacts,
           processManager: processManager,
           cache: fakeCache,
           logger: logger,
         ),
+        xcode: FakeXcode(),
         useSyslog: false,
       );
       Object? exception;
@@ -351,7 +351,7 @@ Runner(libsystem_asl.dylib)[297] <Notice>: libMobileGestalt
       await asyncGuard(
         () async {
           await logReader.linesController.close();
-          final FakeIOSDeployDebugger iosDeployDebugger = FakeIOSDeployDebugger();
+          final iosDeployDebugger = FakeIOSDeployDebugger();
           iosDeployDebugger.logLines = debuggingLogs;
           logReader.debuggerStream = iosDeployDebugger;
           await logReader.logLines.drain<void>();
@@ -366,14 +366,15 @@ Runner(libsystem_asl.dylib)[297] <Notice>: libMobileGestalt
   });
 
   group('Determine which loggers to use', () {
-    testWithoutContext('for physically attached CoreDevice', () {
-      final IOSDeviceLogReader logReader = IOSDeviceLogReader.test(
+    test('for physically attached CoreDevice', () {
+      final logReader = IOSDeviceLogReader.test(
         iMobileDevice: IMobileDevice(
           artifacts: artifacts,
           processManager: processManager,
           cache: fakeCache,
           logger: logger,
         ),
+        xcode: FakeXcode(),
         majorSdkVersion: 17,
         isCoreDevice: true,
       );
@@ -381,18 +382,20 @@ Runner(libsystem_asl.dylib)[297] <Notice>: libMobileGestalt
       expect(logReader.useSyslogLogging, isTrue);
       expect(logReader.useUnifiedLogging, isTrue);
       expect(logReader.useIOSDeployLogging, isFalse);
+      expect(logReader.useCoreDeviceLogging, isFalse);
       expect(logReader.logSources.primarySource, IOSDeviceLogSource.idevicesyslog);
       expect(logReader.logSources.fallbackSource, IOSDeviceLogSource.unifiedLogging);
     });
 
-    testWithoutContext('for wirelessly attached CoreDevice', () {
-      final IOSDeviceLogReader logReader = IOSDeviceLogReader.test(
+    test('for wirelessly attached CoreDevice', () {
+      final logReader = IOSDeviceLogReader.test(
         iMobileDevice: IMobileDevice(
           artifacts: artifacts,
           processManager: processManager,
           cache: fakeCache,
           logger: logger,
         ),
+        xcode: FakeXcode(),
         majorSdkVersion: 17,
         isCoreDevice: true,
         isWirelesslyConnected: true,
@@ -401,165 +404,169 @@ Runner(libsystem_asl.dylib)[297] <Notice>: libMobileGestalt
       expect(logReader.useSyslogLogging, isFalse);
       expect(logReader.useUnifiedLogging, isTrue);
       expect(logReader.useIOSDeployLogging, isFalse);
+      expect(logReader.useCoreDeviceLogging, isFalse);
       expect(logReader.logSources.primarySource, IOSDeviceLogSource.unifiedLogging);
       expect(logReader.logSources.fallbackSource, isNull);
     });
 
-    testWithoutContext('for iOS 12 or less device', () {
-      final IOSDeviceLogReader logReader = IOSDeviceLogReader.test(
+    test('for iOS 12 or less device', () {
+      final logReader = IOSDeviceLogReader.test(
         iMobileDevice: IMobileDevice(
           artifacts: artifacts,
           processManager: processManager,
           cache: fakeCache,
           logger: logger,
         ),
+        xcode: FakeXcode(),
         majorSdkVersion: 12,
       );
 
       expect(logReader.useSyslogLogging, isTrue);
       expect(logReader.useUnifiedLogging, isFalse);
       expect(logReader.useIOSDeployLogging, isFalse);
+      expect(logReader.useCoreDeviceLogging, isFalse);
       expect(logReader.logSources.primarySource, IOSDeviceLogSource.idevicesyslog);
       expect(logReader.logSources.fallbackSource, isNull);
     });
 
-    testWithoutContext(
-      'for iOS 13 or greater non-CoreDevice and _iosDeployDebugger not attached',
-      () {
-        final IOSDeviceLogReader logReader = IOSDeviceLogReader.test(
-          iMobileDevice: IMobileDevice(
-            artifacts: artifacts,
-            processManager: processManager,
-            cache: fakeCache,
-            logger: logger,
-          ),
-          majorSdkVersion: 13,
-        );
-
-        expect(logReader.useSyslogLogging, isFalse);
-        expect(logReader.useUnifiedLogging, isTrue);
-        expect(logReader.useIOSDeployLogging, isTrue);
-        expect(logReader.logSources.primarySource, IOSDeviceLogSource.iosDeploy);
-        expect(logReader.logSources.fallbackSource, IOSDeviceLogSource.unifiedLogging);
-      },
-    );
-
-    testWithoutContext(
-      'for iOS 13 or greater non-CoreDevice, _iosDeployDebugger not attached, and VM is connected',
-      () async {
-        final IOSDeviceLogReader logReader = IOSDeviceLogReader.test(
-          iMobileDevice: IMobileDevice(
-            artifacts: artifacts,
-            processManager: processManager,
-            cache: fakeCache,
-            logger: logger,
-          ),
-          majorSdkVersion: 13,
-        );
-
-        final FlutterVmService vmService =
-            FakeVmServiceHost(
-              requests: <VmServiceExpectation>[
-                const FakeVmServiceRequest(
-                  method: 'streamListen',
-                  args: <String, Object>{'streamId': 'Debug'},
-                ),
-                const FakeVmServiceRequest(
-                  method: 'streamListen',
-                  args: <String, Object>{'streamId': 'Stdout'},
-                ),
-                const FakeVmServiceRequest(
-                  method: 'streamListen',
-                  args: <String, Object>{'streamId': 'Stderr'},
-                ),
-              ],
-            ).vmService;
-
-        await logReader.provideVmService(vmService);
-
-        expect(logReader.useSyslogLogging, isFalse);
-        expect(logReader.useUnifiedLogging, isTrue);
-        expect(logReader.useIOSDeployLogging, isTrue);
-        expect(logReader.logSources.primarySource, IOSDeviceLogSource.unifiedLogging);
-        expect(logReader.logSources.fallbackSource, IOSDeviceLogSource.iosDeploy);
-      },
-    );
-
-    testWithoutContext(
-      'for iOS 13 or greater non-CoreDevice and _iosDeployDebugger is attached',
-      () async {
-        final IOSDeviceLogReader logReader = IOSDeviceLogReader.test(
-          iMobileDevice: IMobileDevice(
-            artifacts: artifacts,
-            processManager: processManager,
-            cache: fakeCache,
-            logger: logger,
-          ),
-          majorSdkVersion: 13,
-        );
-
-        final FakeIOSDeployDebugger iosDeployDebugger = FakeIOSDeployDebugger();
-        iosDeployDebugger.debuggerAttached = true;
-        logReader.debuggerStream = iosDeployDebugger;
-
-        final FlutterVmService vmService =
-            FakeVmServiceHost(
-              requests: <VmServiceExpectation>[
-                const FakeVmServiceRequest(
-                  method: 'streamListen',
-                  args: <String, Object>{'streamId': 'Debug'},
-                ),
-                const FakeVmServiceRequest(
-                  method: 'streamListen',
-                  args: <String, Object>{'streamId': 'Stdout'},
-                ),
-                const FakeVmServiceRequest(
-                  method: 'streamListen',
-                  args: <String, Object>{'streamId': 'Stderr'},
-                ),
-              ],
-            ).vmService;
-
-        await logReader.provideVmService(vmService);
-
-        expect(logReader.useSyslogLogging, isFalse);
-        expect(logReader.useUnifiedLogging, isTrue);
-        expect(logReader.useIOSDeployLogging, isTrue);
-        expect(logReader.logSources.primarySource, IOSDeviceLogSource.iosDeploy);
-        expect(logReader.logSources.fallbackSource, IOSDeviceLogSource.unifiedLogging);
-      },
-    );
-
-    testWithoutContext('for iOS 16 or greater non-CoreDevice', () {
-      final IOSDeviceLogReader logReader = IOSDeviceLogReader.test(
+    test('for iOS 13 or greater non-CoreDevice and _iosDeployDebugger not attached', () {
+      final logReader = IOSDeviceLogReader.test(
         iMobileDevice: IMobileDevice(
           artifacts: artifacts,
           processManager: processManager,
           cache: fakeCache,
           logger: logger,
         ),
+        xcode: FakeXcode(),
+        majorSdkVersion: 13,
+      );
+
+      expect(logReader.useSyslogLogging, isFalse);
+      expect(logReader.useUnifiedLogging, isTrue);
+      expect(logReader.useIOSDeployLogging, isTrue);
+      expect(logReader.useCoreDeviceLogging, isFalse);
+      expect(logReader.logSources.primarySource, IOSDeviceLogSource.iosDeploy);
+      expect(logReader.logSources.fallbackSource, IOSDeviceLogSource.unifiedLogging);
+    });
+
+    test(
+      'for iOS 13 or greater non-CoreDevice, _iosDeployDebugger not attached, and VM is connected',
+      () async {
+        final logReader = IOSDeviceLogReader.test(
+          iMobileDevice: IMobileDevice(
+            artifacts: artifacts,
+            processManager: processManager,
+            cache: fakeCache,
+            logger: logger,
+          ),
+          xcode: FakeXcode(),
+          majorSdkVersion: 13,
+        );
+
+        final FlutterVmService vmService = FakeVmServiceHost(
+          requests: <VmServiceExpectation>[
+            const FakeVmServiceRequest(
+              method: 'streamListen',
+              args: <String, Object>{'streamId': 'Debug'},
+            ),
+            const FakeVmServiceRequest(
+              method: 'streamListen',
+              args: <String, Object>{'streamId': 'Stdout'},
+            ),
+            const FakeVmServiceRequest(
+              method: 'streamListen',
+              args: <String, Object>{'streamId': 'Stderr'},
+            ),
+          ],
+        ).vmService;
+
+        await logReader.provideVmService(vmService);
+
+        expect(logReader.useSyslogLogging, isFalse);
+        expect(logReader.useUnifiedLogging, isTrue);
+        expect(logReader.useIOSDeployLogging, isTrue);
+        expect(logReader.useCoreDeviceLogging, isFalse);
+        expect(logReader.logSources.primarySource, IOSDeviceLogSource.unifiedLogging);
+        expect(logReader.logSources.fallbackSource, IOSDeviceLogSource.iosDeploy);
+      },
+    );
+
+    test('for iOS 13 or greater non-CoreDevice and _iosDeployDebugger is attached', () async {
+      final logReader = IOSDeviceLogReader.test(
+        iMobileDevice: IMobileDevice(
+          artifacts: artifacts,
+          processManager: processManager,
+          cache: fakeCache,
+          logger: logger,
+        ),
+        xcode: FakeXcode(),
+        majorSdkVersion: 13,
+      );
+
+      final iosDeployDebugger = FakeIOSDeployDebugger();
+      iosDeployDebugger.debuggerAttached = true;
+      logReader.debuggerStream = iosDeployDebugger;
+
+      final FlutterVmService vmService = FakeVmServiceHost(
+        requests: <VmServiceExpectation>[
+          const FakeVmServiceRequest(
+            method: 'streamListen',
+            args: <String, Object>{'streamId': 'Debug'},
+          ),
+          const FakeVmServiceRequest(
+            method: 'streamListen',
+            args: <String, Object>{'streamId': 'Stdout'},
+          ),
+          const FakeVmServiceRequest(
+            method: 'streamListen',
+            args: <String, Object>{'streamId': 'Stderr'},
+          ),
+        ],
+      ).vmService;
+
+      await logReader.provideVmService(vmService);
+
+      expect(logReader.useSyslogLogging, isFalse);
+      expect(logReader.useUnifiedLogging, isTrue);
+      expect(logReader.useIOSDeployLogging, isTrue);
+      expect(logReader.useCoreDeviceLogging, isFalse);
+      expect(logReader.logSources.primarySource, IOSDeviceLogSource.iosDeploy);
+      expect(logReader.logSources.fallbackSource, IOSDeviceLogSource.unifiedLogging);
+    });
+
+    test('for iOS 16 or greater non-CoreDevice', () {
+      final logReader = IOSDeviceLogReader.test(
+        iMobileDevice: IMobileDevice(
+          artifacts: artifacts,
+          processManager: processManager,
+          cache: fakeCache,
+          logger: logger,
+        ),
+        xcode: FakeXcode(),
         majorSdkVersion: 16,
       );
 
-      final FakeIOSDeployDebugger iosDeployDebugger = FakeIOSDeployDebugger();
+      final iosDeployDebugger = FakeIOSDeployDebugger();
       iosDeployDebugger.debuggerAttached = true;
       logReader.debuggerStream = iosDeployDebugger;
 
       expect(logReader.useSyslogLogging, isFalse);
       expect(logReader.useUnifiedLogging, isTrue);
       expect(logReader.useIOSDeployLogging, isTrue);
+      expect(logReader.useCoreDeviceLogging, isFalse);
       expect(logReader.logSources.primarySource, IOSDeviceLogSource.iosDeploy);
       expect(logReader.logSources.fallbackSource, IOSDeviceLogSource.unifiedLogging);
     });
 
-    testWithoutContext('for iOS 16 or greater non-CoreDevice in CI', () {
-      final IOSDeviceLogReader logReader = IOSDeviceLogReader.test(
+    test('for iOS 16 or greater non-CoreDevice in CI', () {
+      final logReader = IOSDeviceLogReader.test(
         iMobileDevice: IMobileDevice(
           artifacts: artifacts,
           processManager: processManager,
           cache: fakeCache,
           logger: logger,
         ),
+        xcode: FakeXcode(),
         usingCISystem: true,
         majorSdkVersion: 16,
       );
@@ -567,12 +574,34 @@ Runner(libsystem_asl.dylib)[297] <Notice>: libMobileGestalt
       expect(logReader.useSyslogLogging, isTrue);
       expect(logReader.useUnifiedLogging, isFalse);
       expect(logReader.useIOSDeployLogging, isTrue);
+      expect(logReader.useCoreDeviceLogging, isFalse);
       expect(logReader.logSources.primarySource, IOSDeviceLogSource.iosDeploy);
       expect(logReader.logSources.fallbackSource, IOSDeviceLogSource.idevicesyslog);
     });
 
+    test('for CoreDevice and Xcode 26', () {
+      final logReader = IOSDeviceLogReader.test(
+        iMobileDevice: IMobileDevice(
+          artifacts: artifacts,
+          processManager: processManager,
+          cache: fakeCache,
+          logger: logger,
+        ),
+        xcode: FakeXcode(version: base.Version(26, 0, 0)),
+        majorSdkVersion: 17,
+        isCoreDevice: true,
+      );
+
+      expect(logReader.useSyslogLogging, isFalse);
+      expect(logReader.useUnifiedLogging, isTrue);
+      expect(logReader.useIOSDeployLogging, isFalse);
+      expect(logReader.useCoreDeviceLogging, isTrue);
+      expect(logReader.logSources.primarySource, IOSDeviceLogSource.devicectlAndLldb);
+      expect(logReader.logSources.fallbackSource, IOSDeviceLogSource.unifiedLogging);
+    });
+
     group('when useSyslogLogging', () {
-      testWithoutContext('is true syslog sends flutter messages to stream', () async {
+      test('is true syslog sends flutter messages to stream', () async {
         processManager.addCommand(
           FakeCommand(
             command: <String>[ideviceSyslogPath, '-u', '1234'],
@@ -585,13 +614,14 @@ Runner(libsystem_asl.dylib)[297] <Notice>: libMobileGestalt
   ''',
           ),
         );
-        final IOSDeviceLogReader logReader = IOSDeviceLogReader.test(
+        final logReader = IOSDeviceLogReader.test(
           iMobileDevice: IMobileDevice(
             artifacts: artifacts,
             processManager: processManager,
             cache: fakeCache,
             logger: logger,
           ),
+          xcode: FakeXcode(),
           usingCISystem: true,
           majorSdkVersion: 16,
         );
@@ -605,18 +635,19 @@ Runner(libsystem_asl.dylib)[297] <Notice>: libMobileGestalt
         ]);
       });
 
-      testWithoutContext('is false syslog does not send flutter messages to stream', () async {
-        final IOSDeviceLogReader logReader = IOSDeviceLogReader.test(
+      test('is false syslog does not send flutter messages to stream', () async {
+        final logReader = IOSDeviceLogReader.test(
           iMobileDevice: IMobileDevice(
             artifacts: artifacts,
             processManager: processManager,
             cache: fakeCache,
             logger: logger,
           ),
+          xcode: FakeXcode(),
           majorSdkVersion: 16,
         );
 
-        final FakeIOSDeployDebugger iosDeployDebugger = FakeIOSDeployDebugger();
+        final iosDeployDebugger = FakeIOSDeployDebugger();
         iosDeployDebugger.logLines = Stream<String>.fromIterable(<String>[]);
         logReader.debuggerStream = iosDeployDebugger;
 
@@ -629,19 +660,20 @@ Runner(libsystem_asl.dylib)[297] <Notice>: libMobileGestalt
     });
 
     group('when useIOSDeployLogging', () {
-      testWithoutContext('is true ios-deploy sends flutter messages to stream', () async {
-        final IOSDeviceLogReader logReader = IOSDeviceLogReader.test(
+      test('is true ios-deploy sends flutter messages to stream', () async {
+        final logReader = IOSDeviceLogReader.test(
           iMobileDevice: IMobileDevice(
             artifacts: artifacts,
             processManager: processManager,
             cache: fakeCache,
             logger: logger,
           ),
+          xcode: FakeXcode(),
           majorSdkVersion: 16,
         );
 
-        final FakeIOSDeployDebugger iosDeployDebugger = FakeIOSDeployDebugger();
-        final Stream<String> debuggingLogs = Stream<String>.fromIterable(<String>[
+        final iosDeployDebugger = FakeIOSDeployDebugger();
+        final debuggingLogs = Stream<String>.fromIterable(<String>[
           'flutter: Message from debugger',
         ]);
         iosDeployDebugger.logLines = debuggingLogs;
@@ -654,19 +686,20 @@ Runner(libsystem_asl.dylib)[297] <Notice>: libMobileGestalt
         expect(lines, <String>['flutter: Message from debugger']);
       });
 
-      testWithoutContext('is false ios-deploy does not send flutter messages to stream', () async {
-        final IOSDeviceLogReader logReader = IOSDeviceLogReader.test(
+      test('is false ios-deploy does not send flutter messages to stream', () async {
+        final logReader = IOSDeviceLogReader.test(
           iMobileDevice: IMobileDevice(
             artifacts: artifacts,
             processManager: FakeProcessManager.any(),
             cache: fakeCache,
             logger: logger,
           ),
+          xcode: FakeXcode(),
           majorSdkVersion: 12,
         );
 
-        final FakeIOSDeployDebugger iosDeployDebugger = FakeIOSDeployDebugger();
-        final Stream<String> debuggingLogs = Stream<String>.fromIterable(<String>[
+        final iosDeployDebugger = FakeIOSDeployDebugger();
+        final debuggingLogs = Stream<String>.fromIterable(<String>[
           'flutter: Message from debugger',
         ]);
         iosDeployDebugger.logLines = debuggingLogs;
@@ -681,37 +714,36 @@ Runner(libsystem_asl.dylib)[297] <Notice>: libMobileGestalt
     });
 
     group('when useUnifiedLogging', () {
-      testWithoutContext('is true Dart VM sends flutter messages to stream', () async {
-        final Event stdoutEvent = Event(
+      test('is true Dart VM sends flutter messages to stream', () async {
+        final stdoutEvent = Event(
           kind: 'Stdout',
           timestamp: 0,
           bytes: base64.encode(utf8.encode('flutter: A flutter message')),
         );
-        final Event stderrEvent = Event(
+        final stderrEvent = Event(
           kind: 'Stderr',
           timestamp: 0,
           bytes: base64.encode(utf8.encode('flutter: A second flutter message')),
         );
-        final FlutterVmService vmService =
-            FakeVmServiceHost(
-              requests: <VmServiceExpectation>[
-                const FakeVmServiceRequest(
-                  method: 'streamListen',
-                  args: <String, Object>{'streamId': 'Debug'},
-                ),
-                const FakeVmServiceRequest(
-                  method: 'streamListen',
-                  args: <String, Object>{'streamId': 'Stdout'},
-                ),
-                const FakeVmServiceRequest(
-                  method: 'streamListen',
-                  args: <String, Object>{'streamId': 'Stderr'},
-                ),
-                FakeVmServiceStreamResponse(event: stdoutEvent, streamId: 'Stdout'),
-                FakeVmServiceStreamResponse(event: stderrEvent, streamId: 'Stderr'),
-              ],
-            ).vmService;
-        final IOSDeviceLogReader logReader = IOSDeviceLogReader.test(
+        final FlutterVmService vmService = FakeVmServiceHost(
+          requests: <VmServiceExpectation>[
+            const FakeVmServiceRequest(
+              method: 'streamListen',
+              args: <String, Object>{'streamId': 'Debug'},
+            ),
+            const FakeVmServiceRequest(
+              method: 'streamListen',
+              args: <String, Object>{'streamId': 'Stdout'},
+            ),
+            const FakeVmServiceRequest(
+              method: 'streamListen',
+              args: <String, Object>{'streamId': 'Stderr'},
+            ),
+            FakeVmServiceStreamResponse(event: stdoutEvent, streamId: 'Stdout'),
+            FakeVmServiceStreamResponse(event: stderrEvent, streamId: 'Stderr'),
+          ],
+        ).vmService;
+        final logReader = IOSDeviceLogReader.test(
           useSyslog: false,
           iMobileDevice: IMobileDevice(
             artifacts: artifacts,
@@ -719,6 +751,7 @@ Runner(libsystem_asl.dylib)[297] <Notice>: libMobileGestalt
             cache: fakeCache,
             logger: logger,
           ),
+          xcode: FakeXcode(),
         );
         await logReader.provideVmService(vmService);
 
@@ -734,43 +767,43 @@ Runner(libsystem_asl.dylib)[297] <Notice>: libMobileGestalt
         );
       });
 
-      testWithoutContext('is false Dart VM does not send flutter messages to stream', () async {
-        final Event stdoutEvent = Event(
+      test('is false Dart VM does not send flutter messages to stream', () async {
+        final stdoutEvent = Event(
           kind: 'Stdout',
           timestamp: 0,
           bytes: base64.encode(utf8.encode('flutter: A flutter message')),
         );
-        final Event stderrEvent = Event(
+        final stderrEvent = Event(
           kind: 'Stderr',
           timestamp: 0,
           bytes: base64.encode(utf8.encode('flutter: A second flutter message')),
         );
-        final FlutterVmService vmService =
-            FakeVmServiceHost(
-              requests: <VmServiceExpectation>[
-                const FakeVmServiceRequest(
-                  method: 'streamListen',
-                  args: <String, Object>{'streamId': 'Debug'},
-                ),
-                const FakeVmServiceRequest(
-                  method: 'streamListen',
-                  args: <String, Object>{'streamId': 'Stdout'},
-                ),
-                const FakeVmServiceRequest(
-                  method: 'streamListen',
-                  args: <String, Object>{'streamId': 'Stderr'},
-                ),
-                FakeVmServiceStreamResponse(event: stdoutEvent, streamId: 'Stdout'),
-                FakeVmServiceStreamResponse(event: stderrEvent, streamId: 'Stderr'),
-              ],
-            ).vmService;
-        final IOSDeviceLogReader logReader = IOSDeviceLogReader.test(
+        final FlutterVmService vmService = FakeVmServiceHost(
+          requests: <VmServiceExpectation>[
+            const FakeVmServiceRequest(
+              method: 'streamListen',
+              args: <String, Object>{'streamId': 'Debug'},
+            ),
+            const FakeVmServiceRequest(
+              method: 'streamListen',
+              args: <String, Object>{'streamId': 'Stdout'},
+            ),
+            const FakeVmServiceRequest(
+              method: 'streamListen',
+              args: <String, Object>{'streamId': 'Stderr'},
+            ),
+            FakeVmServiceStreamResponse(event: stdoutEvent, streamId: 'Stdout'),
+            FakeVmServiceStreamResponse(event: stderrEvent, streamId: 'Stderr'),
+          ],
+        ).vmService;
+        final logReader = IOSDeviceLogReader.test(
           iMobileDevice: IMobileDevice(
             artifacts: artifacts,
             processManager: FakeProcessManager.any(),
             cache: fakeCache,
             logger: logger,
           ),
+          xcode: FakeXcode(),
           majorSdkVersion: 12,
         );
         await logReader.provideVmService(vmService);
@@ -784,17 +817,78 @@ Runner(libsystem_asl.dylib)[297] <Notice>: libMobileGestalt
       });
     });
 
+    group('when useCoreDeviceLogging', () {
+      test('is true devicectl and lldb sends messages to stream', () async {
+        final logReader = IOSDeviceLogReader.test(
+          iMobileDevice: IMobileDevice(
+            artifacts: artifacts,
+            processManager: FakeProcessManager.any(),
+            cache: fakeCache,
+            logger: logger,
+          ),
+          xcode: FakeXcode(version: base.Version(26, 0, 0)),
+          majorSdkVersion: 17,
+          isCoreDevice: true,
+        );
+
+        final coreDeviceLauncher = FakeIOSCoreDeviceLauncher();
+        await logReader.listenToCoreDeviceLauncher(coreDeviceLauncher);
+
+        const deviceCtlLog = 'A log from devicectl\n';
+        const lldbLog = 'A log from LLDB\n';
+
+        coreDeviceLauncher.coreDeviceLogForwarder.addLog(deviceCtlLog);
+        coreDeviceLauncher.lldbLogForwarder.addLog(lldbLog);
+
+        expect(logReader.useCoreDeviceLogging, isTrue);
+        await expectLater(
+          logReader.logLines,
+          emitsInAnyOrder(<Matcher>[equals(deviceCtlLog), equals(lldbLog)]),
+        );
+      });
+
+      test('is false devicectl and lldb do not sends messages to stream', () async {
+        final logReader = IOSDeviceLogReader.test(
+          iMobileDevice: IMobileDevice(
+            artifacts: artifacts,
+            processManager: FakeProcessManager.any(),
+            cache: fakeCache,
+            logger: logger,
+          ),
+          xcode: FakeXcode(version: base.Version(16, 0, 0)),
+          majorSdkVersion: 17,
+          isCoreDevice: true,
+        );
+
+        final coreDeviceLauncher = FakeIOSCoreDeviceLauncher();
+        await logReader.listenToCoreDeviceLauncher(coreDeviceLauncher);
+
+        const deviceCtlLog = 'A log from devicectl\n';
+        const lldbLog = 'A log from LLDB\n';
+
+        coreDeviceLauncher.coreDeviceLogForwarder.addLog(deviceCtlLog);
+        coreDeviceLauncher.lldbLogForwarder.addLog(lldbLog);
+
+        expect(logReader.useCoreDeviceLogging, isFalse);
+        await expectLater(logReader.logLines, neverEmits(deviceCtlLog));
+
+        expect(logReader.useCoreDeviceLogging, isFalse);
+        await expectLater(logReader.logLines, neverEmits(lldbLog));
+      });
+    });
+
     group('and when to exclude logs:', () {
-      testWithoutContext(
+      test(
         'all primary messages are included except if fallback sent flutter message first',
         () async {
-          final IOSDeviceLogReader logReader = IOSDeviceLogReader.test(
+          final logReader = IOSDeviceLogReader.test(
             iMobileDevice: IMobileDevice(
               artifacts: artifacts,
               processManager: FakeProcessManager.any(),
               cache: fakeCache,
               logger: logger,
             ),
+            xcode: FakeXcode(),
             usingCISystem: true,
             majorSdkVersion: 16,
           );
@@ -836,14 +930,15 @@ Runner(libsystem_asl.dylib)[297] <Notice>: libMobileGestalt
         },
       );
 
-      testWithoutContext('all primary messages are included when there is no fallback', () async {
-        final IOSDeviceLogReader logReader = IOSDeviceLogReader.test(
+      test('all primary messages are included when there is no fallback', () async {
+        final logReader = IOSDeviceLogReader.test(
           iMobileDevice: IMobileDevice(
             artifacts: artifacts,
             processManager: FakeProcessManager.any(),
             cache: fakeCache,
             logger: logger,
           ),
+          xcode: FakeXcode(),
           majorSdkVersion: 12,
         );
 
@@ -881,79 +976,69 @@ Runner(libsystem_asl.dylib)[297] <Notice>: libMobileGestalt
         );
       });
 
-      testWithoutContext(
-        'primary messages are not added if fallback already added them, otherwise duplicates are allowed',
-        () async {
-          final IOSDeviceLogReader logReader = IOSDeviceLogReader.test(
-            iMobileDevice: IMobileDevice(
-              artifacts: artifacts,
-              processManager: FakeProcessManager.any(),
-              cache: fakeCache,
-              logger: logger,
-            ),
-            usingCISystem: true,
-            majorSdkVersion: 16,
-          );
+      test('primary messages are not added if fallback already added them, otherwise duplicates are allowed', () async {
+        final logReader = IOSDeviceLogReader.test(
+          iMobileDevice: IMobileDevice(
+            artifacts: artifacts,
+            processManager: FakeProcessManager.any(),
+            cache: fakeCache,
+            logger: logger,
+          ),
+          xcode: FakeXcode(),
+          usingCISystem: true,
+          majorSdkVersion: 16,
+        );
 
-          expect(logReader.useSyslogLogging, isTrue);
-          expect(logReader.useIOSDeployLogging, isTrue);
-          expect(logReader.logSources.primarySource, IOSDeviceLogSource.iosDeploy);
-          expect(logReader.logSources.fallbackSource, IOSDeviceLogSource.idevicesyslog);
+        expect(logReader.useSyslogLogging, isTrue);
+        expect(logReader.useIOSDeployLogging, isTrue);
+        expect(logReader.logSources.primarySource, IOSDeviceLogSource.iosDeploy);
+        expect(logReader.logSources.fallbackSource, IOSDeviceLogSource.idevicesyslog);
 
-          final Future<List<String>> logLines = logReader.logLines.toList();
+        final Future<List<String>> logLines = logReader.logLines.toList();
 
-          logReader.addToLinesController(
-            'flutter: A flutter message',
-            IOSDeviceLogSource.idevicesyslog,
-          );
-          logReader.addToLinesController(
-            'flutter: A flutter message',
-            IOSDeviceLogSource.idevicesyslog,
-          );
-          logReader.addToLinesController('A non-flutter message', IOSDeviceLogSource.iosDeploy);
-          logReader.addToLinesController('A non-flutter message', IOSDeviceLogSource.iosDeploy);
-          // Will be excluded because was already added by fallback.
-          logReader.addToLinesController(
-            'flutter: A flutter message',
-            IOSDeviceLogSource.iosDeploy,
-          );
-          // Will be excluded because was already added by fallback.
-          logReader.addToLinesController(
-            'flutter: A flutter message',
-            IOSDeviceLogSource.iosDeploy,
-          );
-          // Will be included because, although the message is the same, the
-          // fallback only added it twice so this third one is considered new.
-          logReader.addToLinesController(
-            'flutter: A flutter message',
-            IOSDeviceLogSource.iosDeploy,
-          );
+        logReader.addToLinesController(
+          'flutter: A flutter message',
+          IOSDeviceLogSource.idevicesyslog,
+        );
+        logReader.addToLinesController(
+          'flutter: A flutter message',
+          IOSDeviceLogSource.idevicesyslog,
+        );
+        logReader.addToLinesController('A non-flutter message', IOSDeviceLogSource.iosDeploy);
+        logReader.addToLinesController('A non-flutter message', IOSDeviceLogSource.iosDeploy);
+        // Will be excluded because was already added by fallback.
+        logReader.addToLinesController('flutter: A flutter message', IOSDeviceLogSource.iosDeploy);
+        // Will be excluded because was already added by fallback.
+        logReader.addToLinesController('flutter: A flutter message', IOSDeviceLogSource.iosDeploy);
+        // Will be included because, although the message is the same, the
+        // fallback only added it twice so this third one is considered new.
+        logReader.addToLinesController('flutter: A flutter message', IOSDeviceLogSource.iosDeploy);
 
-          final List<String> lines = await logLines;
+        final List<String> lines = await logLines;
 
-          expect(
-            lines,
-            containsAllInOrder(<String>[
-              'flutter: A flutter message', // from idevicesyslog
-              'flutter: A flutter message', // from idevicesyslog
-              'A non-flutter message', // from iosDeploy
-              'A non-flutter message', // from iosDeploy
-              'flutter: A flutter message', // from iosDeploy
-            ]),
-          );
-        },
-      );
+        expect(
+          lines,
+          containsAllInOrder(<String>[
+            'flutter: A flutter message', // from idevicesyslog
+            'flutter: A flutter message', // from idevicesyslog
+            'A non-flutter message', // from iosDeploy
+            'A non-flutter message', // from iosDeploy
+            'flutter: A flutter message', // from iosDeploy
+          ]),
+        );
+      });
 
-      testWithoutContext(
+      test(
         'flutter fallback messages are included until a primary flutter message is received',
         () async {
-          final IOSDeviceLogReader logReader = IOSDeviceLogReader.test(
+          final logReader = IOSDeviceLogReader.test(
             iMobileDevice: IMobileDevice(
               artifacts: artifacts,
               processManager: FakeProcessManager.any(),
               cache: fakeCache,
               logger: logger,
             ),
+            xcode: FakeXcode(),
             usingCISystem: true,
             majorSdkVersion: 16,
           );
@@ -1004,14 +1089,15 @@ Runner(libsystem_asl.dylib)[297] <Notice>: libMobileGestalt
         },
       );
 
-      testWithoutContext('non-flutter fallback messages are not included', () async {
-        final IOSDeviceLogReader logReader = IOSDeviceLogReader.test(
+      test('non-flutter fallback messages are not included', () async {
+        final logReader = IOSDeviceLogReader.test(
           iMobileDevice: IMobileDevice(
             artifacts: artifacts,
             processManager: FakeProcessManager.any(),
             cache: fakeCache,
             logger: logger,
           ),
+          xcode: FakeXcode(),
           usingCISystem: true,
           majorSdkVersion: 16,
         );
@@ -1051,4 +1137,21 @@ class FakeIOSDeployDebugger extends Fake implements IOSDeployDebugger {
   Future<void> detach() async {
     detached = true;
   }
+}
+
+class FakeXcode extends Fake implements Xcode {
+  FakeXcode({this.version});
+
+  base.Version? version;
+
+  @override
+  base.Version? get currentVersion => version ?? base.Version(16, 0, 0);
+}
+
+class FakeIOSCoreDeviceLauncher extends Fake implements IOSCoreDeviceLauncher {
+  @override
+  final coreDeviceLogForwarder = IOSCoreDeviceLogForwarder();
+
+  @override
+  final lldbLogForwarder = LLDBLogForwarder();
 }

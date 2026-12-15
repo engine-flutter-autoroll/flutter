@@ -20,11 +20,6 @@ void main() {
 Future<void> testMain() async {
   setUpUnitTests(setUpTestViewDimensions: false);
 
-  final bool deviceClipRoundsOut = renderer is! HtmlRenderer;
-  runCanvasTests(deviceClipRoundsOut: deviceClipRoundsOut);
-}
-
-void runCanvasTests({required bool deviceClipRoundsOut}) {
   setUp(() {
     EngineSemantics.debugResetSemantics();
   });
@@ -33,8 +28,8 @@ void runCanvasTests({required bool deviceClipRoundsOut}) {
     void transformsClose(Float64List value, Float64List expected) {
       expect(expected.length, equals(16));
       expect(value.length, equals(16));
-      for (int r = 0; r < 4; r++) {
-        for (int c = 0; c < 4; c++) {
+      for (var r = 0; r < 4; r++) {
+        for (var c = 0; c < 4; c++) {
           expect(value[r * 4 + c], within(from: expected[r * 4 + c]));
         }
       }
@@ -51,12 +46,12 @@ void runCanvasTests({required bool deviceClipRoundsOut}) {
       } on TestFailure {
         return;
       }
-      throw TestFailure('transforms were too close to equal'); // ignore: only_throw_errors
+      throw TestFailure('transforms were too close to equal');
     }
 
     test('ui.Canvas.translate affects canvas.getTransform', () {
-      final ui.PictureRecorder recorder = ui.PictureRecorder();
-      final ui.Canvas canvas = ui.Canvas(recorder);
+      final recorder = ui.PictureRecorder();
+      final canvas = ui.Canvas(recorder);
       canvas.translate(12, 14.5);
       final Float64List matrix = Matrix4.translationValues(12, 14.5, 0).toFloat64();
       final Float64List curMatrix = canvas.getTransform();
@@ -68,8 +63,8 @@ void runCanvasTests({required bool deviceClipRoundsOut}) {
     });
 
     test('ui.Canvas.scale affects canvas.getTransform', () {
-      final ui.PictureRecorder recorder = ui.PictureRecorder();
-      final ui.Canvas canvas = ui.Canvas(recorder);
+      final recorder = ui.PictureRecorder();
+      final canvas = ui.Canvas(recorder);
       canvas.scale(12, 14.5);
       final Float64List matrix = Matrix4.diagonal3Values(12, 14.5, 1).toFloat64();
       final Float64List curMatrix = canvas.getTransform();
@@ -81,8 +76,8 @@ void runCanvasTests({required bool deviceClipRoundsOut}) {
     });
 
     test('Canvas.rotate affects canvas.getTransform', () async {
-      final ui.PictureRecorder recorder = ui.PictureRecorder();
-      final ui.Canvas canvas = ui.Canvas(recorder);
+      final recorder = ui.PictureRecorder();
+      final canvas = ui.Canvas(recorder);
       canvas.rotate(pi);
       final Float64List matrix = Matrix4.rotationZ(pi).toFloat64();
       final Float64List curMatrix = canvas.getTransform();
@@ -94,8 +89,8 @@ void runCanvasTests({required bool deviceClipRoundsOut}) {
     });
 
     test('Canvas.skew affects canvas.getTransform', () async {
-      final ui.PictureRecorder recorder = ui.PictureRecorder();
-      final ui.Canvas canvas = ui.Canvas(recorder);
+      final recorder = ui.PictureRecorder();
+      final canvas = ui.Canvas(recorder);
       canvas.skew(12, 14.5);
       final Float64List matrix =
           (Matrix4.identity()
@@ -111,8 +106,8 @@ void runCanvasTests({required bool deviceClipRoundsOut}) {
     });
 
     test('Canvas.transform affects canvas.getTransform', () async {
-      final ui.PictureRecorder recorder = ui.PictureRecorder();
-      final ui.Canvas canvas = ui.Canvas(recorder);
+      final recorder = ui.PictureRecorder();
+      final canvas = ui.Canvas(recorder);
       final Float64List matrix =
           (Matrix4.identity()
                 ..translate(12.0, 14.5)
@@ -141,32 +136,31 @@ void runCanvasTests({required bool deviceClipRoundsOut}) {
     } on TestFailure {
       return;
     }
-    throw TestFailure('transforms were too close to equal'); // ignore: only_throw_errors
+    throw TestFailure('transforms were too close to equal');
   }
 
   group('ui.Canvas clip tests', () {
     test('Canvas.clipRect affects canvas.getClipBounds', () async {
-      final ui.PictureRecorder recorder = ui.PictureRecorder();
-      final ui.Canvas canvas = ui.Canvas(recorder, const ui.Rect.fromLTRB(0, 0, 100, 100));
-      const ui.Rect clipRawBounds = ui.Rect.fromLTRB(10.2, 11.3, 20.4, 25.7);
-      const ui.Rect clipExpandedBounds = ui.Rect.fromLTRB(10, 11, 21, 26);
-      final ui.Rect clipDestBounds = deviceClipRoundsOut ? clipExpandedBounds : clipRawBounds;
+      final recorder = ui.PictureRecorder();
+      final canvas = ui.Canvas(recorder, const ui.Rect.fromLTRB(0, 0, 100, 100));
+      const clipRawBounds = ui.Rect.fromLTRB(10.2, 11.3, 20.4, 25.7);
+      const clipExpandedBounds = ui.Rect.fromLTRB(10, 11, 21, 26);
       canvas.clipRect(clipRawBounds);
 
       // Save initial return values for testing restored values
       final ui.Rect initialLocalBounds = canvas.getLocalClipBounds();
       final ui.Rect initialDestinationBounds = canvas.getDestinationClipBounds();
       rectsClose(initialLocalBounds, clipExpandedBounds);
-      rectsClose(initialDestinationBounds, clipDestBounds);
+      rectsClose(initialDestinationBounds, clipExpandedBounds);
 
       canvas.save();
       canvas.clipRect(const ui.Rect.fromLTRB(0, 0, 15, 15));
       // Both clip bounds have changed
       rectsNotClose(canvas.getLocalClipBounds(), clipExpandedBounds);
-      rectsNotClose(canvas.getDestinationClipBounds(), clipDestBounds);
+      rectsNotClose(canvas.getDestinationClipBounds(), clipExpandedBounds);
       // Previous return values have not changed
       rectsClose(initialLocalBounds, clipExpandedBounds);
-      rectsClose(initialDestinationBounds, clipDestBounds);
+      rectsClose(initialDestinationBounds, clipExpandedBounds);
       canvas.restore();
 
       // save/restore returned the values to their original values
@@ -175,10 +169,10 @@ void runCanvasTests({required bool deviceClipRoundsOut}) {
 
       canvas.save();
       canvas.scale(2, 2);
-      const ui.Rect scaledExpandedBounds = ui.Rect.fromLTRB(5, 5.5, 10.5, 13);
+      const scaledExpandedBounds = ui.Rect.fromLTRB(5, 5.5, 10.5, 13);
       rectsClose(canvas.getLocalClipBounds(), scaledExpandedBounds);
       // Destination bounds are unaffected by transform
-      rectsClose(canvas.getDestinationClipBounds(), clipDestBounds);
+      rectsClose(canvas.getDestinationClipBounds(), clipExpandedBounds);
       canvas.restore();
 
       // save/restore returned the values to their original values
@@ -187,28 +181,27 @@ void runCanvasTests({required bool deviceClipRoundsOut}) {
     });
 
     test('Canvas.clipRRect affects canvas.getClipBounds', () async {
-      final ui.PictureRecorder recorder = ui.PictureRecorder();
-      final ui.Canvas canvas = ui.Canvas(recorder, const ui.Rect.fromLTRB(0, 0, 100, 100));
-      const ui.Rect clipRawBounds = ui.Rect.fromLTRB(10.2, 11.3, 20.4, 25.7);
-      const ui.Rect clipExpandedBounds = ui.Rect.fromLTRB(10, 11, 21, 26);
-      final ui.Rect clipDestBounds = deviceClipRoundsOut ? clipExpandedBounds : clipRawBounds;
-      final ui.RRect clip = ui.RRect.fromRectAndRadius(clipRawBounds, const ui.Radius.circular(3));
+      final recorder = ui.PictureRecorder();
+      final canvas = ui.Canvas(recorder, const ui.Rect.fromLTRB(0, 0, 100, 100));
+      const clipRawBounds = ui.Rect.fromLTRB(10.2, 11.3, 20.4, 25.7);
+      const clipExpandedBounds = ui.Rect.fromLTRB(10, 11, 21, 26);
+      final clip = ui.RRect.fromRectAndRadius(clipRawBounds, const ui.Radius.circular(3));
       canvas.clipRRect(clip);
 
       // Save initial return values for testing restored values
       final ui.Rect initialLocalBounds = canvas.getLocalClipBounds();
       final ui.Rect initialDestinationBounds = canvas.getDestinationClipBounds();
       rectsClose(initialLocalBounds, clipExpandedBounds);
-      rectsClose(initialDestinationBounds, clipDestBounds);
+      rectsClose(initialDestinationBounds, clipExpandedBounds);
 
       canvas.save();
       canvas.clipRect(const ui.Rect.fromLTRB(0, 0, 15, 15));
       // Both clip bounds have changed
       rectsNotClose(canvas.getLocalClipBounds(), clipExpandedBounds);
-      rectsNotClose(canvas.getDestinationClipBounds(), clipDestBounds);
+      rectsNotClose(canvas.getDestinationClipBounds(), clipExpandedBounds);
       // Previous return values have not changed
       rectsClose(initialLocalBounds, clipExpandedBounds);
-      rectsClose(initialDestinationBounds, clipDestBounds);
+      rectsClose(initialDestinationBounds, clipExpandedBounds);
       canvas.restore();
 
       // save/restore returned the values to their original values
@@ -217,10 +210,10 @@ void runCanvasTests({required bool deviceClipRoundsOut}) {
 
       canvas.save();
       canvas.scale(2, 2);
-      const ui.Rect scaledExpandedBounds = ui.Rect.fromLTRB(5, 5.5, 10.5, 13);
+      const scaledExpandedBounds = ui.Rect.fromLTRB(5, 5.5, 10.5, 13);
       rectsClose(canvas.getLocalClipBounds(), scaledExpandedBounds);
       // Destination bounds are unaffected by transform
-      rectsClose(canvas.getDestinationClipBounds(), clipDestBounds);
+      rectsClose(canvas.getDestinationClipBounds(), clipExpandedBounds);
       canvas.restore();
 
       // save/restore returned the values to their original values
@@ -229,31 +222,29 @@ void runCanvasTests({required bool deviceClipRoundsOut}) {
     });
 
     test('Canvas.clipPath affects canvas.getClipBounds', () async {
-      final ui.PictureRecorder recorder = ui.PictureRecorder();
-      final ui.Canvas canvas = ui.Canvas(recorder, const ui.Rect.fromLTRB(0, 0, 100, 100));
-      const ui.Rect clipRawBounds = ui.Rect.fromLTRB(10.2, 11.3, 20.4, 25.7);
-      const ui.Rect clipExpandedBounds = ui.Rect.fromLTRB(10, 11, 21, 26);
-      final ui.Rect clipDestBounds = deviceClipRoundsOut ? clipExpandedBounds : clipRawBounds;
-      final ui.Path clip =
-          ui.Path()
-            ..addRect(clipRawBounds)
-            ..addOval(clipRawBounds);
+      final recorder = ui.PictureRecorder();
+      final canvas = ui.Canvas(recorder, const ui.Rect.fromLTRB(0, 0, 100, 100));
+      const clipRawBounds = ui.Rect.fromLTRB(10.2, 11.3, 20.4, 25.7);
+      const clipExpandedBounds = ui.Rect.fromLTRB(10, 11, 21, 26);
+      final clip = ui.Path()
+        ..addRect(clipRawBounds)
+        ..addOval(clipRawBounds);
       canvas.clipPath(clip);
 
       // Save initial return values for testing restored values
       final ui.Rect initialLocalBounds = canvas.getLocalClipBounds();
       final ui.Rect initialDestinationBounds = canvas.getDestinationClipBounds();
       rectsClose(initialLocalBounds, clipExpandedBounds);
-      rectsClose(initialDestinationBounds, clipDestBounds);
+      rectsClose(initialDestinationBounds, clipExpandedBounds);
 
       canvas.save();
       canvas.clipRect(const ui.Rect.fromLTRB(0, 0, 15, 15));
       // Both clip bounds have changed
       rectsNotClose(canvas.getLocalClipBounds(), clipExpandedBounds);
-      rectsNotClose(canvas.getDestinationClipBounds(), clipDestBounds);
+      rectsNotClose(canvas.getDestinationClipBounds(), clipExpandedBounds);
       // Previous return values have not changed
       rectsClose(initialLocalBounds, clipExpandedBounds);
-      rectsClose(initialDestinationBounds, clipDestBounds);
+      rectsClose(initialDestinationBounds, clipExpandedBounds);
       canvas.restore();
 
       // save/restore returned the values to their original values
@@ -262,10 +253,10 @@ void runCanvasTests({required bool deviceClipRoundsOut}) {
 
       canvas.save();
       canvas.scale(2, 2);
-      const ui.Rect scaledExpandedBounds = ui.Rect.fromLTRB(5, 5.5, 10.5, 13);
+      const scaledExpandedBounds = ui.Rect.fromLTRB(5, 5.5, 10.5, 13);
       rectsClose(canvas.getLocalClipBounds(), scaledExpandedBounds);
       // Destination bounds are unaffected by transform
-      rectsClose(canvas.getDestinationClipBounds(), clipDestBounds);
+      rectsClose(canvas.getDestinationClipBounds(), clipExpandedBounds);
       canvas.restore();
 
       // save/restore returned the values to their original values
@@ -274,29 +265,62 @@ void runCanvasTests({required bool deviceClipRoundsOut}) {
     });
 
     test('Canvas.clipRect(diff) does not affect canvas.getClipBounds', () async {
-      final ui.PictureRecorder recorder = ui.PictureRecorder();
-      final ui.Canvas canvas = ui.Canvas(recorder, const ui.Rect.fromLTRB(0, 0, 100, 100));
-      const ui.Rect clipRawBounds = ui.Rect.fromLTRB(10.2, 11.3, 20.4, 25.7);
-      const ui.Rect clipExpandedBounds = ui.Rect.fromLTRB(10, 11, 21, 26);
-      final ui.Rect clipDestBounds = deviceClipRoundsOut ? clipExpandedBounds : clipRawBounds;
+      final recorder = ui.PictureRecorder();
+      final canvas = ui.Canvas(recorder, const ui.Rect.fromLTRB(0, 0, 100, 100));
+      const clipRawBounds = ui.Rect.fromLTRB(10.2, 11.3, 20.4, 25.7);
+      const clipExpandedBounds = ui.Rect.fromLTRB(10, 11, 21, 26);
       canvas.clipRect(clipRawBounds);
 
       // Save initial return values for testing restored values
       final ui.Rect initialLocalBounds = canvas.getLocalClipBounds();
       final ui.Rect initialDestinationBounds = canvas.getDestinationClipBounds();
       rectsClose(initialLocalBounds, clipExpandedBounds);
-      rectsClose(initialDestinationBounds, clipDestBounds);
+      rectsClose(initialDestinationBounds, clipExpandedBounds);
 
       canvas.clipRect(const ui.Rect.fromLTRB(0, 0, 15, 15), clipOp: ui.ClipOp.difference);
       expect(canvas.getLocalClipBounds(), initialLocalBounds);
       expect(canvas.getDestinationClipBounds(), initialDestinationBounds);
     });
+
+    test('Canvas.getLocalClipBounds maps the rounded-out device clip to local space', () {
+      final recorder = ui.PictureRecorder();
+      final canvas = ui.Canvas(recorder, const ui.Rect.fromLTRB(0, 0, 100, 100));
+      canvas.scale(2);
+      // The device clip (2.4, 4.6, 20.8, 41.2) rounds out to (2, 4, 21, 42).
+      canvas.clipRect(const ui.Rect.fromLTRB(1.2, 2.3, 10.4, 20.6));
+      expect(canvas.getLocalClipBounds(), const ui.Rect.fromLTRB(1, 2, 10.5, 21));
+      recorder.endRecording().dispose();
+    });
+
+    test('Canvas.getLocalClipBounds bounds all four corners of a rotated clip', () {
+      final recorder = ui.PictureRecorder();
+      final canvas = ui.Canvas(recorder, const ui.Rect.fromLTRB(0, 0, 100, 100));
+      canvas.clipRect(const ui.Rect.fromLTRB(0, 0, 100, 100));
+      canvas.rotate(pi / 4);
+      // The device corners map back to (0, 0), (70.7, -70.7), (70.7, 70.7) and
+      // (141.4, 0). The transform is single precision, hence the tolerance.
+      final ui.Rect local = canvas.getLocalClipBounds();
+      expect(local.left, closeTo(0, 1e-3));
+      expect(local.top, closeTo(-70.71068, 1e-3));
+      expect(local.right, closeTo(141.42136, 1e-3));
+      expect(local.bottom, closeTo(70.71068, 1e-3));
+      recorder.endRecording().dispose();
+    });
+
+    test('Canvas.getLocalClipBounds returns Rect.zero for non-invertible transforms', () {
+      final recorder = ui.PictureRecorder();
+      final canvas = ui.Canvas(recorder, const ui.Rect.fromLTRB(0, 0, 100, 100));
+      canvas.clipRect(const ui.Rect.fromLTRB(0, 0, 100, 100));
+      canvas.scale(0);
+      expect(canvas.getLocalClipBounds(), ui.Rect.zero);
+      recorder.endRecording().dispose();
+    });
   });
 
   group('RestoreToCount function tests', () {
     test('RestoreToCount can work', () async {
-      final ui.PictureRecorder recorder = ui.PictureRecorder();
-      final ui.Canvas canvas = ui.Canvas(recorder);
+      final recorder = ui.PictureRecorder();
+      final canvas = ui.Canvas(recorder);
       canvas.save();
       canvas.save();
       canvas.save();
@@ -310,8 +334,8 @@ void runCanvasTests({required bool deviceClipRoundsOut}) {
     });
 
     test('RestoreToCount count less than 1, the stack should be reset', () async {
-      final ui.PictureRecorder recorder = ui.PictureRecorder();
-      final ui.Canvas canvas = ui.Canvas(recorder);
+      final recorder = ui.PictureRecorder();
+      final canvas = ui.Canvas(recorder);
       canvas.save();
       canvas.save();
       canvas.save();
@@ -323,8 +347,8 @@ void runCanvasTests({required bool deviceClipRoundsOut}) {
     });
 
     test('RestoreToCount count greater than current [getSaveCount]', () async {
-      final ui.PictureRecorder recorder = ui.PictureRecorder();
-      final ui.Canvas canvas = ui.Canvas(recorder);
+      final recorder = ui.PictureRecorder();
+      final canvas = ui.Canvas(recorder);
       canvas.save();
       canvas.save();
       canvas.save();

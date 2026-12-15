@@ -9,7 +9,10 @@
 
 #include "flutter/display_list/dl_canvas.h"
 #include "flutter/display_list/skia/dl_sk_types.h"
-#include "impeller/typographer/text_frame.h"
+
+namespace impeller {
+class TextFrame;
+}
 
 namespace flutter {
 
@@ -69,6 +72,9 @@ class DlSkCanvasAdapter final : public virtual DlCanvas {
   void ClipRoundRect(const DlRoundRect& rrect,
                      DlClipOp clip_op,
                      bool is_aa) override;
+  void ClipRoundSuperellipse(const DlRoundSuperellipse& rse,
+                             DlClipOp clip_op,
+                             bool is_aa) override;
   void ClipPath(const DlPath& path, DlClipOp clip_op, bool is_aa) override;
 
   /// Conservative estimate of the bounds of all outstanding clip operations
@@ -104,6 +110,8 @@ class DlSkCanvasAdapter final : public virtual DlCanvas {
   void DrawDiffRoundRect(const DlRoundRect& outer,
                          const DlRoundRect& inner,
                          const DlPaint& paint) override;
+  void DrawRoundSuperellipse(const DlRoundSuperellipse& rse,
+                             const DlPaint& paint) override;
   void DrawPath(const DlPath& path, const DlPaint& paint) override;
   void DrawArc(const DlRect& bounds,
                DlScalar start,
@@ -144,14 +152,10 @@ class DlSkCanvasAdapter final : public virtual DlCanvas {
                  const DlPaint* paint = nullptr) override;
   void DrawDisplayList(const sk_sp<DisplayList> display_list,
                        DlScalar opacity = SK_Scalar1) override;
-  void DrawTextBlob(const sk_sp<SkTextBlob>& blob,
-                    DlScalar x,
-                    DlScalar y,
-                    const DlPaint& paint) override;
-  void DrawTextFrame(const std::shared_ptr<impeller::TextFrame>& text_frame,
-                     DlScalar x,
-                     DlScalar y,
-                     const DlPaint& paint) override;
+  void DrawText(const std::shared_ptr<DlText>& text,
+                DlScalar x,
+                DlScalar y,
+                const DlPaint& paint) override;
   void DrawShadow(const DlPath& path,
                   const DlColor color,
                   const DlScalar elevation,
@@ -159,8 +163,6 @@ class DlSkCanvasAdapter final : public virtual DlCanvas {
                   DlScalar dpr) override;
 
   void Flush() override;
-
-  ENABLE_DL_CANVAS_BACKWARDS_COMPATIBILITY
 
  private:
   SkCanvas* delegate_;

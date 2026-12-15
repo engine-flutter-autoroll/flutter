@@ -3,43 +3,29 @@
 // found in the LICENSE file.
 
 import 'dart:async';
-import 'dart:math' as math;
 
+import 'package:flutter_tools_core/flutter_tools_core.dart' as tools_core;
 import 'package:meta/meta.dart';
 
+import 'android/android_engine_cli_flags.dart';
 import 'application_package.dart';
-import 'base/context.dart';
 import 'base/dds.dart';
 import 'base/file_system.dart';
 import 'base/logger.dart';
+import 'base/net.dart';
 import 'base/utils.dart';
 import 'build_info.dart';
+import 'compile.dart';
+import 'context/tool_context.dart';
 import 'devfs.dart';
 import 'device_port_forwarder.dart';
 import 'device_vm_service_discovery_for_attach.dart';
 import 'project.dart';
+import 'resident_runner.dart';
 import 'vmservice.dart';
-import 'web/compile.dart';
 
-DeviceManager? get deviceManager => context.get<DeviceManager>();
-
-/// A description of the kind of workflow the device supports.
-enum Category {
-  web._('web'),
-  desktop._('desktop'),
-  mobile._('mobile');
-
-  const Category._(this.value);
-
-  final String value;
-
-  @override
-  String toString() => value;
-
-  static Category? fromString(String category) {
-    return const <String, Category>{'web': web, 'desktop': desktop, 'mobile': mobile}[category];
-  }
-}
+/// The user-visible category of a [Device].
+typedef Category = tools_core.Category;
 
 /// The platform sub-folder that a device type supports.
 enum PlatformType {
@@ -50,8 +36,7 @@ enum PlatformType {
   macos,
   windows,
   fuchsia,
-  custom,
-  windowsPreview;
+  custom;
 
   @override
   String toString() => name;
@@ -61,9 +46,10 @@ enum PlatformType {
 
 /// A discovery mechanism for flutter-supported development devices.
 abstract class DeviceManager {
-  DeviceManager({required Logger logger}) : _logger = logger;
+  DeviceManager({required this._logger, required this._fileSystem});
 
   final Logger _logger;
+  final FileSystem _fileSystem;
 
   /// Constructing DeviceManagers is cheap; they only do expensive work if some
   /// of their methods are called.
@@ -84,7 +70,7 @@ abstract class DeviceManager {
   }
 
   /// A minimum duration to use when discovering wireless iOS devices.
-  static const Duration minimumWirelessDeviceDiscoveryTimeout = Duration(seconds: 5);
+  static const minimumWirelessDeviceDiscoveryTimeout = Duration(seconds: 5);
 
   /// True when the user has specified a single specific device.
   bool get hasSpecifiedDeviceId => specifiedDeviceId != null;
@@ -113,22 +99,23 @@ abstract class DeviceManager {
     // Some discoverers have hard-coded device IDs and return quickly, and others
     // shell out to other processes and can take longer.
     // If an ID was specified, first check if it was a "well-known" device id.
-    final Set<String> wellKnownIds =
-        _platformDiscoverers.expand((DeviceDiscovery discovery) => discovery.wellKnownIds).toSet();
+    final Set<String> wellKnownIds = _platformDiscoverers
+        .expand((DeviceDiscovery discovery) => discovery.wellKnownIds)
+        .toSet();
     final bool hasWellKnownId = hasSpecifiedDeviceId && wellKnownIds.contains(specifiedDeviceId);
 
     // Process discoverers as they can return results, so if an exact match is
     // found quickly, we don't wait for all the discoverers to complete.
-    final List<Device> prefixMatches = <Device>[];
-    final Completer<Device> exactMatchCompleter = Completer<Device>();
-    final List<Future<List<Device>?>> futureDevices = <Future<List<Device>?>>[
+    final prefixMatches = <Device>[];
+    final exactMatchCompleter = Completer<Device>();
+    final futureDevices = <Future<List<Device>?>>[
       for (final DeviceDiscovery discoverer in _platformDiscoverers)
         if (!hasWellKnownId || discoverer.wellKnownIds.contains(specifiedDeviceId))
           discoverer
               .devices(filter: filter)
               .then(
                 (List<Device> devices) {
-                  for (final Device device in devices) {
+                  for (final device in devices) {
                     if (exactlyMatchesDeviceId(device)) {
                       exactMatchCompleter.complete(device);
                       return null;
@@ -218,8 +205,18 @@ abstract class DeviceManager {
     await Future.wait<List<Device>>(<Future<List<Device>>>[
       for (final DeviceDiscovery discoverer in _platformDiscoverers)
         if (discoverer.requiresExtendedWirelessDeviceDiscovery)
-          discoverer.discoverDevices(timeout: timeout),
+          discoverer.discoverDevices(timeout: timeout, forWirelessDiscovery: true),
     ]);
+  }
+
+  /// Stop any running extended wireless device discoverers.
+  void stopExtendedWirelessDeviceDiscoverers() {
+    for (final PollingDeviceDiscovery deviceDiscoverer
+        in _platformDiscoverers.whereType<PollingDeviceDiscovery>()) {
+      if (deviceDiscoverer.requiresExtendedWirelessDeviceDiscovery) {
+        deviceDiscoverer.cancelWirelessDiscovery();
+      }
+    }
   }
 
   /// Whether we're capable of listing any devices given the current environment configuration.
@@ -254,7 +251,7 @@ abstract class DeviceManager {
   }) {
     FlutterProject? flutterProject;
     if (!includeDevicesUnsupportedByProject) {
-      flutterProject = FlutterProject.current();
+      flutterProject = FlutterProject.current(_fileSystem, logger: _logger);
     }
     if (hasSpecifiedAllDevices) {
       return DeviceDiscoverySupportFilter.excludeDevicesUnsupportedByFlutterOrProjectOrAll(
@@ -300,25 +297,23 @@ class DeviceDiscoverySupportFilter {
       _flutterProject = null;
 
   /// Filter devices to only include those supported by Flutter and the
-  /// provided [flutterProject].
+  /// provided [_flutterProject].
   ///
-  /// If [flutterProject] is null, all devices will be considered supported by
+  /// If [_flutterProject] is null, all devices will be considered supported by
   /// the project.
   DeviceDiscoverySupportFilter.excludeDevicesUnsupportedByFlutterOrProject({
-    required FlutterProject? flutterProject,
-  }) : _flutterProject = flutterProject,
-       _excludeDevicesNotSupportedByProject = true,
+    required this._flutterProject,
+  }) : _excludeDevicesNotSupportedByProject = true,
        _excludeDevicesNotSupportedByAll = false;
 
   /// Filter devices to only include those supported by Flutter, the provided
-  /// [flutterProject], and `--device all`.
+  /// [_flutterProject], and `--device all`.
   ///
-  /// If [flutterProject] is null, all devices will be considered supported by
+  /// If [_flutterProject] is null, all devices will be considered supported by
   /// the project.
   DeviceDiscoverySupportFilter.excludeDevicesUnsupportedByFlutterOrProjectOrAll({
-    required FlutterProject? flutterProject,
-  }) : _flutterProject = flutterProject,
-       _excludeDevicesNotSupportedByProject = true,
+    required this._flutterProject,
+  }) : _excludeDevicesNotSupportedByProject = true,
        _excludeDevicesNotSupportedByAll = true;
 
   final FlutterProject? _flutterProject;
@@ -326,9 +321,9 @@ class DeviceDiscoverySupportFilter {
   final bool _excludeDevicesNotSupportedByAll;
 
   Future<bool> matchesRequirements(Device device) async {
-    final bool meetsSupportByFlutterRequirement = device.isSupported();
+    final bool meetsSupportByFlutterRequirement = await device.isSupported();
     final bool meetsSupportForProjectRequirement =
-        !_excludeDevicesNotSupportedByProject || isDeviceSupportedForProject(device);
+        !_excludeDevicesNotSupportedByProject || await isDeviceSupportedForProject(device);
     final bool meetsSupportForAllRequirement =
         !_excludeDevicesNotSupportedByAll || await isDeviceSupportedForAll(device);
 
@@ -344,12 +339,11 @@ class DeviceDiscoverySupportFilter {
   /// runner instance. Both web and fuchsia require differently configured
   /// compilers, and web requires an entirely different resident runner.
   Future<bool> isDeviceSupportedForAll(Device device) async {
-    final TargetPlatform devicePlatform = await device.targetPlatform;
-    return device.isSupported() &&
-        devicePlatform != TargetPlatform.fuchsia_arm64 &&
-        devicePlatform != TargetPlatform.fuchsia_x64 &&
-        devicePlatform != TargetPlatform.web_javascript &&
-        isDeviceSupportedForProject(device);
+    final TargetOperatingSystem deviceOS = (await device.targetPlatform).os;
+    return await device.isSupported() &&
+        deviceOS != .fuchsia &&
+        deviceOS != .web &&
+        await isDeviceSupportedForProject(device);
   }
 
   /// Returns whether the device is supported for the project.
@@ -359,14 +353,14 @@ class DeviceDiscoverySupportFilter {
   ///
   /// This also exists to allow the check to be overridden for google3 clients. If
   /// [_flutterProject] is null then return true.
-  bool isDeviceSupportedForProject(Device device) {
-    if (!device.isSupported()) {
+  Future<bool> isDeviceSupportedForProject(Device device) async {
+    if (!await device.isSupported()) {
       return false;
     }
     if (_flutterProject == null) {
       return true;
     }
-    return device.isSupportedForProject(_flutterProject);
+    return await device.isSupportedForProject(_flutterProject);
   }
 }
 
@@ -439,7 +433,11 @@ abstract class DeviceDiscovery {
   Future<List<Device>> devices({DeviceDiscoveryFilter? filter});
 
   /// Return all connected devices. Discards existing cache of devices.
-  Future<List<Device>> discoverDevices({Duration? timeout, DeviceDiscoveryFilter? filter});
+  Future<List<Device>> discoverDevices({
+    Duration? timeout,
+    DeviceDiscoveryFilter? filter,
+    bool forWirelessDiscovery = false,
+  });
 
   /// Gets a list of diagnostic messages pertaining to issues with any connected
   /// devices (will be an empty list if there are no issues).
@@ -458,20 +456,24 @@ abstract class DeviceDiscovery {
 /// A [DeviceDiscovery] implementation that uses polling to discover device adds
 /// and removals.
 abstract class PollingDeviceDiscovery extends DeviceDiscovery {
-  PollingDeviceDiscovery(this.name);
+  PollingDeviceDiscovery(this.name, {this._toolContext});
 
-  static const Duration _pollingInterval = Duration(seconds: 4);
-  static const Duration _pollingTimeout = Duration(seconds: 30);
+  static const _pollingInterval = Duration(seconds: 4);
+  static const _pollingTimeout = Duration(seconds: 30);
 
   final String name;
+  final ToolContext? _toolContext;
+
+  @protected
+  ToolContext get toolContext => _toolContext!;
 
   @protected
   @visibleForTesting
-  final ItemListNotifier<Device> deviceNotifier = ItemListNotifier<Device>();
+  final deviceNotifier = ItemListNotifier<Device>();
 
   Timer? _timer;
 
-  Future<List<Device>> pollingGetDevices({Duration? timeout});
+  Future<List<Device>> pollingGetDevices({Duration? timeout, bool forWirelessDiscovery = false});
 
   void startPolling() {
     // Make initial population the default, fast polling timeout.
@@ -497,6 +499,9 @@ abstract class PollingDeviceDiscovery extends DeviceDiscovery {
     _timer = null;
   }
 
+  /// Cancels any in-progress, long-running wireless discovery processes.
+  Future<void> cancelWirelessDiscovery() async {}
+
   /// Get devices from cache filtered by [filter].
   ///
   /// If the cache is empty, populate the cache.
@@ -513,8 +518,17 @@ abstract class PollingDeviceDiscovery extends DeviceDiscovery {
   ///
   /// If [filter] is null, it may return devices that are not connected.
   @override
-  Future<List<Device>> discoverDevices({Duration? timeout, DeviceDiscoveryFilter? filter}) {
-    return _populateDevices(timeout: timeout, filter: filter, resetCache: true);
+  Future<List<Device>> discoverDevices({
+    Duration? timeout,
+    DeviceDiscoveryFilter? filter,
+    bool forWirelessDiscovery = false,
+  }) {
+    return _populateDevices(
+      timeout: timeout,
+      filter: filter,
+      resetCache: true,
+      forWirelessDiscovery: forWirelessDiscovery,
+    );
   }
 
   /// Get devices from cache filtered by [filter].
@@ -526,9 +540,13 @@ abstract class PollingDeviceDiscovery extends DeviceDiscovery {
     Duration? timeout,
     DeviceDiscoveryFilter? filter,
     bool resetCache = false,
+    bool forWirelessDiscovery = false,
   }) async {
     if (!deviceNotifier.isPopulated || resetCache) {
-      final List<Device> devices = await pollingGetDevices(timeout: timeout);
+      final List<Device> devices = await pollingGetDevices(
+        timeout: timeout,
+        forWirelessDiscovery: forWirelessDiscovery,
+      );
       // If the cache was populated while the polling was ongoing, do not
       // overwrite the cache unless it's explicitly refreshing the cache.
       if (!deviceNotifier.isPopulated || resetCache) {
@@ -584,13 +602,23 @@ String getNameForDeviceConnectionInterface(DeviceConnectionInterface connectionI
 abstract class Device {
   Device(
     this.id, {
-    required Logger logger,
+    required this.logger,
+    this._toolContext,
     required this.category,
     required this.platformType,
     required this.ephemeral,
   }) : dds = DartDevelopmentService(logger: logger);
 
   final String id;
+
+  /// The [Logger] used by this device.
+  @protected
+  final Logger logger;
+
+  final ToolContext? _toolContext;
+
+  @protected
+  ToolContext get toolContext => _toolContext!;
 
   /// The [Category] for this device type.
   final Category? category;
@@ -646,7 +674,7 @@ abstract class Device {
   }
 
   /// Whether the device is supported for the current project directory.
-  bool isSupportedForProject(FlutterProject flutterProject);
+  FutureOr<bool> isSupportedForProject(FlutterProject flutterProject);
 
   /// Check if a version of the given app is already installed.
   ///
@@ -668,18 +696,20 @@ abstract class Device {
   Future<bool> uninstallApp(ApplicationPackage app, {String? userIdentifier});
 
   /// Check if the device is supported by Flutter.
-  bool isSupported();
+  Future<bool> isSupported();
 
   // String meant to be displayed to the user indicating if the device is
   // supported by Flutter, and, if not, why.
-  String supportMessage() => isSupported() ? 'Supported' : 'Unsupported';
+  Future<String> supportMessage() async => await isSupported() ? 'Supported' : 'Unsupported';
 
   /// The device's platform.
   Future<TargetPlatform> get targetPlatform;
 
+  /// The CPU architecture of the device.
+  Future<CpuArch> get cpuArch;
+
   /// Platform name for display only.
-  Future<String> get targetPlatformDisplayName async =>
-      getNameForTargetPlatform(await targetPlatform);
+  Future<String> get targetPlatformDisplayName async => (await targetPlatform).getName();
 
   Future<String> get sdkNameAndVersion;
 
@@ -691,6 +721,29 @@ abstract class Device {
   DevFSWriter? createDevFSWriter(ApplicationPackage? app, String? userIdentifier) {
     return null;
   }
+
+  /// Creates a [FlutterDevice] configured to run a Flutter application on this device.
+  ///
+  /// Subclasses may use [debuggingOptions], [flutterProject], [platformArgs],
+  /// and [urlTunneller] to construct platform-specific devices.
+  Future<FlutterDevice> createFlutterDevice({
+    required BuildInfo buildInfo,
+    required FlutterProject flutterProject,
+    required ToolContext toolContext,
+    DebuggingOptions? debuggingOptions,
+    Map<String, Object?> platformArgs = const <String, Object?>{},
+    ResidentCompilerFactory residentCompilerFactory = const ResidentCompilerFactory(),
+    TargetModel? targetModelOverride,
+    UrlTunneller? urlTunneller,
+    String? userIdentifier,
+  }) => FlutterDevice.createDefault(
+    this,
+    buildInfo: buildInfo,
+    residentCompilerFactory: residentCompilerFactory,
+    targetModelOverride: targetModelOverride,
+    toolContext: toolContext,
+    userIdentifier: userIdentifier,
+  );
 
   /// Get a log reader for this device.
   ///
@@ -707,6 +760,9 @@ abstract class Device {
 
   /// Get the DDS instance for this device.
   final DartDevelopmentService dds;
+
+  /// Get the DevTools URI for the application instance.
+  Uri? get devToolsUri => dds.devToolsUri;
 
   /// Clear the device's logs.
   void clearLogs();
@@ -767,9 +823,6 @@ abstract class Device {
   /// application.
   bool get supportsScreenshot => false;
 
-  /// Whether the device supports the '--fast-start' development mode.
-  bool get supportsFastStart => false;
-
   /// Whether the Flavors feature ('--flavor') is supported for this device.
   bool get supportsFlavors => false;
 
@@ -812,12 +865,12 @@ abstract class Device {
     }
 
     // Extract device information
-    final List<List<String>> table = <List<String>>[];
-    for (final Device device in devices) {
-      String supportIndicator = device.isSupported() ? '' : ' (unsupported)';
+    final table = <List<String>>[];
+    for (final device in devices) {
+      var supportIndicator = await device.isSupported() ? '' : ' (unsupported)';
       final TargetPlatform targetPlatform = await device.targetPlatform;
       if (await device.isLocalEmulator) {
-        final String type = targetPlatform == TargetPlatform.ios ? 'simulator' : 'emulator';
+        final type = targetPlatform == TargetPlatform.ios ? 'simulator' : 'emulator';
         supportIndicator += ' ($type)';
       }
       table.add(<String>[
@@ -828,21 +881,8 @@ abstract class Device {
       ]);
     }
 
-    // Calculate column widths
-    final List<int> indices = List<int>.generate(table[0].length - 1, (int i) => i);
-    List<int> widths = indices.map<int>((int i) => 0).toList();
-    for (final List<String> row in table) {
-      widths = indices.map<int>((int i) => math.max(widths[i], row[i].length)).toList();
-    }
-
     // Join columns into lines of text
-    return <String>[
-      for (final List<String> row in table)
-        indices
-            .map<String>((int i) => row[i].padRight(widths[i]))
-            .followedBy(<String>[row.last])
-            .join(' • '),
-    ];
+    return formatTable(table);
   }
 
   static Future<void> printDevices(
@@ -865,15 +905,15 @@ abstract class Device {
     return <String, Object>{
       'name': name,
       'id': id,
-      'isSupported': isSupported(),
-      'targetPlatform': getNameForTargetPlatform(await targetPlatform),
+      'isSupported': await isSupported(),
+      'targetPlatform': (await targetPlatform).getName(),
+      'cpuArch': (await cpuArch).name,
       'emulator': isLocalEmu,
       'sdk': await sdkNameAndVersion,
       'capabilities': <String, Object>{
         'hotReload': supportsHotReload,
         'hotRestart': supportsHotRestart,
         'screenshot': supportsScreenshot,
-        'fastStart': supportsFastStart,
         'flutterExit': supportsFlutterExit,
         'hardwareRendering': isLocalEmu && await supportsHardwareRendering,
         'startPaused': supportsStartPaused,
@@ -922,11 +962,24 @@ enum ImpellerStatus {
   final bool? asBool;
 }
 
+/// Platform-specific debugging configuration attached to [DebuggingOptions].
+abstract interface class PlatformDebuggingOptions {
+  /// Serializes these platform-specific options into a JSON-compatible map.
+  Map<String, Object?> toJson();
+}
+
+/// Parser callback that extracts a [PlatformDebuggingOptions] entry from a
+/// serialized [DebuggingOptions] JSON map, returning `null` if absent.
+typedef PlatformDebuggingOptionsParser = PlatformDebuggingOptions? Function(
+  Map<String, Object?> json,
+);
+
 class DebuggingOptions {
   DebuggingOptions.enabled(
     this.buildInfo, {
     this.startPaused = false,
     this.disableServiceAuthCodes = false,
+    this.disableServiceOriginCheck = false,
     this.enableDds = true,
     this.cacheStartupProfile = false,
     this.dartEntrypointArgs = const <String>[],
@@ -939,8 +992,7 @@ class DebuggingOptions {
     this.traceSystrace = false,
     this.traceToFile,
     this.endlessTraceBuffer = false,
-    this.dumpSkpOnShaderCompilation = false,
-    this.cacheSkSL = false,
+    this.profileMicrotasks = false,
     this.purgePersistentCache = false,
     this.useTestFonts = false,
     this.verboseSystemLogs = false,
@@ -949,31 +1001,16 @@ class DebuggingOptions {
     this.deviceVmServicePort,
     this.ddsPort,
     this.devToolsServerAddress,
-    this.hostname,
-    this.port,
-    this.tlsCertPath,
-    this.tlsCertKeyPath,
-    this.webEnableExposeUrl,
-    this.webUseSseForDebugProxy = true,
-    this.webUseSseForDebugBackend = true,
-    this.webUseSseForInjectedClient = true,
-    this.webRunHeadless = false,
-    this.webBrowserDebugPort,
-    this.webBrowserFlags = const <String>[],
-    this.webEnableExpressionEvaluation = false,
-    this.webHeaders = const <String, String>{},
-    this.webLaunchUrl,
-    WebRendererMode? webRenderer,
-    this.webUseWasm = false,
+    this.platformOptions = const <PlatformDebuggingOptions>[],
     this.vmserviceOutFile,
-    this.fastStart = false,
-    this.nullAssertions = false,
-    this.nativeNullAssertions = false,
     this.enableImpeller = ImpellerStatus.platformDefault,
+    this.enableFlutterGpu = false,
     this.enableVulkanValidation = false,
     this.uninstallFirst = false,
-    this.serveObservatory = false,
+    this.uninstallApp = true,
     this.enableDartProfiling = true,
+    this.enableHcpp,
+    this.profileStartup = false,
     this.enableEmbedderApi = false,
     this.usingCISystem = false,
     this.debugLogsDirectoryPath,
@@ -981,51 +1018,46 @@ class DebuggingOptions {
     this.ipv6 = false,
     this.google3WorkspaceRoot,
     this.printDtd = false,
-  }) : debuggingEnabled = true,
-       webRenderer = webRenderer ?? WebRendererMode.getDefault(useWasm: webUseWasm);
+    this.testFlag = false,
+    this.adbLogFiltering = true,
+    this.iosProfileDebugger,
+  }) : debuggingEnabled = true;
 
   DebuggingOptions.disabled(
     this.buildInfo, {
     this.dartEntrypointArgs = const <String>[],
-    this.port,
-    this.hostname,
-    this.tlsCertPath,
-    this.tlsCertKeyPath,
-    this.webEnableExposeUrl,
-    this.webUseSseForDebugProxy = true,
-    this.webUseSseForDebugBackend = true,
-    this.webUseSseForInjectedClient = true,
-    this.webRunHeadless = false,
-    this.webBrowserDebugPort,
-    this.webBrowserFlags = const <String>[],
-    this.webLaunchUrl,
-    this.webHeaders = const <String, String>{},
-    WebRendererMode? webRenderer,
-    this.webUseWasm = false,
-    this.cacheSkSL = false,
+    this.platformOptions = const <PlatformDebuggingOptions>[],
     this.traceAllowlist,
     this.enableImpeller = ImpellerStatus.platformDefault,
+    this.enableFlutterGpu = false,
     this.enableVulkanValidation = false,
     this.uninstallFirst = false,
+    this.uninstallApp = true,
     this.enableDartProfiling = true,
+    this.enableHcpp,
+    this.profileStartup = false,
     this.enableEmbedderApi = false,
     this.usingCISystem = false,
     this.debugLogsDirectoryPath,
+    this.testFlag = false,
+    this.iosProfileDebugger,
+    this.traceSystrace = false,
   }) : debuggingEnabled = false,
+       adbLogFiltering = true,
        useTestFonts = false,
        startPaused = false,
        dartFlags = '',
        disableServiceAuthCodes = false,
+       disableServiceOriginCheck = false,
        enableDds = false,
        cacheStartupProfile = false,
        enableSoftwareRendering = false,
        skiaDeterministicRendering = false,
        traceSkia = false,
        traceSkiaAllowlist = null,
-       traceSystrace = false,
        traceToFile = null,
        endlessTraceBuffer = false,
-       dumpSkpOnShaderCompilation = false,
+       profileMicrotasks = false,
        purgePersistentCache = false,
        verboseSystemLogs = false,
        hostVmServicePort = null,
@@ -1034,16 +1066,10 @@ class DebuggingOptions {
        ddsPort = null,
        devToolsServerAddress = null,
        vmserviceOutFile = null,
-       fastStart = false,
-       webEnableExpressionEvaluation = false,
-       nullAssertions = false,
-       nativeNullAssertions = false,
-       serveObservatory = false,
        enableDevTools = false,
        ipv6 = false,
        google3WorkspaceRoot = null,
-       printDtd = false,
-       webRenderer = webRenderer ?? WebRendererMode.getDefault(useWasm: webUseWasm);
+       printDtd = false;
 
   DebuggingOptions._({
     required this.buildInfo,
@@ -1052,6 +1078,7 @@ class DebuggingOptions {
     required this.dartFlags,
     required this.dartEntrypointArgs,
     required this.disableServiceAuthCodes,
+    required this.disableServiceOriginCheck,
     required this.enableDds,
     required this.cacheStartupProfile,
     required this.enableSoftwareRendering,
@@ -1062,8 +1089,7 @@ class DebuggingOptions {
     required this.traceSystrace,
     required this.traceToFile,
     required this.endlessTraceBuffer,
-    required this.dumpSkpOnShaderCompilation,
-    required this.cacheSkSL,
+    required this.profileMicrotasks,
     required this.purgePersistentCache,
     required this.useTestFonts,
     required this.verboseSystemLogs,
@@ -1072,31 +1098,16 @@ class DebuggingOptions {
     required this.disablePortPublication,
     required this.ddsPort,
     required this.devToolsServerAddress,
-    required this.port,
-    required this.hostname,
-    required this.tlsCertPath,
-    required this.tlsCertKeyPath,
-    required this.webEnableExposeUrl,
-    required this.webUseSseForDebugProxy,
-    required this.webUseSseForDebugBackend,
-    required this.webUseSseForInjectedClient,
-    required this.webRunHeadless,
-    required this.webBrowserDebugPort,
-    required this.webBrowserFlags,
-    required this.webEnableExpressionEvaluation,
-    required this.webHeaders,
-    required this.webLaunchUrl,
-    required this.webRenderer,
-    required this.webUseWasm,
+    required this.platformOptions,
     required this.vmserviceOutFile,
-    required this.fastStart,
-    required this.nullAssertions,
-    required this.nativeNullAssertions,
     required this.enableImpeller,
+    required this.enableFlutterGpu,
     required this.enableVulkanValidation,
     required this.uninstallFirst,
-    required this.serveObservatory,
+    required this.uninstallApp,
     required this.enableDartProfiling,
+    required this.enableHcpp,
+    required this.profileStartup,
     required this.enableEmbedderApi,
     required this.usingCISystem,
     required this.debugLogsDirectoryPath,
@@ -1104,7 +1115,9 @@ class DebuggingOptions {
     required this.ipv6,
     required this.google3WorkspaceRoot,
     required this.printDtd,
-  });
+    required this.adbLogFiltering,
+    this.iosProfileDebugger,
+  }) : testFlag = false;
 
   final bool debuggingEnabled;
 
@@ -1113,6 +1126,7 @@ class DebuggingOptions {
   final String dartFlags;
   final List<String> dartEntrypointArgs;
   final bool disableServiceAuthCodes;
+  final bool disableServiceOriginCheck;
   final bool enableDds;
   final bool cacheStartupProfile;
   final bool enableSoftwareRendering;
@@ -1123,8 +1137,7 @@ class DebuggingOptions {
   final bool traceSystrace;
   final String? traceToFile;
   final bool endlessTraceBuffer;
-  final bool dumpSkpOnShaderCompilation;
-  final bool cacheSkSL;
+  final bool profileMicrotasks;
   final bool purgePersistentCache;
   final bool useTestFonts;
   final bool verboseSystemLogs;
@@ -1133,18 +1146,27 @@ class DebuggingOptions {
   final bool disablePortPublication;
   final int? ddsPort;
   final Uri? devToolsServerAddress;
-  final String? port;
-  final String? hostname;
-  final String? tlsCertPath;
-  final String? tlsCertKeyPath;
-  final bool? webEnableExposeUrl;
-  final bool webUseSseForDebugProxy;
-  final bool webUseSseForDebugBackend;
-  final bool webUseSseForInjectedClient;
+
+  /// Platform-specific debugging configuration entries attached to this session.
+  final List<PlatformDebuggingOptions> platformOptions;
+
+  /// Returns the first entry in [platformOptions] of type [T], or `null` if none is present.
+  T? platformOption<T extends PlatformDebuggingOptions>() =>
+      platformOptions.whereType<T>().firstOrNull;
+
   final ImpellerStatus enableImpeller;
+  final bool enableFlutterGpu;
   final bool enableVulkanValidation;
-  final bool serveObservatory;
   final bool enableDartProfiling;
+
+  /// Whether HCPP platform views were explicitly enabled or disabled with
+  /// `--[no-]enable-hcpp`.
+  ///
+  /// When null the flag was not passed, and no override is sent to the device
+  /// at launch, so the `io.flutter.embedding.android.EnableHcpp` value in the
+  /// manifest of the installed artifact decides.
+  final bool? enableHcpp;
+  final bool profileStartup;
   final bool enableEmbedderApi;
   final bool usingCISystem;
   final String? debugLogsDirectoryPath;
@@ -1152,78 +1174,46 @@ class DebuggingOptions {
   final bool ipv6;
   final String? google3WorkspaceRoot;
   final bool printDtd;
+  final bool testFlag;
+  final bool adbLogFiltering;
+
+  /// Whether to attach the LLDB debugger when running in profile mode on a physical iOS device.
+  final bool? iosProfileDebugger;
 
   /// Whether the tool should try to uninstall a previously installed version of the app.
   ///
   /// This is not implemented for every platform.
   final bool uninstallFirst;
 
-  /// Whether to run the browser in headless mode.
+  /// Whether the tool should uninstall the app after running.
   ///
-  /// Some CI environments do not provide a display and fail to launch the
-  /// browser with full graphics stack. Some browsers provide a special
-  /// "headless" mode that runs the browser with no graphics.
-  final bool webRunHeadless;
-
-  /// The port the browser should use for its debugging protocol.
-  final int? webBrowserDebugPort;
-
-  /// Arbitrary browser flags.
-  final List<String> webBrowserFlags;
-
-  /// Enable expression evaluation for web target.
-  final bool webEnableExpressionEvaluation;
-
-  /// Allow developers to customize the browser's launch URL
-  final String? webLaunchUrl;
-
-  /// Allow developers to add custom headers to web server
-  final Map<String, String> webHeaders;
-
-  /// Which web renderer to use for the debugging session
-  final WebRendererMode webRenderer;
-
-  /// Whether to compile to webassembly
-  final bool webUseWasm;
+  /// This is currently only implemented for integration tests.
+  /// Defaults to true.
+  final bool uninstallApp;
 
   /// A file where the VM Service URL should be written after the application is started.
   final String? vmserviceOutFile;
-  final bool fastStart;
-
-  final bool nullAssertions;
-
-  /// Additional null runtime checks inserted for web applications.
-  ///
-  /// See also:
-  ///   * https://github.com/dart-lang/sdk/blob/main/sdk/lib/html/doc/NATIVE_NULL_ASSERTIONS.md
-  final bool nativeNullAssertions;
 
   List<String> getIOSLaunchArguments(
     EnvironmentType environmentType,
     String? route,
     Map<String, Object?> platformArgs, {
     DeviceConnectionInterface interfaceType = DeviceConnectionInterface.attached,
-    bool isCoreDevice = false,
   }) {
-    final String dartVmFlags = computeDartVmFlags(this);
     return <String>[
       if (enableDartProfiling) '--enable-dart-profiling',
+      if (profileStartup) '--profile-startup',
       if (disableServiceAuthCodes) '--disable-service-auth-codes',
+      if (disableServiceOriginCheck) '--disable-service-origin-check',
       if (disablePortPublication) '--disable-vm-service-publication',
       if (startPaused) '--start-paused',
       // Wrap dart flags in quotes for physical devices
-      if (environmentType == EnvironmentType.physical && dartVmFlags.isNotEmpty)
-        '--dart-flags="$dartVmFlags"',
-      if (environmentType == EnvironmentType.simulator && dartVmFlags.isNotEmpty)
-        '--dart-flags=$dartVmFlags',
+      if (environmentType == EnvironmentType.physical && dartFlags.isNotEmpty)
+        '--dart-flags="$dartFlags"',
+      if (environmentType == EnvironmentType.simulator && dartFlags.isNotEmpty)
+        '--dart-flags=$dartFlags',
       if (useTestFonts) '--use-test-fonts',
-      // Core Devices (iOS 17 devices) are debugged through Xcode so don't
-      // include these flags, which are used to check if the app was launched
-      // via Flutter CLI and `ios-deploy`.
-      if (debuggingEnabled && !isCoreDevice) ...<String>[
-        '--enable-checked-mode',
-        '--verify-entry-points',
-      ],
+      if (debuggingEnabled) ...<String>['--enable-checked-mode', '--verify-entry-points'],
       if (enableSoftwareRendering) '--enable-software-rendering',
       if (traceSystrace) '--trace-systrace',
       if (traceToFile != null) '--trace-to-file="$traceToFile"',
@@ -1232,14 +1222,14 @@ class DebuggingOptions {
       if (traceAllowlist != null) '--trace-allowlist="$traceAllowlist"',
       if (traceSkiaAllowlist != null) '--trace-skia-allowlist="$traceSkiaAllowlist"',
       if (endlessTraceBuffer) '--endless-trace-buffer',
-      if (dumpSkpOnShaderCompilation) '--dump-skp-on-shader-compilation',
+      if (profileMicrotasks) '--profile-microtasks',
       if (verboseSystemLogs) '--verbose-logging',
-      if (cacheSkSL) '--cache-sksl',
       if (purgePersistentCache) '--purge-persistent-cache',
       if (route != null) '--route=$route',
       if (platformArgs['trace-startup'] as bool? ?? false) '--trace-startup',
       if (enableImpeller == ImpellerStatus.enabled) '--enable-impeller=true',
       if (enableImpeller == ImpellerStatus.disabled) '--enable-impeller=false',
+      if (enableFlutterGpu) '--enable-flutter-gpu',
       if (environmentType == EnvironmentType.physical && deviceVmServicePort != null)
         '--vm-service-port=$deviceVmServicePort',
       // The simulator "device" is actually on the host machine so no ports will be forwarded.
@@ -1255,10 +1245,12 @@ class DebuggingOptions {
 
   Map<String, Object?> toJson() => <String, Object?>{
     'debuggingEnabled': debuggingEnabled,
+    'iosProfileDebugger': iosProfileDebugger,
     'startPaused': startPaused,
     'dartFlags': dartFlags,
     'dartEntrypointArgs': dartEntrypointArgs,
     'disableServiceAuthCodes': disableServiceAuthCodes,
+    'disableServiceOriginCheck': disableServiceOriginCheck,
     'enableDds': enableDds,
     'cacheStartupProfile': cacheStartupProfile,
     'enableSoftwareRendering': enableSoftwareRendering,
@@ -1269,8 +1261,7 @@ class DebuggingOptions {
     'traceSystrace': traceSystrace,
     'traceToFile': traceToFile,
     'endlessTraceBuffer': endlessTraceBuffer,
-    'dumpSkpOnShaderCompilation': dumpSkpOnShaderCompilation,
-    'cacheSkSL': cacheSkSL,
+    'profileMicrotasks': profileMicrotasks,
     'purgePersistentCache': purgePersistentCache,
     'useTestFonts': useTestFonts,
     'verboseSystemLogs': verboseSystemLogs,
@@ -1279,30 +1270,15 @@ class DebuggingOptions {
     'disablePortPublication': disablePortPublication,
     'ddsPort': ddsPort,
     'devToolsServerAddress': devToolsServerAddress.toString(),
-    'port': port,
-    'hostname': hostname,
-    'tlsCertPath': tlsCertPath,
-    'tlsCertKeyPath': tlsCertKeyPath,
-    'webEnableExposeUrl': webEnableExposeUrl,
-    'webUseSseForDebugProxy': webUseSseForDebugProxy,
-    'webUseSseForDebugBackend': webUseSseForDebugBackend,
-    'webUseSseForInjectedClient': webUseSseForInjectedClient,
-    'webRunHeadless': webRunHeadless,
-    'webBrowserDebugPort': webBrowserDebugPort,
-    'webBrowserFlags': webBrowserFlags,
-    'webEnableExpressionEvaluation': webEnableExpressionEvaluation,
-    'webLaunchUrl': webLaunchUrl,
-    'webHeaders': webHeaders,
-    'webRenderer': webRenderer.name,
-    'webUseWasm': webUseWasm,
+    for (final PlatformDebuggingOptions options in platformOptions) ...options.toJson(),
     'vmserviceOutFile': vmserviceOutFile,
-    'fastStart': fastStart,
-    'nullAssertions': nullAssertions,
-    'nativeNullAssertions': nativeNullAssertions,
     'enableImpeller': enableImpeller.asBool,
+    'enableFlutterGpu': enableFlutterGpu,
     'enableVulkanValidation': enableVulkanValidation,
-    'serveObservatory': serveObservatory,
+    'uninstallApp': uninstallApp,
     'enableDartProfiling': enableDartProfiling,
+    'enableHcpp': enableHcpp,
+    'profileStartup': profileStartup,
     'enableEmbedderApi': enableEmbedderApi,
     'usingCISystem': usingCISystem,
     'debugLogsDirectoryPath': debugLogsDirectoryPath,
@@ -1310,82 +1286,182 @@ class DebuggingOptions {
     'ipv6': ipv6,
     'google3WorkspaceRoot': google3WorkspaceRoot,
     'printDtd': printDtd,
-    // TODO(jsimmons): This field is required for backward compatibility with
-    // the flutter_tools binary that is currently checked into Google3.
-    // Remove this when that binary has been updated.
-    'webUseLocalCanvaskit': false,
+    'adbLogFiltering': adbLogFiltering,
   };
 
-  static DebuggingOptions fromJson(Map<String, Object?> json, BuildInfo buildInfo) =>
-      DebuggingOptions._(
-        buildInfo: buildInfo,
-        debuggingEnabled: json['debuggingEnabled']! as bool,
-        startPaused: json['startPaused']! as bool,
-        dartFlags: json['dartFlags']! as String,
-        dartEntrypointArgs: (json['dartEntrypointArgs']! as List<dynamic>).cast<String>(),
-        disableServiceAuthCodes: json['disableServiceAuthCodes']! as bool,
-        enableDds: json['enableDds']! as bool,
-        cacheStartupProfile: json['cacheStartupProfile']! as bool,
-        enableSoftwareRendering: json['enableSoftwareRendering']! as bool,
-        skiaDeterministicRendering: json['skiaDeterministicRendering']! as bool,
-        traceSkia: json['traceSkia']! as bool,
-        traceAllowlist: json['traceAllowlist'] as String?,
-        traceSkiaAllowlist: json['traceSkiaAllowlist'] as String?,
-        traceSystrace: json['traceSystrace']! as bool,
-        traceToFile: json['traceToFile'] as String?,
-        endlessTraceBuffer: json['endlessTraceBuffer']! as bool,
-        dumpSkpOnShaderCompilation: json['dumpSkpOnShaderCompilation']! as bool,
-        cacheSkSL: json['cacheSkSL']! as bool,
-        purgePersistentCache: json['purgePersistentCache']! as bool,
-        useTestFonts: json['useTestFonts']! as bool,
-        verboseSystemLogs: json['verboseSystemLogs']! as bool,
-        hostVmServicePort: json['hostVmServicePort'] as int?,
-        deviceVmServicePort: json['deviceVmServicePort'] as int?,
-        disablePortPublication: json['disablePortPublication']! as bool,
-        ddsPort: json['ddsPort'] as int?,
-        devToolsServerAddress:
-            json['devToolsServerAddress'] != null
-                ? Uri.parse(json['devToolsServerAddress']! as String)
-                : null,
-        port: json['port'] as String?,
-        hostname: json['hostname'] as String?,
-        tlsCertPath: json['tlsCertPath'] as String?,
-        tlsCertKeyPath: json['tlsCertKeyPath'] as String?,
-        webEnableExposeUrl: json['webEnableExposeUrl'] as bool?,
-        webUseSseForDebugProxy: json['webUseSseForDebugProxy']! as bool,
-        webUseSseForDebugBackend: json['webUseSseForDebugBackend']! as bool,
-        webUseSseForInjectedClient: json['webUseSseForInjectedClient']! as bool,
-        webRunHeadless: json['webRunHeadless']! as bool,
-        webBrowserDebugPort: json['webBrowserDebugPort'] as int?,
-        webBrowserFlags: (json['webBrowserFlags']! as List<dynamic>).cast<String>(),
-        webEnableExpressionEvaluation: json['webEnableExpressionEvaluation']! as bool,
-        webHeaders: (json['webHeaders']! as Map<dynamic, dynamic>).cast<String, String>(),
-        webLaunchUrl: json['webLaunchUrl'] as String?,
-        webRenderer: WebRendererMode.values.byName(json['webRenderer']! as String),
-        webUseWasm: json['webUseWasm']! as bool,
-        vmserviceOutFile: json['vmserviceOutFile'] as String?,
-        fastStart: json['fastStart']! as bool,
-        nullAssertions: json['nullAssertions']! as bool,
-        nativeNullAssertions: json['nativeNullAssertions']! as bool,
-        enableImpeller: ImpellerStatus.fromBool(json['enableImpeller'] as bool?),
-        enableVulkanValidation: (json['enableVulkanValidation'] as bool?) ?? false,
-        uninstallFirst: (json['uninstallFirst'] as bool?) ?? false,
-        serveObservatory: (json['serveObservatory'] as bool?) ?? false,
-        enableDartProfiling: (json['enableDartProfiling'] as bool?) ?? true,
-        enableEmbedderApi: (json['enableEmbedderApi'] as bool?) ?? false,
-        usingCISystem: (json['usingCISystem'] as bool?) ?? false,
-        debugLogsDirectoryPath: json['debugLogsDirectoryPath'] as String?,
-        enableDevTools: (json['enableDevTools'] as bool?) ?? true,
-        ipv6: (json['ipv6'] as bool?) ?? false,
-        google3WorkspaceRoot: json['google3WorkspaceRoot'] as String?,
-        printDtd: (json['printDtd'] as bool?) ?? false,
-      );
+  static DebuggingOptions fromJson(
+    Map<String, Object?> json,
+    BuildInfo buildInfo, {
+    required List<PlatformDebuggingOptionsParser> platformOptionParsers,
+  }) => DebuggingOptions._(
+    buildInfo: buildInfo,
+    debuggingEnabled: json['debuggingEnabled']! as bool,
+    iosProfileDebugger: json['iosProfileDebugger'] as bool?,
+    startPaused: json['startPaused']! as bool,
+    dartFlags: json['dartFlags']! as String,
+    dartEntrypointArgs: (json['dartEntrypointArgs']! as List<Object?>).cast<String>(),
+    disableServiceAuthCodes: json['disableServiceAuthCodes']! as bool,
+    disableServiceOriginCheck: json['disableServiceOriginCheck'] as bool? ?? false,
+    enableDds: json['enableDds']! as bool,
+    cacheStartupProfile: json['cacheStartupProfile']! as bool,
+    enableSoftwareRendering: json['enableSoftwareRendering']! as bool,
+    skiaDeterministicRendering: json['skiaDeterministicRendering']! as bool,
+    traceSkia: json['traceSkia']! as bool,
+    traceAllowlist: json['traceAllowlist'] as String?,
+    traceSkiaAllowlist: json['traceSkiaAllowlist'] as String?,
+    traceSystrace: json['traceSystrace']! as bool,
+    traceToFile: json['traceToFile'] as String?,
+    endlessTraceBuffer: json['endlessTraceBuffer']! as bool,
+    profileMicrotasks: json['profileMicrotasks']! as bool,
+    purgePersistentCache: json['purgePersistentCache']! as bool,
+    useTestFonts: json['useTestFonts']! as bool,
+    verboseSystemLogs: json['verboseSystemLogs']! as bool,
+    hostVmServicePort: json['hostVmServicePort'] as int?,
+    deviceVmServicePort: json['deviceVmServicePort'] as int?,
+    disablePortPublication: json['disablePortPublication']! as bool,
+    ddsPort: json['ddsPort'] as int?,
+    devToolsServerAddress: json['devToolsServerAddress'] != null
+        ? Uri.parse(json['devToolsServerAddress']! as String)
+        : null,
+    platformOptions: <PlatformDebuggingOptions>[
+      for (final PlatformDebuggingOptionsParser parser in platformOptionParsers) ?parser(json),
+    ],
+    vmserviceOutFile: json['vmserviceOutFile'] as String?,
+    enableImpeller: ImpellerStatus.fromBool(json['enableImpeller'] as bool?),
+    enableFlutterGpu: json['enableFlutterGpu']! as bool,
+    enableVulkanValidation: (json['enableVulkanValidation'] as bool?) ?? false,
+    uninstallFirst: (json['uninstallFirst'] as bool?) ?? false,
+    uninstallApp: (json['uninstallApp'] as bool?) ?? true,
+    enableDartProfiling: (json['enableDartProfiling'] as bool?) ?? true,
+    enableHcpp: json['enableHcpp'] as bool?,
+    profileStartup: (json['profileStartup'] as bool?) ?? false,
+    enableEmbedderApi: (json['enableEmbedderApi'] as bool?) ?? false,
+    usingCISystem: (json['usingCISystem'] as bool?) ?? false,
+    debugLogsDirectoryPath: json['debugLogsDirectoryPath'] as String?,
+    enableDevTools: (json['enableDevTools'] as bool?) ?? true,
+    ipv6: (json['ipv6'] as bool?) ?? false,
+    google3WorkspaceRoot: json['google3WorkspaceRoot'] as String?,
+    printDtd: (json['printDtd'] as bool?) ?? false,
+    adbLogFiltering: (json['adbLogFiltering'] as bool?) ?? true,
+  );
+
+  Map<String, Object?> _getAndroidEngineConfig() {
+    return <String, Object?>{
+      if (enableDartProfiling) AndroidEngineCliFlags.enableDartProfiling: true,
+      if (profileStartup) AndroidEngineCliFlags.profileStartup: true,
+      if (enableSoftwareRendering) AndroidEngineCliFlags.enableSoftwareRendering: true,
+      if (skiaDeterministicRendering) AndroidEngineCliFlags.skiaDeterministicRendering: true,
+      if (traceSkia) AndroidEngineCliFlags.traceSkia: true,
+      if (traceAllowlist != null) AndroidEngineCliFlags.traceAllowlist: traceAllowlist,
+      if (traceSkiaAllowlist != null) AndroidEngineCliFlags.traceSkiaAllowlist: traceSkiaAllowlist,
+      if (traceSystrace) AndroidEngineCliFlags.traceSystrace: true,
+      if (traceToFile != null) AndroidEngineCliFlags.traceToFile: traceToFile,
+      if (endlessTraceBuffer) AndroidEngineCliFlags.endlessTraceBuffer: true,
+      if (profileMicrotasks) AndroidEngineCliFlags.profileMicrotasks: true,
+      if (purgePersistentCache) AndroidEngineCliFlags.purgePersistentCache: true,
+      if (enableImpeller == ImpellerStatus.enabled) AndroidEngineCliFlags.enableImpeller: true,
+      if (enableImpeller == ImpellerStatus.disabled) AndroidEngineCliFlags.enableImpeller: false,
+      if (enableFlutterGpu) AndroidEngineCliFlags.enableFlutterGpu: true,
+      if (enableVulkanValidation) AndroidEngineCliFlags.enableVulkanValidation: true,
+      if (enableHcpp != null) AndroidEngineCliFlags.enableHcppAndSurfaceControl: enableHcpp,
+      if (testFlag) AndroidEngineCliFlags.testFlag: true,
+      if (debuggingEnabled) ...<String, Object?>{
+        // TODO(camsim99): Determine if we should even forward these to the Android embedding since Android
+        // appears unsupported. https://github.com/flutter/flutter/issues/191849
+        if (buildInfo.isDebug) 'enable-checked-mode': true,
+        if (buildInfo.isDebug) 'verify-entry-points': true,
+        if (startPaused) AndroidEngineCliFlags.startPaused: true,
+        if (disableServiceAuthCodes) AndroidEngineCliFlags.disableServiceAuthCodes: true,
+        if (disableServiceOriginCheck) AndroidEngineCliFlags.disableServiceOriginCheck: true,
+        if (dartFlags.isNotEmpty) AndroidEngineCliFlags.dartFlags: dartFlags,
+        if (useTestFonts) AndroidEngineCliFlags.useTestFonts: true,
+        if (verboseSystemLogs) AndroidEngineCliFlags.verboseLogging: true,
+      },
+    };
+  }
+
+  /// Retrieves Android engine shell arguments from the debugging options based on the
+  /// command line flags that are passed to the engine via the manifest.
+  Set<String> getAndroidLaunchArguments() {
+    final Map<String, Object?> configs = _getAndroidEngineConfig();
+    final args = <String>{};
+    for (final MapEntry<String, Object?> entry in configs.entries) {
+      final Object? value = entry.value;
+      if (entry.key == AndroidEngineCliFlags.enableImpeller ||
+          entry.key == AndroidEngineCliFlags.enableHcppAndSurfaceControl) {
+        args.add('--${entry.key}=$value');
+      } else if (value is bool) {
+        args.add(value ? '--${entry.key}' : '--${entry.key}=false');
+      } else if (value is String) {
+        args.add('--${entry.key}=$value');
+      } else {
+        assert(false, 'Unsupported engine config value type ${value.runtimeType} for ${entry.key}');
+      }
+    }
+    return args;
+  }
+
+  /// Retrieves Android engine shell arguments from the debugging options based on the
+  /// command line flags that are passed to the engine via the manifest as Intent extras.
+  List<String> getAndroidLaunchArgumentsAsIntentExtras() {
+    final Map<String, Object?> configs = _getAndroidEngineConfig();
+    final args = <String>[];
+    for (final MapEntry<String, Object?> entry in configs.entries) {
+      final Object? value = entry.value;
+      if (value is bool) {
+        args.addAll(<String>['--ez', entry.key, value.toString()]);
+      } else if (value is String) {
+        args.addAll(<String>['--es', entry.key, value]);
+      } else {
+        assert(false, 'Unsupported engine config value type ${value.runtimeType} for ${entry.key}');
+      }
+    }
+    return args;
+  }
+
+  /// Computes the Flutter engine command-line switches for these debugging
+  /// options (with no leading `--`, matching `FLUTTER_ENGINE_SWITCH_*`).
+  List<String> computeFlutterEngineSwitches({String? route, bool traceStartup = false}) {
+    final String dartVmFlags = dartFlags;
+    return <String>[
+      'enable-dart-profiling=true',
+      if (profileStartup) 'profile-startup=true',
+      if (traceStartup) 'trace-startup=true',
+      if (route != null) 'route=$route',
+      if (enableSoftwareRendering) 'enable-software-rendering=true',
+      if (skiaDeterministicRendering) 'skia-deterministic-rendering=true',
+      if (traceSkia) 'trace-skia=true',
+      if (traceAllowlist != null) 'trace-allowlist=$traceAllowlist',
+      if (traceSkiaAllowlist != null) 'trace-skia-allowlist=$traceSkiaAllowlist',
+      if (traceSystrace) 'trace-systrace=true',
+      if (traceToFile != null) 'trace-to-file=$traceToFile',
+      if (endlessTraceBuffer) 'endless-trace-buffer=true',
+      if (profileMicrotasks) 'profile-microtasks=true',
+      if (purgePersistentCache) 'purge-persistent-cache=true',
+      ?switch (enableImpeller) {
+        .enabled => 'enable-impeller=true',
+        .disabled => 'enable-impeller=false',
+        .platformDefault => null,
+      },
+      if (enableFlutterGpu) 'enable-flutter-gpu=true',
+      // Options only supported when there is a VM Service connection between
+      // the tool and the device, usually in debug or profile mode.
+      if (debuggingEnabled) ...<String>[
+        if (deviceVmServicePort != null) 'vm-service-port=$deviceVmServicePort',
+        if (buildInfo.isDebug) ...<String>['enable-checked-mode=true', 'verify-entry-points=true'],
+        if (startPaused) 'start-paused=true',
+        if (disableServiceAuthCodes) 'disable-service-auth-codes=true',
+        if (disableServiceOriginCheck) 'disable-service-origin-check=true',
+        if (dartVmFlags.isNotEmpty) 'dart-flags=$dartVmFlags',
+        if (useTestFonts) 'use-test-fonts=true',
+        if (verboseSystemLogs) 'verbose-logging=true',
+      ],
+    ];
+  }
 }
 
 class LaunchResult {
-  LaunchResult.succeeded({Uri? vmServiceUri, Uri? observatoryUri})
-    : started = true,
-      vmServiceUri = vmServiceUri ?? observatoryUri;
+  LaunchResult.succeeded({this.vmServiceUri}) : started = true;
 
   LaunchResult.failed() : started = false, vmServiceUri = null;
 
@@ -1396,7 +1472,7 @@ class LaunchResult {
 
   @override
   String toString() {
-    final StringBuffer buf = StringBuffer('started=$started');
+    final buf = StringBuffer('started=$started');
     if (vmServiceUri != null) {
       buf.write(', vmService=$vmServiceUri');
     }
@@ -1419,14 +1495,7 @@ abstract class DeviceLogReader {
   String toString() => name;
 
   // Clean up resources allocated by log reader e.g. subprocesses
-  void dispose();
-}
-
-/// Describes an app running on the device.
-class DiscoveredApp {
-  DiscoveredApp(this.id, this.vmServicePort);
-  final String id;
-  final int vmServicePort;
+  Future<void> dispose();
 }
 
 // An empty device log reader
@@ -1440,17 +1509,13 @@ class NoOpDeviceLogReader implements DeviceLogReader {
   Stream<String> get logLines => const Stream<String>.empty();
 
   @override
-  void dispose() {}
+  Future<void> dispose() async {}
 
   @override
   Future<void> provideVmService(FlutterVmService connectedVmService) async {}
 }
 
-/// Append --null_assertions to any existing Dart VM flags if
-/// [debuggingOptions.nullAssertions] is true.
-String computeDartVmFlags(DebuggingOptions debuggingOptions) {
-  return <String>[
-    if (debuggingOptions.dartFlags.isNotEmpty) debuggingOptions.dartFlags,
-    if (debuggingOptions.nullAssertions) '--null_assertions',
-  ].join(',');
+/// Provides access to [DeviceManager].
+abstract interface class DeviceManagerProvider {
+  DeviceManager get deviceManager;
 }

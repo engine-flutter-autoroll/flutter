@@ -2,33 +2,31 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+/// @docImport 'analyze.dart';
+/// @docImport 'analyze_continuously.dart';
+/// @docImport 'analyze_once.dart';
+library;
+
 import 'package:args/args.dart';
 import 'package:meta/meta.dart';
-import 'package:process/process.dart';
 import 'package:yaml/yaml.dart' as yaml;
 
 import '../artifacts.dart';
 import '../base/common.dart';
 import '../base/file_system.dart';
 import '../base/logger.dart';
-import '../base/platform.dart';
 import '../base/terminal.dart';
 import '../base/utils.dart';
 import '../cache.dart';
-import '../globals.dart' as globals;
+import '../context/tool_context.dart';
 
 /// Common behavior for `flutter analyze` and `flutter analyze --watch`
 abstract class AnalyzeBase {
   AnalyzeBase(
     this.argResults, {
     required this.repoPackages,
-    required this.fileSystem,
-    required this.logger,
-    required this.platform,
-    required this.processManager,
-    required this.terminal,
-    required this.artifacts,
     required this.suppressAnalytics,
+    required this.toolContext,
   });
 
   /// The parsed argument results for execution.
@@ -36,22 +34,22 @@ abstract class AnalyzeBase {
   @protected
   final List<Directory> repoPackages;
   @protected
-  final FileSystem fileSystem;
-  @protected
-  final Logger logger;
-  @protected
-  final ProcessManager processManager;
-  @protected
-  final Platform platform;
-  @protected
-  final Terminal terminal;
-  @protected
-  final Artifacts artifacts;
-  @protected
   final bool suppressAnalytics;
+  @protected
+  final ToolContext toolContext;
+  @protected
+  Artifacts get artifacts => toolContext.artifacts;
+  @protected
+  Cache get cache => toolContext.cache;
+  @protected
+  FileSystem get fileSystem => toolContext.fs;
+  @protected
+  Logger get logger => toolContext.logger;
+  @protected
+  Terminal get terminal => toolContext.terminal;
 
   @protected
-  String get flutterRoot => globals.fs.path.absolute(Cache.flutterRoot!);
+  String get flutterRoot => fileSystem.path.absolute(cache.flutterRoot);
 
   /// Called by [AnalyzeCommand] to start the analysis process.
   Future<void> analyze();
@@ -75,8 +73,8 @@ abstract class AnalyzeBase {
   }
 
   void writeBenchmark(Stopwatch stopwatch, int errorCount) {
-    const String benchmarkOut = 'analysis_benchmark.json';
-    final Map<String, dynamic> data = <String, dynamic>{
+    const benchmarkOut = 'analysis_benchmark.json';
+    final data = <String, dynamic>{
       'time': stopwatch.elapsedMilliseconds / 1000.0,
       'issues': errorCount,
     };
@@ -86,12 +84,37 @@ abstract class AnalyzeBase {
 
   bool get isFlutterRepo => argResults['flutter-repo'] as bool;
   String get sdkPath {
-    final String? dartSdk = argResults['dart-sdk'] as String?;
+    final dartSdk = argResults['dart-sdk'] as String?;
     return dartSdk ?? artifacts.getArtifactPath(Artifact.engineDartSdkPath);
   }
 
   bool get isBenchmarking => argResults['benchmark'] as bool;
   String? get protocolTrafficLog => argResults['protocol-traffic-log'] as String?;
+
+  bool _boolFlag(String name) => argResults.options.contains(name) && argResults.flag(name);
+
+  @protected
+  bool get trustPlugins => _boolFlag('trust-plugins');
+
+  @protected
+  bool get alwaysTrustPlugins => _boolFlag('always-trust-plugins');
+
+  @protected
+  bool get neverTrustPlugins => _boolFlag('never-trust-plugins');
+
+  @protected
+  bool? get usePlugins {
+    if (argResults.options.contains('plugins') && argResults.wasParsed('plugins')) {
+      return argResults.flag('plugins');
+    }
+    if (isBenchmarking) {
+      return false;
+    }
+    if (!neverTrustPlugins && toolContext.botDetector.isRunningOnBot) {
+      return true;
+    }
+    return null;
+  }
 
   /// Generate an analysis summary for both [AnalyzeOnce], [AnalyzeContinuously].
   static String generateErrorsMessage({
@@ -100,7 +123,7 @@ abstract class AnalyzeBase {
     int? files,
     required String seconds,
   }) {
-    final StringBuffer errorsMessage = StringBuffer(
+    final errorsMessage = StringBuffer(
       issueCount > 0 ? '$issueCount ${pluralize('issue', issueCount)} found.' : 'No issues found!',
     );
 
@@ -124,7 +147,7 @@ abstract class AnalyzeBase {
 
 class PackageDependency {
   // This is a map from dependency targets (lib directories) to a list
-  // of places that ask for that target (.packages or pubspec.yaml files)
+  // of places that ask for that target (package_config.json or pubspec.yaml files)
   Map<String, List<String>> values = <String, List<String>>{};
   String? canonicalSource;
   void addCanonicalCase(String packagePath, String pubSpecYamlPath) {
@@ -138,13 +161,12 @@ class PackageDependency {
   }
 
   bool get hasConflict => values.length > 1;
-  bool get hasConflictAffectingFlutterRepo {
-    final String? flutterRoot = Cache.flutterRoot;
-    assert(flutterRoot != null && globals.fs.path.isAbsolute(flutterRoot));
+  bool hasConflictAffectingFlutterRepo(FileSystem fileSystem, String flutterRoot) {
+    assert(fileSystem.path.isAbsolute(flutterRoot));
     for (final List<String> targetSources in values.values) {
-      for (final String source in targetSources) {
-        assert(globals.fs.path.isAbsolute(source));
-        if (globals.fs.path.isWithin(flutterRoot!, source)) {
+      for (final source in targetSources) {
+        assert(fileSystem.path.isAbsolute(source));
+        if (fileSystem.path.isWithin(flutterRoot, source)) {
           return true;
         }
       }
@@ -156,12 +178,12 @@ class PackageDependency {
     assert(hasConflict);
     final List<String> targets = values.keys.toList();
     targets.sort((String a, String b) => values[b]!.length.compareTo(values[a]!.length));
-    for (final String target in targets) {
+    for (final target in targets) {
       final List<String> targetList = values[target]!;
       final int count = targetList.length;
       result.writeln('  $count ${count == 1 ? 'source wants' : 'sources want'} "$target":');
-      bool canonical = false;
-      for (final String source in targetList) {
+      var canonical = false;
+      for (final source in targetList) {
         result.writeln('    $source');
         if (source == canonicalSource) {
           canonical = true;
@@ -196,26 +218,25 @@ class PackageDependencyTracker {
   }
 
   void checkForConflictingDependencies(
-    Iterable<Directory> pubSpecDirectories,
-    PackageDependencyTracker dependencies,
-  ) {
-    for (final Directory directory in pubSpecDirectories) {
-      final String pubSpecYamlPath = globals.fs.path.join(directory.path, 'pubspec.yaml');
-      final File pubSpecYamlFile = globals.fs.file(pubSpecYamlPath);
+    Iterable<Directory> pubSpecDirectories, {
+    required FileSystem fileSystem,
+    required String flutterRoot,
+  }) {
+    for (final directory in pubSpecDirectories) {
+      final String pubSpecYamlPath = fileSystem.path.join(directory.path, 'pubspec.yaml');
+      final File pubSpecYamlFile = fileSystem.file(pubSpecYamlPath);
       if (pubSpecYamlFile.existsSync()) {
         // we are analyzing the actual canonical source for this package;
         // make sure we remember that, in case all the packages are actually
         // pointing elsewhere somehow.
-        final dynamic pubSpecYaml = yaml.loadYaml(
-          globals.fs.file(pubSpecYamlPath).readAsStringSync(),
-        );
+        final dynamic pubSpecYaml = yaml.loadYaml(pubSpecYamlFile.readAsStringSync());
         if (pubSpecYaml is yaml.YamlMap) {
           final dynamic packageName = pubSpecYaml['name'];
           if (packageName is String) {
-            final String packagePath = globals.fs.path.normalize(
-              globals.fs.path.absolute(globals.fs.path.join(directory.path, 'lib')),
+            final String packagePath = fileSystem.path.normalize(
+              fileSystem.path.absolute(fileSystem.path.join(directory.path, 'lib')),
             );
-            dependencies.addCanonicalCase(packageName, packagePath, pubSpecYamlPath);
+            addCanonicalCase(packageName, packagePath, pubSpecYamlPath);
           } else {
             throwToolExit('pubspec.yaml is malformed. The name should be a String.');
           }
@@ -225,13 +246,13 @@ class PackageDependencyTracker {
       }
     }
 
-    if (dependencies.hasConflicts) {
-      final StringBuffer message = StringBuffer();
-      message.writeln(dependencies.generateConflictReport());
+    if (hasConflicts) {
+      final message = StringBuffer();
+      message.writeln(generateConflictReport());
       message.writeln(
         'Make sure you have run "pub upgrade" in all the directories mentioned above.',
       );
-      if (dependencies.hasConflictsAffectingFlutterRepo) {
+      if (hasConflictsAffectingFlutterRepo(fileSystem, flutterRoot)) {
         message.writeln(
           'For packages in the flutter repository, try using "flutter update-packages" to do all of them at once.\n'
           'If you need to actually upgrade them, consider "flutter update-packages --force-upgrade". '
@@ -250,15 +271,16 @@ class PackageDependencyTracker {
     return packages.values.any((PackageDependency dependency) => dependency.hasConflict);
   }
 
-  bool get hasConflictsAffectingFlutterRepo {
+  bool hasConflictsAffectingFlutterRepo(FileSystem fileSystem, String flutterRoot) {
     return packages.values.any(
-      (PackageDependency dependency) => dependency.hasConflictAffectingFlutterRepo,
+      (PackageDependency dependency) =>
+          dependency.hasConflictAffectingFlutterRepo(fileSystem, flutterRoot),
     );
   }
 
   String generateConflictReport() {
     assert(hasConflicts);
-    final StringBuffer result = StringBuffer();
+    final result = StringBuffer();
     packages.forEach((String package, PackageDependency dependency) {
       if (dependency.hasConflict) {
         result.writeln('Package "$package" has conflicts:');
@@ -269,7 +291,7 @@ class PackageDependencyTracker {
   }
 
   Map<String, String> asPackageMap() {
-    final Map<String, String> result = <String, String>{};
+    final result = <String, String>{};
     packages.forEach((String package, PackageDependency dependency) {
       result[package] = dependency.target;
     });
@@ -279,11 +301,11 @@ class PackageDependencyTracker {
 
 /// Find directories or files from argResults.rest.
 Set<String> findDirectories(ArgResults argResults, FileSystem fileSystem) {
-  final Set<String> items = Set<String>.of(
+  final items = Set<String>.of(
     argResults.rest.map<String>((String path) => fileSystem.path.canonicalize(path)),
   );
   if (items.isNotEmpty) {
-    for (final String item in items) {
+    for (final item in items) {
       final FileSystemEntityType type = fileSystem.typeSync(item);
 
       if (type == FileSystemEntityType.notFound) {

@@ -49,7 +49,7 @@ class VulkanApplication {
   bool initialization_logs_enabled_ = true;
   bool valid_;
   bool enable_validation_layers_;
-  uint8_t padding_;
+  uint8_t padding_ = 0;
   uint32_t api_version_;
   VulkanProcTable& vk_;
   VulkanHandle<VkInstance> instance_;
@@ -61,15 +61,15 @@ class VulkanApplication {
   bool ExtensionSupported(
       const std::vector<VkExtensionProperties>& supported_extensions,
       const std::string& extension_name);
-  static VKAPI_ATTR VkBool32 DebugReportCallback(
-      VkDebugReportFlagsEXT flags,
-      VkDebugReportObjectTypeEXT objectType,
-      uint64_t object,
-      size_t location,
-      int32_t messageCode,
-      const char* pLayerPrefix,
-      const char* pMessage,
-      void* pUserData);
+  static VKAPI_ATTR VkBool32
+  DebugReportCallback(VkDebugReportFlagsEXT flags,
+                      VkDebugReportObjectTypeEXT objectType,
+                      uint64_t object,
+                      size_t location,
+                      int32_t messageCode,
+                      const char* pLayerPrefix,
+                      const char* pMessage,
+                      void* pUserData);
 
   FML_DISALLOW_COPY_AND_ASSIGN(VulkanApplication);
 };

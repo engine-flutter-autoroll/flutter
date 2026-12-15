@@ -14,8 +14,7 @@ import 'package:path/path.dart' as path;
 const double todoCost = 1009.0; // about two average SWE days, in dollars
 const double ignoreCost = 2003.0; // four average SWE days, in dollars
 const double pythonCost = 3001.0; // six average SWE days, in dollars
-const double skipCost =
-    2473.0; // 20 hours: 5 to fix the issue we're ignoring, 15 to fix the bugs we missed because the test was off
+const double skipCost = 2473.0; // 20 hours: 5 to fix the issue we're ignoring, 15 to fix the bugs we missed because the test was off
 const double ignoreForFileCost = 2477.0; // similar thinking as skipCost
 const double asDynamicCost = 2011.0; // a few days to refactor the code.
 const double deprecationCost = 233.0; // a few hours to remove the old code.
@@ -39,7 +38,7 @@ Future<double> findCostsForFile(File file) async {
     return 0.0;
   }
   final bool isTest = file.path.endsWith('_test.dart');
-  double total = 0.0;
+  var total = 0.0;
   for (final String line in await file.readAsLines()) {
     if (line.contains(todoPattern)) {
       total += todoCost;
@@ -70,7 +69,7 @@ Future<int> findGlobalsForFile(File file) async {
   if (path.extension(file.path) != '.dart') {
     return 0;
   }
-  int total = 0;
+  var total = 0;
   for (final String line in await file.readAsLines()) {
     if (line.contains(globalsPattern)) {
       total += 1;
@@ -87,10 +86,9 @@ Future<double> findCostsForRepo() async {
     '--full-name',
     flutterDirectory.path,
   ], workingDirectory: flutterDirectory.path);
-  double total = 0.0;
-  await for (final String entry in git.stdout
-      .transform<String>(utf8.decoder)
-      .transform<String>(const LineSplitter())) {
+  var total = 0.0;
+  await for (final String entry
+      in git.stdout.transform<String>(utf8.decoder).transform<String>(const LineSplitter())) {
     total += await findCostsForFile(File(path.join(flutterDirectory.path, entry)));
   }
   final int gitExitCode = await git.exitCode;
@@ -106,10 +104,9 @@ Future<int> findGlobalsForTool() async {
     '--full-name',
     path.join(flutterDirectory.path, 'packages', 'flutter_tools'),
   ], workingDirectory: flutterDirectory.path);
-  int total = 0;
-  await for (final String entry in git.stdout
-      .transform<String>(utf8.decoder)
-      .transform<String>(const LineSplitter())) {
+  var total = 0;
+  await for (final String entry
+      in git.stdout.transform<String>(utf8.decoder).transform<String>(const LineSplitter())) {
     total += await findGlobalsForFile(File(path.join(flutterDirectory.path, entry)));
   }
   final int gitExitCode = await git.exitCode;
@@ -119,30 +116,52 @@ Future<int> findGlobalsForTool() async {
   return total;
 }
 
-Future<int> countDependencies() async {
-  final List<String> lines = (await evalFlutter(
-    'update-packages',
-    options: <String>['--transitive-closure'],
-  )).split('\n');
-  final int count = lines.where((String line) => line.contains('->')).length;
-  if (count < 2) {
-    throw Exception(
-      '"flutter update-packages --transitive-closure" returned bogus output:\n${lines.join("\n")}',
-    );
-  }
-  return count;
+Future<int> countDependencies() async => _getCount(<String>{
+  ...(await dependenciesAt(packageNames: const <String>['_flutter_packages'])),
+  ...(await dependenciesAt(
+    packageNames: const <String>['flutter_tools'],
+    workingDirectory: path.join(flutterDirectory.path, 'packages', 'flutter_tools'),
+  )),
+});
+
+Future<Set<String>> dependenciesAt({
+  required List<String> packageNames,
+  String? workingDirectory,
+}) async {
+  final String jsonOutput = await evalFlutter(
+    'pub',
+    options: <String>[
+      'deps',
+      '--json',
+      if (workingDirectory != null) ...<String>['-C', workingDirectory],
+    ],
+  );
+  final json = jsonDecode(jsonOutput) as Map<String, dynamic>;
+  final packages = json['packages'] as List<dynamic>;
+  final Iterable<String> count = packages
+      .map((dynamic e) => e as Map<String, dynamic>)
+      .where((Map<String, dynamic> package) => packageNames.contains(package['name']))
+      .expand((Map<String, dynamic> element) => element['dependencies'] as List<dynamic>)
+      .map((dynamic e) => e as String);
+  return count.toSet();
 }
 
-Future<int> countConsumerDependencies() async {
-  final List<String> lines = (await evalFlutter(
-    'update-packages',
-    options: <String>['--transitive-closure', '--consumer-only'],
-  )).split('\n');
-  final int count = lines.where((String line) => line.contains('->')).length;
+Future<int> countConsumerDependencies() async => _getCount(
+  await dependenciesAt(
+    packageNames: <String>[
+      'flutter',
+      'flutter_test',
+      'flutter_driver',
+      'flutter_localizations',
+      'integration_test',
+    ],
+  ),
+);
+
+int _getCount(Set<String> deps) {
+  final int count = deps.length;
   if (count < 2) {
-    throw Exception(
-      '"flutter update-packages --transitive-closure" returned bogus output:\n${lines.join("\n")}',
-    );
+    throw Exception('"flutter pub deps --json" returned bogus output.');
   }
   return count;
 }

@@ -15,6 +15,7 @@
 #include "gtest/gtest.h"
 #include "impeller/core/runtime_types.h"
 #include "shell/platform/android/context/android_context.h"
+#include "third_party/skia/include/gpu/ganesh/mock/GrMockTypes.h"
 
 namespace flutter {
 namespace testing {
@@ -36,7 +37,7 @@ TaskRunners MakeTaskRunners(const std::string& thread_label,
 
 class TestImpellerContext : public impeller::Context {
  public:
-  TestImpellerContext() {}
+  TestImpellerContext() : Context(impeller::Flags{}) {}
 
   ~TestImpellerContext() {}
 
@@ -83,6 +84,10 @@ class TestImpellerContext : public impeller::Context {
     FML_UNREACHABLE();
   }
 
+  // A stub returning false is allowed from implementations that are not
+  // planned to be used in benchmarking situations.
+  bool FinishQueue() override { return false; }
+
   void Shutdown() override { did_shutdown = true; }
 
   impeller::RuntimeStageBackend GetRuntimeStageBackend() const override {
@@ -96,9 +101,12 @@ class TestAndroidContext : public AndroidContext {
  public:
   TestAndroidContext(const std::shared_ptr<impeller::Context>& impeller_context,
                      AndroidRenderingAPI rendering_api)
-      : AndroidContext(rendering_api) {
+      : AndroidContext(rendering_api), impeller_context_(impeller_context) {
     SetImpellerContext(impeller_context);
   }
+
+ private:
+  std::shared_ptr<impeller::Context> impeller_context_;
 };
 
 TEST(AndroidContextGl, Create) {

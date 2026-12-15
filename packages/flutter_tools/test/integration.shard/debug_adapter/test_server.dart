@@ -6,14 +6,17 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:dds/dap.dart' show Logger;
+import 'package:dap_adapters/dap_adapters.dart' show Logger;
 import 'package:flutter_tools/src/cache.dart';
 import 'package:flutter_tools/src/debug_adapters/server.dart';
-import 'package:flutter_tools/src/globals.dart' as globals;
+
+import '../../src/common.dart';
+import '../../src/fake_process_manager.dart';
+import '../test_utils.dart';
 
 /// Enable to run from local source when running out-of-process (useful in
 /// development to avoid having to keep rebuilding the flutter tool).
-const bool _runFromSource = false;
+const _runFromSource = false;
 
 abstract class DapTestServer {
   Future<void> stop();
@@ -32,8 +35,9 @@ class InProcessDapTestServer extends DapTestServer {
     _server = DapServer(
       stdinController.stream,
       stdoutController.sink,
-      fileSystem: globals.fs,
-      platform: globals.platform,
+      fileSystem: fileSystem,
+      platform: platform,
+      cache: Cache.test(processManager: FakeProcessManager.any(), flutterRoot: getFlutterRoot()),
       // Simulate flags based on the args to aid testing.
       enableDds: !args.contains('--no-dds'),
       ipv6: args.contains('--ipv6'),
@@ -42,8 +46,8 @@ class InProcessDapTestServer extends DapTestServer {
   }
 
   late final DapServer _server;
-  final StreamController<List<int>> stdinController = StreamController<List<int>>();
-  final StreamController<List<int>> stdoutController = StreamController<List<int>>();
+  final stdinController = StreamController<List<int>>();
+  final stdoutController = StreamController<List<int>>();
 
   @override
   StreamSink<List<int>> get sink => stdinController.sink;
@@ -93,7 +97,7 @@ class OutOfProcessDapTestServer extends DapTestServer {
         });
     unawaited(
       _process.exitCode.then((int code) {
-        final String message = 'Out-of-process DAP server terminated with code $code';
+        final message = 'Out-of-process DAP server terminated with code $code';
         logger?.call(message);
         if (!_isShuttingDown && code != 0 && onStderrOutput == null) {
           throw Exception(message);
@@ -102,7 +106,7 @@ class OutOfProcessDapTestServer extends DapTestServer {
     );
   }
 
-  bool _isShuttingDown = false;
+  var _isShuttingDown = false;
   final Process _process;
 
   Future<int> get exitCode => _process.exitCode;
@@ -128,13 +132,14 @@ class OutOfProcessDapTestServer extends DapTestServer {
     // having to rebuild the flutter_tools snapshot.
     // runFromSource=false will run "flutter ..."
 
-    final String flutterToolPath = globals.fs.path.join(
-      Cache.flutterRoot!,
+    final String flutterRoot = getFlutterRoot();
+    final String flutterToolPath = fileSystem.path.join(
+      flutterRoot,
       'bin',
       Platform.isWindows ? 'flutter.bat' : 'flutter',
     );
-    final String flutterToolsEntryScript = globals.fs.path.join(
-      Cache.flutterRoot!,
+    final String flutterToolsEntryScript = fileSystem.path.join(
+      flutterRoot,
       'packages',
       'flutter_tools',
       'bin',
@@ -144,7 +149,7 @@ class OutOfProcessDapTestServer extends DapTestServer {
     // When running from source, run "dart bin/flutter_tools.dart debug_adapter"
     // instead of directly using "flutter debug_adapter".
     final String executable = _runFromSource ? Platform.resolvedExecutable : flutterToolPath;
-    final List<String> args = <String>[
+    final args = <String>[
       if (_runFromSource) flutterToolsEntryScript,
       'debug-adapter',
       ...?additionalArgs,

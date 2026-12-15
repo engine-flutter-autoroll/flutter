@@ -9,6 +9,16 @@
 
 namespace impeller {
 
+namespace {
+// Compute the final layout for a given image state.
+vk::ImageLayout ComputeFinalLayout(bool is_swapchain, SampleCount count) {
+  if (is_swapchain || count != SampleCount::kCount1) {
+    return vk::ImageLayout::eGeneral;
+  }
+  return vk::ImageLayout::eShaderReadOnlyOptimal;
+}
+}  // namespace
+
 constexpr auto kSelfDependencySrcStageMask =
     vk::PipelineStageFlagBits::eColorAttachmentOutput;
 constexpr auto kSelfDependencySrcAccessMask =
@@ -31,7 +41,8 @@ RenderPassBuilderVK& RenderPassBuilderVK::SetColorAttachment(
     SampleCount sample_count,
     LoadAction load_action,
     StoreAction store_action,
-    vk::ImageLayout current_layout) {
+    vk::ImageLayout current_layout,
+    bool is_swapchain) {
   vk::AttachmentDescription desc;
   desc.format = ToVKImageFormat(format);
   desc.samples = ToVKSampleCount(sample_count);
@@ -44,7 +55,7 @@ RenderPassBuilderVK& RenderPassBuilderVK::SetColorAttachment(
   } else {
     desc.initialLayout = vk::ImageLayout::eUndefined;
   }
-  desc.finalLayout = vk::ImageLayout::eGeneral;
+  desc.finalLayout = ComputeFinalLayout(is_swapchain, sample_count);
 
   const bool performs_resolves = StoreActionPerformsResolve(store_action);
   if (index == 0u) {
@@ -53,6 +64,7 @@ RenderPassBuilderVK& RenderPassBuilderVK::SetColorAttachment(
     if (performs_resolves) {
       desc.storeOp = ToVKAttachmentStoreOp(store_action, true);
       desc.samples = vk::SampleCountFlagBits::e1;
+      desc.finalLayout = ComputeFinalLayout(is_swapchain, SampleCount::kCount1);
       color0_resolve_ = desc;
     } else {
       color0_resolve_ = std::nullopt;
@@ -62,6 +74,7 @@ RenderPassBuilderVK& RenderPassBuilderVK::SetColorAttachment(
     if (performs_resolves) {
       desc.storeOp = ToVKAttachmentStoreOp(store_action, true);
       desc.samples = vk::SampleCountFlagBits::e1;
+      desc.finalLayout = ComputeFinalLayout(is_swapchain, SampleCount::kCount1);
       resolves_[index] = desc;
     } else {
       resolves_.erase(index);
@@ -74,7 +87,8 @@ RenderPassBuilderVK& RenderPassBuilderVK::SetDepthStencilAttachment(
     PixelFormat format,
     SampleCount sample_count,
     LoadAction load_action,
-    StoreAction store_action) {
+    StoreAction store_action,
+    vk::ImageLayout current_layout) {
   vk::AttachmentDescription desc;
   desc.format = ToVKImageFormat(format);
   desc.samples = ToVKSampleCount(sample_count);
@@ -82,7 +96,9 @@ RenderPassBuilderVK& RenderPassBuilderVK::SetDepthStencilAttachment(
   desc.storeOp = ToVKAttachmentStoreOp(store_action, false);
   desc.stencilLoadOp = desc.loadOp;    // Not separable in Impeller.
   desc.stencilStoreOp = desc.storeOp;  // Not separable in Impeller.
-  desc.initialLayout = vk::ImageLayout::eUndefined;
+  desc.initialLayout = load_action == LoadAction::kLoad
+                           ? current_layout
+                           : vk::ImageLayout::eUndefined;
   desc.finalLayout = vk::ImageLayout::eDepthStencilAttachmentOptimal;
   depth_stencil_ = desc;
   return *this;
@@ -92,7 +108,8 @@ RenderPassBuilderVK& RenderPassBuilderVK::SetStencilAttachment(
     PixelFormat format,
     SampleCount sample_count,
     LoadAction load_action,
-    StoreAction store_action) {
+    StoreAction store_action,
+    vk::ImageLayout current_layout) {
   vk::AttachmentDescription desc;
   desc.format = ToVKImageFormat(format);
   desc.samples = ToVKSampleCount(sample_count);
@@ -100,10 +117,22 @@ RenderPassBuilderVK& RenderPassBuilderVK::SetStencilAttachment(
   desc.storeOp = vk::AttachmentStoreOp::eDontCare;
   desc.stencilLoadOp = ToVKAttachmentLoadOp(load_action);
   desc.stencilStoreOp = ToVKAttachmentStoreOp(store_action, false);
-  desc.initialLayout = vk::ImageLayout::eUndefined;
+  desc.initialLayout = load_action == LoadAction::kLoad
+                           ? current_layout
+                           : vk::ImageLayout::eUndefined;
   desc.finalLayout = vk::ImageLayout::eDepthStencilAttachmentOptimal;
   depth_stencil_ = desc;
   return *this;
+}
+
+RenderPassDescriptionVK RenderPassBuilderVK::GetDescription() const {
+  return RenderPassDescriptionVK{
+      .color0 = color0_,
+      .color0_resolve = color0_resolve_,
+      .colors = colors_,
+      .resolves = resolves_,
+      .depth_stencil = depth_stencil_,
+  };
 }
 
 vk::UniqueRenderPass RenderPassBuilderVK::Build(
@@ -162,7 +191,7 @@ vk::UniqueRenderPass RenderPassBuilderVK::Build(
 
   if (depth_stencil_.has_value()) {
     depth_stencil_ref.attachment = attachments_index;
-    depth_stencil_ref.layout = vk::ImageLayout::eGeneral;
+    depth_stencil_ref.layout = vk::ImageLayout::eDepthStencilAttachmentOptimal;
     attachments.at(attachments_index++) = depth_stencil_.value();
   }
 
@@ -176,20 +205,69 @@ vk::UniqueRenderPass RenderPassBuilderVK::Build(
 
   subpass0.setPDepthStencilAttachment(&depth_stencil_ref);
 
-  vk::SubpassDependency self_dep;
-  self_dep.srcSubpass = 0u;  // first subpass
-  self_dep.dstSubpass = 0u;  // to itself
-  self_dep.srcStageMask = kSelfDependencySrcStageMask;
-  self_dep.srcAccessMask = kSelfDependencySrcAccessMask;
-  self_dep.dstStageMask = kSelfDependencyDstStageMask;
-  self_dep.dstAccessMask = kSelfDependencyDstAccessMask;
-  self_dep.dependencyFlags = kSelfDependencyFlags;
+  vk::SubpassDependency deps[3];
+  // Incoming dependency. If the attachments were previously used
+  // as attachments for a render pass, or sampled from/transfered to,
+  // then these operations must complete before we resolve anything
+  // to the onscreen.
+  deps[0].srcSubpass = VK_SUBPASS_EXTERNAL;
+  deps[0].dstSubpass = 0u;
+  deps[0].srcStageMask = vk::PipelineStageFlagBits::eColorAttachmentOutput |
+                         vk::PipelineStageFlagBits::eFragmentShader;
+  deps[0].srcAccessMask = vk::AccessFlagBits::eShaderRead |
+                          vk::AccessFlagBits::eColorAttachmentWrite;
+  deps[0].dstStageMask = vk::PipelineStageFlagBits::eColorAttachmentOutput;
+  // A color attachment with a LOAD loadOp is read at the color attachment
+  // output stage, so the read must be in the destination scope for the layout
+  // transition and earlier writes to be made visible to it.
+  deps[0].dstAccessMask = vk::AccessFlagBits::eColorAttachmentRead |
+                          vk::AccessFlagBits::eColorAttachmentWrite;
+  if (depth_stencil_.has_value()) {
+    // A depth/stencil attachment (for example a cached stencil buffer shared
+    // between passes) may have been written by an earlier render pass. That
+    // pass's depth/stencil writes and storeOp happen in the fragment test
+    // stages, so they must be included in the source scope. This pass's
+    // layout transition and loadOp also access the attachment in the fragment
+    // test stages, so they must be included in the destination scope.
+    constexpr vk::PipelineStageFlags kFragmentTestStages =
+        vk::PipelineStageFlagBits::eEarlyFragmentTests |
+        vk::PipelineStageFlagBits::eLateFragmentTests;
+    deps[0].srcStageMask |= kFragmentTestStages;
+    deps[0].srcAccessMask |= vk::AccessFlagBits::eDepthStencilAttachmentWrite;
+    deps[0].dstStageMask |= kFragmentTestStages;
+    deps[0].dstAccessMask |= vk::AccessFlagBits::eDepthStencilAttachmentRead |
+                             vk::AccessFlagBits::eDepthStencilAttachmentWrite;
+  }
+  deps[0].dependencyFlags = kSelfDependencyFlags;
+
+  // Self dependency for reading back the framebuffer, necessary for
+  // programmable blend support / framebuffer fetch.
+  deps[1].srcSubpass = 0u;  // first subpass
+  deps[1].dstSubpass = 0u;  // to itself
+  deps[1].srcStageMask = kSelfDependencySrcStageMask;
+  deps[1].srcAccessMask = kSelfDependencySrcAccessMask;
+  deps[1].dstStageMask = kSelfDependencyDstStageMask;
+  deps[1].dstAccessMask = kSelfDependencyDstAccessMask;
+  deps[1].dependencyFlags = kSelfDependencyFlags;
+
+  // Outgoing dependency. The resolve step or color attachment must complete
+  // before we can sample from the image. This dependency is ignored for the
+  // onscreen as we will already insert a barrier before presenting the
+  // swapchain.
+  deps[2].srcSubpass = 0u;  // first subpass
+  deps[2].dstSubpass = VK_SUBPASS_EXTERNAL;
+  deps[2].srcStageMask = vk::PipelineStageFlagBits::eColorAttachmentOutput;
+  deps[2].srcAccessMask = vk::AccessFlagBits::eColorAttachmentWrite;
+  deps[2].dstStageMask = vk::PipelineStageFlagBits::eFragmentShader;
+  deps[2].dstAccessMask = vk::AccessFlagBits::eShaderRead;
+  deps[2].dependencyFlags = kSelfDependencyFlags;
 
   vk::RenderPassCreateInfo render_pass_desc;
   render_pass_desc.setPAttachments(attachments.data());
   render_pass_desc.setAttachmentCount(attachments_index);
   render_pass_desc.setSubpasses(subpass0);
-  render_pass_desc.setDependencies(self_dep);
+  render_pass_desc.setPDependencies(deps);
+  render_pass_desc.setDependencyCount(3);
 
   auto [result, pass] = device.createRenderPassUnique(render_pass_desc);
   if (result != vk::Result::eSuccess) {

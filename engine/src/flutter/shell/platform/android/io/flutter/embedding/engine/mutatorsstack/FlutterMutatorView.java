@@ -1,3 +1,7 @@
+// Copyright 2013 The Flutter Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
 package io.flutter.embedding.engine.mutatorsstack;
 
 import static android.view.View.OnFocusChangeListener;
@@ -7,6 +11,7 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Matrix;
 import android.graphics.Path;
+import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewTreeObserver;
@@ -16,6 +21,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
 import io.flutter.embedding.android.AndroidTouchProcessor;
+import io.flutter.plugin.platform.PlatformViewGestureTracker;
 import io.flutter.util.ViewUtils;
 
 /**
@@ -27,10 +33,9 @@ public class FlutterMutatorView extends FrameLayout {
   private float screenDensity;
   private int left;
   private int top;
-  private int prevLeft;
-  private int prevTop;
 
   private final AndroidTouchProcessor androidTouchProcessor;
+  private final PlatformViewGestureTracker gestureTracker = new PlatformViewGestureTracker();
 
   /**
    * Initialize the FlutterMutatorView. Use this to set the screenDensity, which will be used to
@@ -96,11 +101,26 @@ public class FlutterMutatorView extends FrameLayout {
     this.mutatorsStack = mutatorsStack;
     this.left = left;
     this.top = top;
-    FrameLayout.LayoutParams layoutParams = new FrameLayout.LayoutParams(width, height);
+    FrameLayout.LayoutParams layoutParams =
+        new FrameLayout.LayoutParams(width, height, Gravity.LEFT | Gravity.TOP);
     layoutParams.leftMargin = left;
     layoutParams.topMargin = top;
     setLayoutParams(layoutParams);
     setWillNotDraw(false);
+    updateOpacity();
+  }
+
+  // Apply opacity via View.setAlpha rather than View.LAYER_TYPE_HARDWARE. Flutter's minSdk (24) is
+  // above API 23, where HWUI automatically uses a transient offscreen layer when 0 < alpha < 1 and
+  // hasOverlappingRendering() is true, and releases it once alpha returns to 1.0 (or skips drawing
+  // at 0.0). Guarding on getAlpha() avoids allocating View.TransformationInfo for opaque views.
+  private void updateOpacity() {
+    final float finalOpacity = mutatorsStack.getFinalOpacity();
+    final float clampedOpacity =
+        Float.isNaN(finalOpacity) ? 0.0f : Math.max(0.0f, Math.min(1.0f, finalOpacity));
+    if (getAlpha() != clampedOpacity) {
+      setAlpha(clampedOpacity);
+    }
   }
 
   @Override
@@ -118,6 +138,7 @@ public class FlutterMutatorView extends FrameLayout {
       pathCopy.offset(-left, -top);
       canvas.clipPath(pathCopy);
     }
+
     super.draw(canvas);
     canvas.restore();
   }
@@ -176,33 +197,48 @@ public class FlutterMutatorView extends FrameLayout {
     return super.requestSendAccessibilityEvent(child, event);
   }
 
+  /**
+   * Informs this view that Flutter has won the gesture arena for the active touch sequence.
+   *
+   * <p>Subsequent {@link MotionEvent#ACTION_MOVE} events will request unbuffered dispatch to
+   * minimize latency and prevent stutter for Flutter-driven gestures (e.g., scrolling).
+   *
+   * @param gestureId The identifier (downTime) of the gesture that Flutter won. Unbuffered dispatch
+   *     is only enabled if this matches the currently active gesture's downTime.
+   */
+  public void onFlutterWonGesture(long gestureId) {
+    gestureTracker.onFlutterWonGesture(gestureId);
+  }
+
+  @VisibleForTesting
+  public boolean getFlutterWonGesture() {
+    return gestureTracker.getFlutterWonGesture();
+  }
+
+  @VisibleForTesting
+  boolean isGestureActive() {
+    return gestureTracker.isGestureActive();
+  }
+
+  @VisibleForTesting
+  long getCurrentDownTime() {
+    return gestureTracker.getCurrentDownTime();
+  }
+
+  @VisibleForTesting
+  void requestUnbuffered(MotionEvent event) {
+    requestUnbufferedDispatch(event);
+  }
+
   @Override
   @SuppressLint("ClickableViewAccessibility")
   public boolean onTouchEvent(MotionEvent event) {
     if (androidTouchProcessor == null) {
       return super.onTouchEvent(event);
     }
-
+    gestureTracker.onTouchEvent(event, this::requestUnbuffered);
     final Matrix screenMatrix = new Matrix();
-
-    switch (event.getAction()) {
-      case MotionEvent.ACTION_DOWN:
-        prevLeft = left;
-        prevTop = top;
-        screenMatrix.postTranslate(left, top);
-        break;
-      case MotionEvent.ACTION_MOVE:
-        // While the view is dragged, use the left and top positions as
-        // they were at the moment the touch event fired.
-        screenMatrix.postTranslate(prevLeft, prevTop);
-        prevLeft = left;
-        prevTop = top;
-        break;
-      case MotionEvent.ACTION_UP:
-      default:
-        screenMatrix.postTranslate(left, top);
-        break;
-    }
+    screenMatrix.postTranslate(getLeft(), getTop());
     return androidTouchProcessor.onTouchEvent(event, screenMatrix);
   }
 }

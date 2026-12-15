@@ -578,16 +578,16 @@ TEST(GeometryTest, QuaternionVectorMultiply) {
 }
 
 TEST(GeometryTest, CanGenerateMipCounts) {
-  ASSERT_EQ((Size{128, 128}.MipCount()), 6u);
-  ASSERT_EQ((Size{128, 256}.MipCount()), 7u);
-  ASSERT_EQ((Size{128, 130}.MipCount()), 7u);
-  ASSERT_EQ((Size{128, 257}.MipCount()), 8u);
-  ASSERT_EQ((Size{257, 128}.MipCount()), 8u);
-  ASSERT_EQ((Size{128, 0}.MipCount()), 1u);
-  ASSERT_EQ((Size{128, -25}.MipCount()), 1u);
-  ASSERT_EQ((Size{-128, 25}.MipCount()), 1u);
-  ASSERT_EQ((Size{1, 1}.MipCount()), 1u);
-  ASSERT_EQ((Size{0, 0}.MipCount()), 1u);
+  EXPECT_EQ((Size{128, 128}.MipCount()), 7u);
+  EXPECT_EQ((Size{128, 256}.MipCount()), 7u);
+  EXPECT_EQ((Size{128, 130}.MipCount()), 7u);
+  EXPECT_EQ((Size{128, 257}.MipCount()), 7u);
+  EXPECT_EQ((Size{257, 128}.MipCount()), 7u);
+  EXPECT_EQ((Size{128, 0}.MipCount()), 1u);
+  EXPECT_EQ((Size{128, -25}.MipCount()), 1u);
+  EXPECT_EQ((Size{-128, 25}.MipCount()), 1u);
+  EXPECT_EQ((Size{1, 1}.MipCount()), 1u);
+  EXPECT_EQ((Size{0, 0}.MipCount()), 1u);
 }
 
 TEST(GeometryTest, CanConvertTTypesExplicitly) {
@@ -1565,16 +1565,16 @@ const std::map<BlendMode, Color> ColorBlendTestData::kExpectedResults[sizeof(
     ColorBlendTestData::kSourceColors)] = {
     {
         {BlendMode::kClear, {0, 0, 0, 0}},
-        {BlendMode::kSource, {1, 1, 1, 0.75}},
-        {BlendMode::kDestination, {0.392157, 0.584314, 0.929412, 0.75}},
-        {BlendMode::kSourceOver, {0.878431, 0.916863, 0.985882, 0.9375}},
-        {BlendMode::kDestinationOver, {0.513726, 0.667451, 0.943529, 0.9375}},
-        {BlendMode::kSourceIn, {1, 1, 1, 0.5625}},
-        {BlendMode::kDestinationIn, {0.392157, 0.584314, 0.929412, 0.5625}},
-        {BlendMode::kSourceOut, {1, 1, 1, 0.1875}},
-        {BlendMode::kDestinationOut, {0.392157, 0.584314, 0.929412, 0.1875}},
-        {BlendMode::kSourceATop, {0.848039, 0.896078, 0.982353, 0.75}},
-        {BlendMode::kDestinationATop, {0.544118, 0.688235, 0.947059, 0.75}},
+        {BlendMode::kSrc, {1, 1, 1, 0.75}},
+        {BlendMode::kDst, {0.392157, 0.584314, 0.929412, 0.75}},
+        {BlendMode::kSrcOver, {0.878431, 0.916863, 0.985882, 0.9375}},
+        {BlendMode::kDstOver, {0.513726, 0.667451, 0.943529, 0.9375}},
+        {BlendMode::kSrcIn, {1, 1, 1, 0.5625}},
+        {BlendMode::kDstIn, {0.392157, 0.584314, 0.929412, 0.5625}},
+        {BlendMode::kSrcOut, {1, 1, 1, 0.1875}},
+        {BlendMode::kDstOut, {0.392157, 0.584314, 0.929412, 0.1875}},
+        {BlendMode::kSrcATop, {0.848039, 0.896078, 0.982353, 0.75}},
+        {BlendMode::kDstATop, {0.544118, 0.688235, 0.947059, 0.75}},
         {BlendMode::kXor, {0.696078, 0.792157, 0.964706, 0.375}},
         {BlendMode::kPlus, {1, 1, 1, 1}},
         {BlendMode::kModulate, {0.392157, 0.584314, 0.929412, 0.5625}},
@@ -1596,16 +1596,16 @@ const std::map<BlendMode, Color> ColorBlendTestData::kExpectedResults[sizeof(
     },
     {
         {BlendMode::kClear, {0, 0, 0, 0}},
-        {BlendMode::kSource, {0.196078, 0.803922, 0.196078, 0.75}},
-        {BlendMode::kDestination, {0.392157, 0.584314, 0.929412, 0.75}},
-        {BlendMode::kSourceOver, {0.235294, 0.76, 0.342745, 0.9375}},
-        {BlendMode::kDestinationOver, {0.352941, 0.628235, 0.782745, 0.9375}},
-        {BlendMode::kSourceIn, {0.196078, 0.803922, 0.196078, 0.5625}},
-        {BlendMode::kDestinationIn, {0.392157, 0.584314, 0.929412, 0.5625}},
-        {BlendMode::kSourceOut, {0.196078, 0.803922, 0.196078, 0.1875}},
-        {BlendMode::kDestinationOut, {0.392157, 0.584314, 0.929412, 0.1875}},
-        {BlendMode::kSourceATop, {0.245098, 0.74902, 0.379412, 0.75}},
-        {BlendMode::kDestinationATop, {0.343137, 0.639216, 0.746078, 0.75}},
+        {BlendMode::kSrc, {0.196078, 0.803922, 0.196078, 0.75}},
+        {BlendMode::kDst, {0.392157, 0.584314, 0.929412, 0.75}},
+        {BlendMode::kSrcOver, {0.235294, 0.76, 0.342745, 0.9375}},
+        {BlendMode::kDstOver, {0.352941, 0.628235, 0.782745, 0.9375}},
+        {BlendMode::kSrcIn, {0.196078, 0.803922, 0.196078, 0.5625}},
+        {BlendMode::kDstIn, {0.392157, 0.584314, 0.929412, 0.5625}},
+        {BlendMode::kSrcOut, {0.196078, 0.803922, 0.196078, 0.1875}},
+        {BlendMode::kDstOut, {0.392157, 0.584314, 0.929412, 0.1875}},
+        {BlendMode::kSrcATop, {0.245098, 0.74902, 0.379412, 0.75}},
+        {BlendMode::kDstATop, {0.343137, 0.639216, 0.746078, 0.75}},
         {BlendMode::kXor, {0.294118, 0.694118, 0.562745, 0.375}},
         {BlendMode::kPlus, {0.441176, 1, 0.844118, 1}},
         {BlendMode::kModulate, {0.0768935, 0.469742, 0.182238, 0.5625}},
@@ -1627,16 +1627,16 @@ const std::map<BlendMode, Color> ColorBlendTestData::kExpectedResults[sizeof(
     },
     {
         {BlendMode::kClear, {0, 0, 0, 0}},
-        {BlendMode::kSource, {0, 0, 0, 0.75}},
-        {BlendMode::kDestination, {0.392157, 0.584314, 0.929412, 0.75}},
-        {BlendMode::kSourceOver, {0.0784314, 0.116863, 0.185882, 0.9375}},
-        {BlendMode::kDestinationOver, {0.313726, 0.467451, 0.743529, 0.9375}},
-        {BlendMode::kSourceIn, {0, 0, 0, 0.5625}},
-        {BlendMode::kDestinationIn, {0.392157, 0.584314, 0.929412, 0.5625}},
-        {BlendMode::kSourceOut, {0, 0, 0, 0.1875}},
-        {BlendMode::kDestinationOut, {0.392157, 0.584314, 0.929412, 0.1875}},
-        {BlendMode::kSourceATop, {0.0980392, 0.146078, 0.232353, 0.75}},
-        {BlendMode::kDestinationATop, {0.294118, 0.438235, 0.697059, 0.75}},
+        {BlendMode::kSrc, {0, 0, 0, 0.75}},
+        {BlendMode::kDst, {0.392157, 0.584314, 0.929412, 0.75}},
+        {BlendMode::kSrcOver, {0.0784314, 0.116863, 0.185882, 0.9375}},
+        {BlendMode::kDstOver, {0.313726, 0.467451, 0.743529, 0.9375}},
+        {BlendMode::kSrcIn, {0, 0, 0, 0.5625}},
+        {BlendMode::kDstIn, {0.392157, 0.584314, 0.929412, 0.5625}},
+        {BlendMode::kSrcOut, {0, 0, 0, 0.1875}},
+        {BlendMode::kDstOut, {0.392157, 0.584314, 0.929412, 0.1875}},
+        {BlendMode::kSrcATop, {0.0980392, 0.146078, 0.232353, 0.75}},
+        {BlendMode::kDstATop, {0.294118, 0.438235, 0.697059, 0.75}},
         {BlendMode::kXor, {0.196078, 0.292157, 0.464706, 0.375}},
         {BlendMode::kPlus, {0.294118, 0.438235, 0.697059, 1}},
         {BlendMode::kModulate, {0, 0, 0, 0.5625}},
@@ -1708,7 +1708,7 @@ TEST(GeometryTest, ColorBlendReturnsExpectedResults) {
 
 TEST(GeometryTest, BlendModeToString) {
   using BlendT = std::underlying_type_t<BlendMode>;
-  for (BlendT i = 0; i <= static_cast<BlendT>(BlendMode::kLast); i++) {
+  for (BlendT i = 0; i <= static_cast<BlendT>(BlendMode::kLastMode); i++) {
     auto mode = static_cast<BlendMode>(i);
     auto result = BlendModeToString(mode);
     switch (mode) { IMPELLER_FOR_EACH_BLEND_MODE(_BLEND_MODE_NAME_CHECK) }
@@ -1820,6 +1820,19 @@ TEST(GeometryTest, ToIColor) {
   ASSERT_EQ(Color::ToIColor(Color(0.5, 0.5, 1.0, 1.0)), 0xFF8080FF);
 }
 
+TEST(GeometryTest, ColorIsWideGamut) {
+  EXPECT_FALSE(Color::Red().IsWideGamut());
+  EXPECT_FALSE(Color::White().IsWideGamut());
+  EXPECT_FALSE(Color::BlackTransparent().IsWideGamut());
+  EXPECT_FALSE(Color(0.5f, 0.5f, 0.5f, 1.0f).IsWideGamut());
+
+  // Wide gamut Display P3 values in extended linear sRGB
+  EXPECT_TRUE(Color(1.0931f, -0.2268f, -0.1501f, 1.0f).IsWideGamut());
+  EXPECT_TRUE(Color(-0.5116f, 1.0183f, -0.3107f, 1.0f).IsWideGamut());
+  EXPECT_TRUE(Color(1.5f, 0.5f, 0.5f, 1.0f).IsWideGamut());
+  EXPECT_TRUE(Color(-0.1f, 0.5f, 0.5f, 1.0f).IsWideGamut());
+}
+
 TEST(GeometryTest, Gradient) {
   {
     // Simple 2 color gradient produces color buffer containing exactly those
@@ -1829,18 +1842,33 @@ TEST(GeometryTest, Gradient) {
 
     auto gradient = CreateGradientBuffer(colors, stops);
 
-    ASSERT_COLOR_BUFFER_NEAR(gradient.color_bytes, colors);
-    ASSERT_EQ(gradient.texture_size, 2u);
+    EXPECT_COLORS_NEAR(gradient.colors, colors);
+    EXPECT_EQ(gradient.colors.size(), 2u);
   }
 
   {
-    // Gradient with duplicate stops does not create an empty texture.
+    // Gradient with duplicate stops creates a 1024 texture.
     std::vector<Color> colors = {Color::Red(), Color::Yellow(), Color::Black(),
                                  Color::Blue()};
     std::vector<Scalar> stops = {0.0, 0.25, 0.25, 1.0};
 
     auto gradient = CreateGradientBuffer(colors, stops);
-    ASSERT_EQ(gradient.texture_size, 5u);
+    EXPECT_EQ(gradient.colors.size(), 1024u);
+
+    std::vector<Color> expected_colors(1024);
+    for (size_t i = 0; i < 1024; i++) {
+      double t = i / 1023.0;
+      if (i < 256) {
+        // Interval 1: texels 0 to 255 (stop interval 0 to 0.25)
+        expected_colors[i] =
+            Color::Lerp(Color::Red(), Color::Yellow(), t / 0.25);
+      } else {
+        // Interval 2: texels 256 to 1023 (stop interval 0.25 to 1.0)
+        expected_colors[i] =
+            Color::Lerp(Color::Black(), Color::Blue(), (t - 0.25) / 0.75);
+      }
+    }
+    EXPECT_COLORS_NEAR(gradient.colors, expected_colors);
   }
 
   {
@@ -1852,8 +1880,8 @@ TEST(GeometryTest, Gradient) {
 
     auto gradient = CreateGradientBuffer(colors, stops);
 
-    ASSERT_COLOR_BUFFER_NEAR(gradient.color_bytes, colors);
-    ASSERT_EQ(gradient.texture_size, 4u);
+    EXPECT_COLORS_NEAR(gradient.colors, colors);
+    EXPECT_EQ(gradient.colors.size(), 4u);
   }
 
   {
@@ -1870,8 +1898,8 @@ TEST(GeometryTest, Gradient) {
         Color::Lerp(Color::Blue(), Color::Green(), 0.6666),
         Color::Green(),
     };
-    ASSERT_COLOR_BUFFER_NEAR(gradient.color_bytes, lerped_colors);
-    ASSERT_EQ(gradient.texture_size, 5u);
+    EXPECT_COLORS_NEAR(gradient.colors, lerped_colors);
+    EXPECT_EQ(gradient.colors.size(), 5u);
   }
 
   {
@@ -1885,8 +1913,34 @@ TEST(GeometryTest, Gradient) {
 
     auto gradient = CreateGradientBuffer(colors, stops);
 
-    ASSERT_EQ(gradient.texture_size, 1024u);
-    ASSERT_EQ(gradient.color_bytes.size(), 1024u * 4);
+    EXPECT_EQ(gradient.colors.size(), 1024u);
+  }
+
+  {
+    // Gradient with wide-gamut (out of [0, 1]) colors produces wide-gamut
+    // values.
+    Color p3_red = Color(1.0931f, -0.2268f, -0.1501f, 1.0f);
+    Color p3_green = Color(-0.5116f, 1.0183f, -0.3107f, 1.0f);
+    std::vector<Color> colors = {p3_red, p3_green};
+    std::vector<Scalar> stops = {0.0f, 1.0f};
+
+    auto gradient = CreateGradientBuffer(colors, stops);
+
+    EXPECT_EQ(gradient.colors.size(), 2u);
+    EXPECT_COLORS_NEAR(gradient.colors, colors);
+  }
+
+  {
+    // Multi-stop wide-gamut gradient interpolates floats accurately.
+    Color p3_red = Color(1.0931f, -0.2268f, -0.1501f, 1.0f);
+    Color p3_green = Color(-0.5116f, 1.0183f, -0.3107f, 1.0f);
+    std::vector<Color> colors = {p3_red, Color::White(), p3_green};
+    std::vector<Scalar> stops = {0.0f, 0.5f, 1.0f};
+
+    auto gradient = CreateGradientBuffer(colors, stops);
+
+    EXPECT_EQ(gradient.colors.size(), 3u);
+    EXPECT_COLORS_NEAR(gradient.colors, colors);
   }
 }
 

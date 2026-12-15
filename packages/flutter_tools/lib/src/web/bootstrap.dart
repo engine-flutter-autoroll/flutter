@@ -5,17 +5,17 @@
 import 'package:package_config/package_config.dart';
 
 /// Used to load prerequisite scripts such as ddc_module_loader.js
-const String _simpleLoaderScript = r'''
+const _simpleLoaderScript = r'''
 window.$dartCreateScript = (function() {
   // Find the nonce value. (Note, this is only computed once.)
-  var scripts = Array.from(document.getElementsByTagName("script"));
-  var nonce;
+  const scripts = Array.from(document.getElementsByTagName("script"));
+  let nonce;
   scripts.some(
       script => (nonce = script.nonce || script.getAttribute("nonce")));
   // If present, return a closure that automatically appends the nonce.
   if (nonce) {
     return function() {
-      var script = document.createElement("script");
+      const script = document.createElement("script");
       script.nonce = nonce;
       return script;
     };
@@ -29,10 +29,10 @@ window.$dartCreateScript = (function() {
 // Loads a module [relativeUrl] relative to [root].
 //
 // If not specified, [root] defaults to the directory serving the main app.
-var forceLoadModule = function (relativeUrl, root) {
-  var actualRoot = root ?? _currentDirectory;
+const forceLoadModule = function (relativeUrl, root) {
+  const actualRoot = root ?? _currentDirectory;
   return new Promise(function(resolve, reject) {
-    var script = self.$dartCreateScript();
+    const script = self.$dartCreateScript();
     let policy = {
       createScriptURL: function(src) {return src;}
     };
@@ -47,101 +47,18 @@ var forceLoadModule = function (relativeUrl, root) {
 };
 ''';
 
-// TODO(srujzs): Delete this once it's no longer used internally.
-String generateDDCBootstrapScript({
-  required String entrypoint,
-  required String ddcModuleLoaderUrl,
-  required String mapperUrl,
-  required bool generateLoadingIndicator,
-  String appRootDirectory = '/',
-}) {
-  return '''
-${generateLoadingIndicator ? _generateLoadingIndicator() : ""}
-// TODO(markzipan): This is safe if Flutter app roots are always equal to the
-// host root '/'. Validate if this is true.
-var _currentDirectory = "$appRootDirectory";
-
-$_simpleLoaderScript
-
-// A map containing the URLs for the bootstrap scripts in debug.
-let _scriptUrls = {
-  "mapper": "$mapperUrl",
-  "moduleLoader": "$ddcModuleLoaderUrl"
-};
-
-(function() {
-  let appName = "$entrypoint";
-
-  // A uuid that identifies a subapp.
-  // Stubbed out since subapps aren't supported in Flutter.
-  let uuid = "00000000-0000-0000-0000-000000000000";
-
-  window.postMessage(
-      {type: "DDC_STATE_CHANGE", state: "initial_load", targetUuid: uuid}, "*");
-
-  // Load pre-requisite DDC scripts.
-  // We intentionally use invalid names to avoid namespace clashes.
-  let prerequisiteScripts = [
-    {
-      "src": "$ddcModuleLoaderUrl",
-      "id": "ddc_module_loader \x00"
-    },
-    {
-      "src": "$mapperUrl",
-      "id": "dart_stack_trace_mapper \x00"
-    }
-  ];
-
-  // Load ddc_module_loader.js to access DDC's module loader API.
-  let prerequisiteLoads = [];
-  for (let i = 0; i < prerequisiteScripts.length; i++) {
-    prerequisiteLoads.push(forceLoadModule(prerequisiteScripts[i].src));
-  }
-  Promise.all(prerequisiteLoads).then((_) => afterPrerequisiteLogic());
-
-  // Save the current script so we can access it in a closure.
-  var _currentScript = document.currentScript;
-
-  var afterPrerequisiteLogic = function() {
-    window.\$dartLoader.rootDirectories.push(_currentDirectory);
-    let scripts = [
-      {
-        "src": "dart_sdk.js",
-        "id": "dart_sdk"
-      },
-      {
-        "src": "main_module.bootstrap.js",
-        "id": "data-main"
-      }
-    ];
-    let loadConfig = new window.\$dartLoader.LoadConfiguration();
-    loadConfig.bootstrapScript = scripts[scripts.length - 1];
-
-    loadConfig.loadScriptFn = function(loader) {
-      loader.addScriptsToQueue(scripts, null);
-      loader.loadEnqueuedModules();
-    }
-    loadConfig.ddcEventForLoadStart = /* LOAD_ALL_MODULES_START */ 1;
-    loadConfig.ddcEventForLoadedOk = /* LOAD_ALL_MODULES_END_OK */ 2;
-    loadConfig.ddcEventForLoadedError = /* LOAD_ALL_MODULES_END_ERROR */ 3;
-
-    let loader = new window.\$dartLoader.DDCLoader(loadConfig);
-
-    // Record prerequisite scripts' fully resolved URLs.
-    prerequisiteScripts.forEach(script => loader.registerScript(script));
-
-    // Note: these variables should only be used in non-multi-app scenarios since
-    // they can be arbitrarily overridden based on multi-app load order.
-    window.\$dartLoader.loadConfig = loadConfig;
-    window.\$dartLoader.loader = loader;
-    loader.nextAttempt();
-  }
-})();
-''';
-}
-
+/// The JavaScript bootstrap script to support in-browser hot restart/reload.
+///
+/// The [ddcModuleLoaderUrl] defines the custom module loader.
+/// The [mapperUrl] loads the special Dart stack trace mapper.
+///
+/// This file is served when the browser requests "main.dart.js" in debug mode,
+/// and is responsible for bootstrapping the library bundles and attaching
+/// the hot reload hooks.
+///
+/// If [generateLoadingIndicator] is `true`, embeds a loading indicator onto the
+/// web page that's visible while the Flutter app is loading.
 String generateDDCLibraryBundleBootstrapScript({
-  required String entrypoint,
   required String ddcModuleLoaderUrl,
   required String mapperUrl,
   required bool generateLoadingIndicator,
@@ -150,19 +67,17 @@ String generateDDCLibraryBundleBootstrapScript({
   return '''
 ${generateLoadingIndicator ? _generateLoadingIndicator() : ""}
 // Save the current directory so we can access it in a closure.
-var _currentDirectory = (function () {
-  var _url = document.currentScript.src;
-  var lastSlash = _url.lastIndexOf('/');
+const _currentDirectory = (function () {
+  const _url = document.currentScript.src;
+  const lastSlash = _url.lastIndexOf('/');
   if (lastSlash == -1) return _url;
-  var currentDirectory = _url.substring(0, lastSlash + 1);
+  const currentDirectory = _url.substring(0, lastSlash + 1);
   return currentDirectory;
 })();
 
 $_simpleLoaderScript
 
 (function() {
-  let appName = "org-dartlang-app:/$entrypoint";
-
   // Load pre-requisite DDC scripts. We intentionally use invalid names to avoid
   // namespace clashes.
   let prerequisiteScripts = [
@@ -184,7 +99,7 @@ $_simpleLoaderScript
   Promise.all(prerequisiteLoads).then((_) => afterPrerequisiteLogic());
 
   // Save the current script so we can access it in a closure.
-  var _currentScript = document.currentScript;
+  const _currentScript = document.currentScript;
 
   // Create a policy if needed to load the files during a hot restart.
   let policy = {
@@ -194,7 +109,7 @@ $_simpleLoaderScript
     policy = self.trustedTypes.createPolicy('dartDdcModuleUrl', policy);
   }
 
-  var afterPrerequisiteLogic = function() {
+  const afterPrerequisiteLogic = function() {
     window.\$dartLoader.rootDirectories.push(_currentDirectory);
     let scripts = [
       {
@@ -238,7 +153,7 @@ $_simpleLoaderScript
         !window.\$dartStackTraceUtility.ready) {
       window.\$dartStackTraceUtility.ready = true;
       window.\$dartStackTraceUtility.setSourceMapProvider(function(url) {
-        var baseUrl = window.location.protocol + '//' + window.location.host;
+        const baseUrl = window.location.protocol + '//' + window.location.host;
         url = url.replace(baseUrl + '/', '');
         if (url == 'dart_sdk.js') {
           return dartDevEmbedder.debugger.getSourceMap('dart_sdk');
@@ -248,140 +163,50 @@ $_simpleLoaderScript
       });
     }
 
-    let currentUri = _currentScript.src;
-    // We should have written a file containing all the scripts that need to be
-    // reloaded into the page. This is then read when a hot restart is triggered
-    // in DDC via the `\$dartReloadModifiedModules` callback.
-    let restartScripts = _currentDirectory + 'restart_scripts.json';
-    // Flutter tools should write a file containing the scripts and libraries
-    // that need to be hot reloaded. This is read in DWDS when a hot reload is
-    // triggered.
-    // TODO(srujzs): Ideally, this should be passed to the
-    // `FrontendServerDdcLibraryBundleStrategyProvider` instead. See
-    // https://github.com/dart-lang/webdev/issues/2584 for more details.
-    let reloadScripts = _currentDirectory + 'reload_scripts.json';
-    window.\$reloadScriptsPath = reloadScripts;
-
     if (!window.\$dartReloadModifiedModules) {
-      window.\$dartReloadModifiedModules = (function(appName, callback) {
-        var xhttp = new XMLHttpRequest();
-        xhttp.withCredentials = true;
-        xhttp.onreadystatechange = function() {
-          // https://developer.mozilla.org/en-US/docs/Web/API/XMLHttpRequest/readyState
-          if (this.readyState == 4 && this.status == 200 || this.status == 304) {
-            var scripts = JSON.parse(this.responseText);
-            var numToLoad = 0;
-            var numLoaded = 0;
-            for (var i = 0; i < scripts.length; i++) {
-              var script = scripts[i];
-              if (script.id == null) continue;
-              var src = _currentDirectory + script.src.toString();
-              var oldSrc = window.\$dartLoader.moduleIdToUrl.get(script.id);
-              // Only compare the search parameters which contain the cache
-              // busting portion of the uri. The path might be different if the
-              // script is loaded from a different application on the page.
-              if (window.\$dartLoader.moduleIdToUrl.has(script.id) &&
-                  new URL(oldSrc).search == new URL(src).search) continue;
-
-              // We might actually load from a different uri, delete the old one
-              // just to be sure.
-              window.\$dartLoader.urlToModuleId.delete(oldSrc);
-
-              window.\$dartLoader.moduleIdToUrl.set(script.id, src);
-              window.\$dartLoader.urlToModuleId.set(src, script.id);
-
-              numToLoad++;
-
-              var el = document.getElementById(script.id);
-              if (el) el.remove();
-              el = window.\$dartCreateScript();
-              el.src = policy.createScriptURL(src);
-              el.async = false;
-              el.defer = true;
-              el.id = script.id;
-              el.onload = function() {
-                numLoaded++;
-                if (numToLoad == numLoaded) callback();
-              };
-              document.head.appendChild(el);
-            }
-            // Call `callback` right away if we found no updated scripts.
-            if (numToLoad == 0) callback();
+      window.\$dartReloadModifiedModules = (function(filesToReload, appName) {
+        return new Promise(function(resolve) {
+          function callback() {
+            resolve(filesToReload);
           }
-        };
-        xhttp.open("GET", restartScripts, true);
-        xhttp.send();
+          let numToLoad = 0;
+          let numLoaded = 0;
+          for (let i = 0; i < filesToReload.length; i++) {
+            const file = filesToReload[i];
+            const module = file.module;
+            if (module == null) continue;
+            const src = file.src;
+            const oldSrc = window.\$dartLoader.moduleIdToUrl.get(module);
+
+            // We might actually load from a different uri, delete the old one
+            // just to be sure.
+            window.\$dartLoader.urlToModuleId.delete(oldSrc);
+
+            window.\$dartLoader.moduleIdToUrl.set(module, src);
+            window.\$dartLoader.urlToModuleId.set(src, module);
+
+            numToLoad++;
+
+            let el = document.getElementById(module);
+            if (el) el.remove();
+            el = window.\$dartCreateScript();
+            el.src = policy.createScriptURL(src);
+            el.async = false;
+            el.defer = true;
+            el.id = module;
+            el.onload = function() {
+              numLoaded++;
+              if (numToLoad == numLoaded) callback();
+            };
+            document.head.appendChild(el);
+          }
+          // Call `callback` right away if we found no updated scripts.
+          if (numToLoad == 0) callback();
+        });
       });
     }
   };
 })();
-''';
-}
-
-/// The JavaScript bootstrap script to support in-browser hot restart.
-///
-/// The [requireUrl] loads our cached RequireJS script file. The [mapperUrl]
-/// loads the special Dart stack trace mapper. The [entrypoint] is the
-/// actual main.dart file.
-///
-/// This file is served when the browser requests "main.dart.js" in debug mode,
-/// and is responsible for bootstrapping the RequireJS modules and attaching
-/// the hot reload hooks.
-///
-/// If `generateLoadingIndicator` is true, embeds a loading indicator onto the
-/// web page that's visible while the Flutter app is loading.
-String generateBootstrapScript({
-  required String requireUrl,
-  required String mapperUrl,
-  required bool generateLoadingIndicator,
-}) {
-  return '''
-"use strict";
-
-${generateLoadingIndicator ? _generateLoadingIndicator() : ''}
-
-// A map containing the URLs for the bootstrap scripts in debug.
-let _scriptUrls = {
-  "mapper": "$mapperUrl",
-  "requireJs": "$requireUrl"
-};
-
-// Create a TrustedTypes policy so we can attach Scripts...
-let _ttPolicy;
-if (window.trustedTypes) {
-  _ttPolicy = trustedTypes.createPolicy("flutter-tools-bootstrap", {
-    createScriptURL: (url) => {
-      let scriptUrl = _scriptUrls[url];
-      if (!scriptUrl) {
-        console.error("Unknown Flutter Web bootstrap resource!", url);
-      }
-      return scriptUrl;
-    }
-  });
-}
-
-// Creates a TrustedScriptURL for a given `scriptName`.
-// See `_scriptUrls` and `_ttPolicy` above.
-function getTTScriptUrl(scriptName) {
-  let defaultUrl = _scriptUrls[scriptName];
-  return _ttPolicy ? _ttPolicy.createScriptURL(scriptName) : defaultUrl;
-}
-
-// Attach source mapping.
-var mapperEl = document.createElement("script");
-mapperEl.defer = true;
-mapperEl.async = false;
-mapperEl.src = getTTScriptUrl("mapper");
-document.head.appendChild(mapperEl);
-
-// Attach require JS.
-var requireEl = document.createElement("script");
-requireEl.defer = true;
-requireEl.async = false;
-requireEl.src = getTTScriptUrl("requireJs");
-// This attribute tells require JS what to load as main (defined below).
-requireEl.setAttribute("data-main", "main_module.bootstrap");
-document.head.appendChild(requireEl);
 ''';
 }
 
@@ -395,7 +220,7 @@ document.head.appendChild(requireEl);
 /// or `flutter build web --debug` should not use this indicator.
 String _generateLoadingIndicator() {
   return '''
-var styles = `
+const styles = `
   .flutter-loader {
     width: 100%;
     height: 8px;
@@ -416,7 +241,11 @@ var styles = `
       content: '';
       position: absolute;
       height: 100%;
+      width: 100%;
+      left: 0;
       background-color: #0175C2;
+      transform-origin: left;
+      will-change: transform;
       animation: indeterminate_first 2.0s infinite ease-out;
   }
 
@@ -424,182 +253,116 @@ var styles = `
       content: '';
       position: absolute;
       height: 100%;
+      width: 100%;
+      left: 0;
       background-color: #02569B;
+      transform-origin: left;
+      will-change: transform;
       animation: indeterminate_second 2.0s infinite ease-in;
   }
 
   @keyframes indeterminate_first {
       0% {
-          left: -100%;
-          width: 100%;
+          transform: translateX(-100%) scaleX(1);
       }
       100% {
-          left: 100%;
-          width: 10%;
+          transform: translateX(100%) scaleX(0.1);
       }
   }
 
   @keyframes indeterminate_second {
       0% {
-          left: -150%;
-          width: 100%;
+          transform: translateX(-150%) scaleX(1);
       }
       100% {
-          left: 100%;
-          width: 10%;
+          transform: translateX(100%) scaleX(0.1);
       }
   }
 `;
 
-var styleSheet = document.createElement("style")
+const styleSheet = document.createElement("style")
 styleSheet.type = "text/css";
 styleSheet.innerText = styles;
 document.head.appendChild(styleSheet);
 
-var loader = document.createElement('div');
+const loader = document.createElement('div');
 loader.className = "flutter-loader";
 document.body.append(loader);
 
-var indeterminate = document.createElement('div');
+const indeterminate = document.createElement('div');
 indeterminate.className = "indeterminate";
 loader.appendChild(indeterminate);
 
-document.addEventListener('dart-app-ready', function (e) {
-   loader.parentNode.removeChild(loader);
-   styleSheet.parentNode.removeChild(styleSheet);
-});
+window._removeFlutterLoader = function() {
+  loader.remove();
+  styleSheet.remove();
+  window._removeFlutterLoader = null;
+};
 ''';
 }
 
-// TODO(srujzs): Delete this once it's no longer used internally.
-String generateDDCMainModule({
-  required String entrypoint,
-  required bool nullAssertions,
-  required bool nativeNullAssertions,
-  String? exportedMain,
-}) {
-  final String entrypointMainName = exportedMain ?? entrypoint.split('.')[0];
-  // The typo below in "EXTENTION" is load-bearing, package:build depends on it.
-  return '''
-/* ENTRYPOINT_EXTENTION_MARKER */
+const _onLoadEndCallback = r'$onLoadEndCallback';
 
-(function() {
-  // Flutter Web uses a generated main entrypoint, which shares app and module names.
-  let appName = "$entrypoint";
-  let moduleName = "$entrypoint";
-
-  // Use a dummy UUID since multi-apps are not supported on Flutter Web.
-  let uuid = "00000000-0000-0000-0000-000000000000";
-
-  let child = {};
-  child.main = function() {
-    let dart = self.dart_library.import('dart_sdk', appName).dart;
-    dart.nonNullAsserts($nullAssertions);
-    dart.nativeNonNullAsserts($nativeNullAssertions);
-    self.dart_library.start(appName, uuid, moduleName, "$entrypointMainName");
-  }
-
-  /* MAIN_EXTENSION_MARKER */
-  child.main();
-})();
-''';
-}
-
+/// Generate a synthetic main module which captures the application's main
+/// method defined in the filename [entrypoint].
+///
+/// [nativeNullAssertions] is passed through as a DDC runtime option.
+///
+/// The [onLoadEndBootstrap] names the script file to be loaded last which will
+/// trigger the callback to start the application.
+///
+/// When [isCi] is true, the concurrent script requests will be throttled to
+/// avoid resource issues.
 String generateDDCLibraryBundleMainModule({
   required String entrypoint,
-  required bool nullAssertions,
   required bool nativeNullAssertions,
+  required String onLoadEndBootstrap,
+  required bool isCi,
 }) {
+  // Chrome in CI seems to hang when there are too many requests at once, so we
+  // limit the max number of script requests for that environment.
+  // https://github.com/flutter/flutter/issues/169574
+  final setMaxRequests = isCi ? r'window.$dartLoader.loadConfig.maxRequestPoolSize = 100;' : '';
   // The typo below in "EXTENTION" is load-bearing, package:build depends on it.
   return '''
 /* ENTRYPOINT_EXTENTION_MARKER */
 
 (function() {
-  let appName = "org-dartlang-app:/$entrypoint";
+  const appName = "org-dartlang-app:///$entrypoint";
 
   dartDevEmbedder.debugger.registerDevtoolsFormatter();
 
-  let child = {};
-  child.main = function() {
-    let sdkOptions = {
-      nonNullAsserts: $nullAssertions,
-      nativeNonNullAsserts: $nativeNullAssertions,
-    };
-    dartDevEmbedder.runMain(appName, sdkOptions);
+  $setMaxRequests
+  // Set up a final script that lets us know when all scripts have been loaded.
+  // Only then can we call the main method.
+  const onLoadEndSrc = '$onLoadEndBootstrap';
+  window.\$dartLoader.loadConfig.bootstrapScript = {
+    src: onLoadEndSrc,
+    id: onLoadEndSrc,
+  };
+  window.\$dartLoader.loadConfig.tryLoadBootstrapScript = true;
+  // Should be called by $onLoadEndBootstrap once all the scripts have been
+  // loaded.
+  window.$_onLoadEndCallback = function() {
+    const child = {};
+    child.main = function() {
+      const sdkOptions = {
+        nativeNonNullAsserts: $nativeNullAssertions,
+      };
+      if (window._removeFlutterLoader) {
+        window._removeFlutterLoader();
+      }
+      dartDevEmbedder.runMain(appName, sdkOptions);
+    }
+    /* MAIN_EXTENSION_MARKER */
+    child.main();
   }
-
-  /* MAIN_EXTENSION_MARKER */
-  child.main();
 })();
 ''';
 }
 
-/// Generate a synthetic main module which captures the application's main
-/// method.
-///
-/// If a [bootstrapModule] name is not provided, defaults to 'main_module.bootstrap'.
-///
-/// RE: Object.keys usage in app.main:
-/// This attaches the main entrypoint and hot reload functionality to the window.
-/// The app module will have a single property which contains the actual application
-/// code. The property name is based off of the entrypoint that is generated, for example
-/// the file `foo/bar/baz.dart` will generate a property named approximately
-/// `foo__bar__baz`. Rather than attempt to guess, we assume the first property of
-/// this object is the module.
-String generateMainModule({
-  required String entrypoint,
-  required bool nullAssertions,
-  required bool nativeNullAssertions,
-  String bootstrapModule = 'main_module.bootstrap',
-  String loaderRootDirectory = '',
-}) {
-  // The typo below in "EXTENTION" is load-bearing, package:build depends on it.
-  return '''
-/* ENTRYPOINT_EXTENTION_MARKER */
-// Disable require module timeout
-require.config({
-  waitSeconds: 0
-});
-// Create the main module loaded below.
-define("$bootstrapModule", ["$entrypoint", "dart_sdk"], function(app, dart_sdk) {
-  dart_sdk.dart.setStartAsyncSynchronously(true);
-  dart_sdk._debugger.registerDevtoolsFormatter();
-  dart_sdk.dart.nonNullAsserts($nullAssertions);
-  dart_sdk.dart.nativeNonNullAsserts($nativeNullAssertions);
-
-  // See the generateMainModule doc comment.
-  var child = {};
-  child.main = app[Object.keys(app)[0]].main;
-
-  /* MAIN_EXTENSION_MARKER */
-  child.main();
-
-  window.\$dartLoader = {};
-  window.\$dartLoader.rootDirectories = ["$loaderRootDirectory"];
-  if (window.\$requireLoader) {
-    window.\$requireLoader.getModuleLibraries = dart_sdk.dart.getModuleLibraries;
-  }
-  if (window.\$dartStackTraceUtility && !window.\$dartStackTraceUtility.ready) {
-    window.\$dartStackTraceUtility.ready = true;
-    let dart = dart_sdk.dart;
-    window.\$dartStackTraceUtility.setSourceMapProvider(function(url) {
-      var baseUrl = window.location.protocol + '//' + window.location.host;
-      url = url.replace(baseUrl + '/', '');
-      if (url == 'dart_sdk.js') {
-        return dart.getSourceMap('dart_sdk');
-      }
-      url = url.replace(".lib.js", "");
-      return dart.getSourceMap(url);
-    });
-  }
-  // Prevent DDC's requireJS to interfere with modern bundling.
-  if (typeof define === 'function' && define.amd) {
-    // Preserve a copy just in case...
-    define._amd = define.amd;
-    delete define.amd;
-  }
-});
-''';
+String generateDDCLibraryBundleOnLoadEndBootstrap() {
+  return '''window.$_onLoadEndCallback();''';
 }
 
 typedef WebTestInfo = ({String entryPoint, Uri goldensUri, String? configFile});
@@ -617,11 +380,11 @@ String generateTestEntrypoint({
   required List<WebTestInfo> testInfos,
   required LanguageVersion languageVersion,
 }) {
-  final List<String> importMainStatements = <String>[];
-  final List<String> importTestConfigStatements = <String>[];
-  final List<String> webTestPairs = <String>[];
+  final importMainStatements = <String>[];
+  final importTestConfigStatements = <String>[];
+  final webTestPairs = <String>[];
 
-  for (int index = 0; index < testInfos.length; index++) {
+  for (var index = 0; index < testInfos.length; index++) {
     final WebTestInfo testInfo = testInfos[index];
     final String entryPointPath = testInfo.entryPoint;
     importMainStatements.add(
@@ -667,44 +430,10 @@ Future<void> main() {
   ''';
 }
 
-/// Generate the unit test bootstrap file.
-String generateTestBootstrapFileContents(String mainUri, String requireUrl, String mapperUrl) {
-  return '''
-(function() {
-  if (typeof document != 'undefined') {
-    var el = document.createElement("script");
-    el.defer = true;
-    el.async = false;
-    el.src = '$mapperUrl';
-    document.head.appendChild(el);
-
-    el = document.createElement("script");
-    el.defer = true;
-    el.async = false;
-    el.src = '$requireUrl';
-    el.setAttribute("data-main", '$mainUri');
-    document.head.appendChild(el);
-  } else {
-    importScripts('$mapperUrl', '$requireUrl');
-    require.config({
-      baseUrl: baseUrl,
-    });
-    window = self;
-    require(['$mainUri']);
-  }
-})();
-''';
-}
-
 String generateDefaultFlutterBootstrapScript() {
   return '''
 {{flutter_js}}
 {{flutter_build_config}}
-
-_flutter.loader.load({
-  serviceWorkerSettings: {
-    serviceWorkerVersion: {{flutter_service_worker_version}}
-  }
-});
+_flutter.loader.load();
 ''';
 }

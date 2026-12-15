@@ -2,36 +2,31 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+import 'package:file/memory.dart';
 import 'package:flutter_tools/src/base/file_system.dart';
 import 'package:flutter_tools/src/build_system/build_system.dart';
 import 'package:flutter_tools/src/build_system/exceptions.dart';
-import 'package:flutter_tools/src/globals.dart' as globals;
 
 import '../../src/common.dart';
 
 void main() {
   test('Exceptions', () {
-    final MissingInputException missingInputException = MissingInputException(<File>[
-      globals.fs.file('foo'),
-      globals.fs.file('bar'),
+    final FileSystem fileSystem = MemoryFileSystem.test();
+    final missingInputException = MissingInputException(<File>[
+      fileSystem.file('foo'),
+      fileSystem.file('bar'),
     ], 'example');
-    final CycleException cycleException = CycleException(<Target>{
+    final cycleException = CycleException(<Target>{
       TestTarget()..name = 'foo',
       TestTarget()..name = 'bar',
     });
-    final InvalidPatternException invalidPatternException = InvalidPatternException('ABC');
-    final MissingOutputException missingOutputException = MissingOutputException(<File>[
-      globals.fs.file('foo'),
-      globals.fs.file('bar'),
+    final invalidPatternException = InvalidPatternException('ABC');
+    final missingOutputException = MissingOutputException(<File>[
+      fileSystem.file('foo'),
+      fileSystem.file('bar'),
     ], 'example');
-    final MisplacedOutputException misplacedOutputException = MisplacedOutputException(
-      'foo',
-      'example',
-    );
-    final MissingDefineException missingDefineException = MissingDefineException(
-      'foobar',
-      'example',
-    );
+    final misplacedOutputException = MisplacedOutputException('foo', 'example');
+    final missingDefineException = MissingDefineException('foobar', 'example');
 
     expect(
       missingInputException.toString(),

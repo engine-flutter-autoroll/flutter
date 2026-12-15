@@ -12,8 +12,8 @@ Future<void> main() async {
     driver = await FlutterDriver.connect();
   });
 
-  tearDownAll(() {
-    driver.close();
+  tearDownAll(() async {
+    await driver.close();
   });
 
   // Each test below must return back to the home page after finishing.
@@ -21,10 +21,14 @@ Future<void> main() async {
     final SerializableFinder motionEventsListTile = find.byValueKey('MotionEventsListTile');
     await driver.tap(motionEventsListTile);
     await driver.waitFor(find.byValueKey('PlatformView'));
-    final String errorMessage = await driver.requestData('run test');
-    expect(errorMessage, '');
-    final SerializableFinder backButton = find.byValueKey('back');
-    await driver.tap(backButton);
+    await driver.waitUntilNoTransientCallbacks();
+    try {
+      final String errorMessage = await driver.requestData('run test');
+      expect(errorMessage, '');
+    } finally {
+      final SerializableFinder backButton = find.byValueKey('back');
+      await driver.tap(backButton);
+    }
   }, timeout: Timeout.none);
 
   group('Nested View Event', () {
@@ -50,8 +54,10 @@ Future<void> main() async {
       final SerializableFinder addChildView = find.byValueKey('AddChildView');
       await driver.waitFor(addChildView);
       await driver.tap(addChildView);
-      final SerializableFinder tapChildView = find.byValueKey('TapChildView');
-      await driver.tap(tapChildView);
+      final SerializableFinder childView = find.byValueKey('PlatformView');
+      await driver.tap(childView);
+      // delay of 1000ms to allow widget to update
+      await Future<void>.delayed(const Duration(milliseconds: 1000));
       final String nestedViewClickCount = await driver.getText(
         find.byValueKey('NestedViewClickCount'),
       );

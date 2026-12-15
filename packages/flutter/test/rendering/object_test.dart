@@ -5,8 +5,8 @@
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:leak_tracker_flutter_testing/leak_tracker_flutter_testing.dart';
 
@@ -22,18 +22,48 @@ void main() {
     );
   });
 
+  test('nodesNeedingLayout updated with layout changes', () {
+    final owner = _TestPipelineOwner();
+    final renderObject = TestRenderObject()..isRepaintBoundary = true;
+    renderObject.attach(owner);
+    expect(owner.needLayout, isEmpty);
+
+    renderObject.layout(const BoxConstraints.tightForFinite());
+    renderObject.markNeedsLayout();
+    expect(owner.needLayout, contains(renderObject));
+
+    owner.flushLayout();
+    expect(owner.needLayout, isEmpty);
+  });
+
+  test('nodesNeedingPaint updated with paint changes', () {
+    final owner = _TestPipelineOwner();
+    final renderObject = TestRenderObject(allowPaintBounds: true)..isRepaintBoundary = true;
+    final layer = OffsetLayer();
+    layer.attach(owner);
+    renderObject.attach(owner);
+    expect(owner.needPaint, isEmpty);
+
+    renderObject.markNeedsPaint();
+    renderObject.scheduleInitialPaint(layer);
+    expect(owner.needPaint, contains(renderObject));
+
+    owner.flushPaint();
+    expect(owner.needPaint, isEmpty);
+  });
+
   test('ensure frame is scheduled for markNeedsSemanticsUpdate', () {
     // Initialize all bindings because owner.flushSemantics() requires a window
-    final TestRenderObject renderObject = TestRenderObject();
-    int onNeedVisualUpdateCallCount = 0;
-    final PipelineOwner owner = PipelineOwner(
+    final renderObject = TestRenderObject();
+    var onNeedVisualUpdateCallCount = 0;
+    final owner = PipelineOwner(
       onNeedVisualUpdate: () {
         onNeedVisualUpdateCallCount += 1;
       },
       onSemanticsUpdate: (ui.SemanticsUpdate update) {},
     );
     owner.ensureSemantics();
-    renderObject.attach(owner);
+    owner.rootNode = renderObject;
     renderObject.layout(
       const BoxConstraints.tightForFinite(),
     ); // semantics are only calculated if layout information is up to date.
@@ -45,8 +75,8 @@ void main() {
   });
 
   test('onSemanticsUpdate is called during flushSemantics.', () {
-    int onSemanticsUpdateCallCount = 0;
-    final PipelineOwner owner = PipelineOwner(
+    var onSemanticsUpdateCallCount = 0;
+    final owner = PipelineOwner(
       onSemanticsUpdate: (ui.SemanticsUpdate update) {
         onSemanticsUpdateCallCount += 1;
       },
@@ -55,8 +85,8 @@ void main() {
 
     expect(onSemanticsUpdateCallCount, 0);
 
-    final TestRenderObject renderObject = TestRenderObject();
-    renderObject.attach(owner);
+    final renderObject = TestRenderObject();
+    owner.rootNode = renderObject;
     renderObject.layout(const BoxConstraints.tightForFinite());
     owner.flushSemantics();
 
@@ -64,19 +94,19 @@ void main() {
   });
 
   test('Enabling semantics without configuring onSemanticsUpdate is invalid.', () {
-    final PipelineOwner pipelineOwner = PipelineOwner();
+    final pipelineOwner = PipelineOwner();
     expect(() => pipelineOwner.ensureSemantics(), throwsAssertionError);
   });
 
   test('onSemanticsUpdate during sendSemanticsUpdate.', () {
-    int onSemanticsUpdateCallCount = 0;
-    final SemanticsOwner owner = SemanticsOwner(
+    var onSemanticsUpdateCallCount = 0;
+    final owner = SemanticsOwner(
       onSemanticsUpdate: (ui.SemanticsUpdate update) {
         onSemanticsUpdateCallCount += 1;
       },
     );
 
-    final SemanticsNode node = SemanticsNode.root(owner: owner);
+    final node = SemanticsNode.root(owner: owner);
     node.rect = Rect.largest;
 
     expect(onSemanticsUpdateCallCount, 0);
@@ -87,12 +117,43 @@ void main() {
   });
 
   test('detached RenderObject does not do semantics', () {
-    final TestRenderObject renderObject = TestRenderObject();
+    final renderObject = TestRenderObject();
     expect(renderObject.attached, isFalse);
     expect(renderObject.describeSemanticsConfigurationCallCount, 0);
 
     renderObject.markNeedsSemanticsUpdate();
     expect(renderObject.describeSemanticsConfigurationCallCount, 0);
+  });
+
+  test('attached RenderObject does not do semantics while semantics is off', () {
+    final owner = PipelineOwner();
+    final renderObject = TestRenderObject();
+    owner.rootNode = renderObject;
+    expect(renderObject.attached, isTrue);
+    expect(renderObject.describeSemanticsConfigurationCallCount, 0);
+
+    renderObject.layout(const BoxConstraints.tightForFinite());
+    owner.flushLayout();
+    expect(renderObject.describeSemanticsConfigurationCallCount, 0);
+    owner.rootNode = null;
+    owner.dispose();
+  });
+
+  test('RenderObject attached before semantics is enabled reports semantics', () {
+    final owner = PipelineOwner(onSemanticsUpdate: (ui.SemanticsUpdate update) {});
+    final renderObject = TestRenderObject();
+    owner.rootNode = renderObject;
+    renderObject.layout(const BoxConstraints.tightForFinite());
+    expect(renderObject.describeSemanticsConfigurationCallCount, 0);
+
+    final SemanticsHandle handle = owner.ensureSemantics();
+    renderObject.scheduleInitialSemantics();
+    owner.flushSemantics();
+    expect(renderObject.describeSemanticsConfigurationCallCount, greaterThan(0));
+    expect(owner.semanticsOwner!.rootSemanticsNode, isNotNull);
+    handle.dispose();
+    owner.rootNode = null;
+    owner.dispose();
   });
 
   test('ensure errors processing render objects are well formatted', () {
@@ -101,8 +162,8 @@ void main() {
     FlutterError.onError = (FlutterErrorDetails details) {
       errorDetails = details;
     };
-    final PipelineOwner owner = PipelineOwner();
-    final TestThrowingRenderObject renderObject = TestThrowingRenderObject();
+    final owner = PipelineOwner();
+    final renderObject = TestThrowingRenderObject();
     try {
       renderObject.attach(owner);
       renderObject.layout(const BoxConstraints());
@@ -143,33 +204,32 @@ void main() {
   test('ContainerParentDataMixin requires nulled out pointers to siblings before detach', () {
     expect(() => TestParentData().detach(), isNot(throwsAssertionError));
 
-    final TestParentData data1 =
-        TestParentData()
-          ..nextSibling = RenderOpacity()
-          ..previousSibling = RenderOpacity();
+    final data1 = TestParentData()
+      ..nextSibling = RenderOpacity()
+      ..previousSibling = RenderOpacity();
     expect(() => data1.detach(), throwsAssertionError);
 
-    final TestParentData data2 = TestParentData()..previousSibling = RenderOpacity();
+    final data2 = TestParentData()..previousSibling = RenderOpacity();
     expect(() => data2.detach(), throwsAssertionError);
 
-    final TestParentData data3 = TestParentData()..nextSibling = RenderOpacity();
+    final data3 = TestParentData()..nextSibling = RenderOpacity();
     expect(() => data3.detach(), throwsAssertionError);
   });
 
   test('RenderObject.getTransformTo asserts if target not in the same render tree', () {
-    final PipelineOwner owner = PipelineOwner();
-    final TestRenderObject renderObject1 = TestRenderObject();
+    final owner = PipelineOwner();
+    final renderObject1 = TestRenderObject();
     renderObject1.attach(owner);
-    final TestRenderObject renderObject2 = TestRenderObject();
+    final renderObject2 = TestRenderObject();
     renderObject2.attach(owner);
     expect(() => renderObject1.getTransformTo(renderObject2), throwsAssertionError);
   });
 
   test('RenderObject.getTransformTo works for siblings and descendants', () {
-    final PipelineOwner owner = PipelineOwner();
-    final TestRenderObject renderObject1 = TestRenderObject()..attach(owner);
-    final TestRenderObject renderObject11 = TestRenderObject();
-    final TestRenderObject renderObject12 = TestRenderObject();
+    final owner = PipelineOwner();
+    final renderObject1 = TestRenderObject()..attach(owner);
+    final renderObject11 = TestRenderObject();
+    final renderObject12 = TestRenderObject();
 
     renderObject1
       ..add(renderObject11)
@@ -186,17 +246,17 @@ void main() {
   });
 
   test('RenderObject.getTransformTo gets the correct paint transform', () {
-    final PipelineOwner owner = PipelineOwner();
-    final TestRenderObject renderObject0 = TestRenderObject()..attach(owner);
-    final TestRenderObject renderObject1 = TestRenderObject();
-    final TestRenderObject renderObject2 = TestRenderObject();
+    final owner = PipelineOwner();
+    final renderObject0 = TestRenderObject()..attach(owner);
+    final renderObject1 = TestRenderObject();
+    final renderObject2 = TestRenderObject();
     renderObject0
       ..add(renderObject1)
       ..add(renderObject2)
       ..paintTransform = Matrix4.diagonal3Values(9, 4, 1);
 
-    final TestRenderObject renderObject11 = TestRenderObject();
-    final TestRenderObject renderObject21 = TestRenderObject();
+    final renderObject11 = TestRenderObject();
+    final renderObject21 = TestRenderObject();
     renderObject1
       ..add(renderObject11)
       ..paintTransform = Matrix4.translationValues(8, 16, 32);
@@ -266,6 +326,24 @@ void main() {
     });
   });
 
+  test('PaintingContext.pushClipRSuperellipse reuses the layer', () {
+    _testPaintingContextLayerReuse<ClipRSuperellipseLayer>((
+      PaintingContextCallback painter,
+      PaintingContext context,
+      Offset offset,
+      Layer? oldLayer,
+    ) {
+      return context.pushClipRSuperellipse(
+        true,
+        offset,
+        Rect.zero,
+        RSuperellipse.fromRectAndRadius(Rect.zero, const Radius.circular(1.0)),
+        painter,
+        oldLayer: oldLayer as ClipRSuperellipseLayer?,
+      );
+    });
+  });
+
   test('PaintingContext.pushClipPath reuses the layer', () {
     _testPaintingContextLayerReuse<ClipPathLayer>((
       PaintingContextCallback painter,
@@ -329,7 +407,7 @@ void main() {
   });
 
   test('RenderObject.dispose sets debugDisposed to true', () {
-    final TestRenderObject renderObject = TestRenderObject();
+    final renderObject = TestRenderObject();
     expect(renderObject.debugDisposed, false);
     renderObject.dispose();
     expect(renderObject.debugDisposed, true);
@@ -342,18 +420,18 @@ void main() {
       caughtErrors = TestRenderingFlutterBinding.instance.takeAllFlutterErrorDetails().toList();
     };
 
-    final LayerLink layerLink = LayerLink();
+    final layerLink = LayerLink();
     // renderObject1 paints the leader layer first.
-    final LeaderLayerRenderObject renderObject1 = LeaderLayerRenderObject();
+    final renderObject1 = LeaderLayerRenderObject();
     renderObject1.layerLink = layerLink;
     renderObject1.attach(TestRenderingFlutterBinding.instance.pipelineOwner);
-    final OffsetLayer rootLayer1 = OffsetLayer();
+    final rootLayer1 = OffsetLayer();
     rootLayer1.attach(renderObject1);
     renderObject1.scheduleInitialPaint(rootLayer1);
     renderObject1.layout(const BoxConstraints.tightForFinite());
 
-    final LeaderLayerRenderObject renderObject2 = LeaderLayerRenderObject();
-    final OffsetLayer rootLayer2 = OffsetLayer();
+    final renderObject2 = LeaderLayerRenderObject();
+    final rootLayer2 = OffsetLayer();
     rootLayer2.attach(renderObject2);
     renderObject2.attach(TestRenderingFlutterBinding.instance.pipelineOwner);
     renderObject2.scheduleInitialPaint(rootLayer2);
@@ -383,19 +461,19 @@ void main() {
     TestRenderingFlutterBinding.instance.onErrors = () {
       caughtErrors = TestRenderingFlutterBinding.instance.takeAllFlutterErrorDetails().toList();
     };
-    final LayerLink layerLink = LayerLink();
+    final layerLink = LayerLink();
     // renderObject1 paints the leader layer first.
-    final LeaderLayerRenderObject renderObject1 = LeaderLayerRenderObject();
+    final renderObject1 = LeaderLayerRenderObject();
     renderObject1.layerLink = layerLink;
     renderObject1.attach(TestRenderingFlutterBinding.instance.pipelineOwner);
-    final OffsetLayer rootLayer1 = OffsetLayer();
+    final rootLayer1 = OffsetLayer();
     rootLayer1.attach(renderObject1);
     renderObject1.scheduleInitialPaint(rootLayer1);
     renderObject1.layout(const BoxConstraints.tightForFinite());
 
-    final LeaderLayerRenderObject renderObject2 = LeaderLayerRenderObject();
+    final renderObject2 = LeaderLayerRenderObject();
     renderObject2.layerLink = layerLink;
-    final OffsetLayer rootLayer2 = OffsetLayer();
+    final rootLayer2 = OffsetLayer();
     rootLayer2.attach(renderObject2);
     renderObject2.attach(TestRenderingFlutterBinding.instance.pipelineOwner);
     renderObject2.scheduleInitialPaint(rootLayer2);
@@ -407,7 +485,7 @@ void main() {
   });
 
   test('RenderObject.dispose null the layer on repaint boundaries', () {
-    final TestRenderObject renderObject = TestRenderObject(allowPaintBounds: true);
+    final renderObject = TestRenderObject(allowPaintBounds: true);
     // Force a layer to get set.
     renderObject.isRepaintBoundary = true;
     PaintingContext.repaintCompositedChild(renderObject, debugAlsoPaintedParent: true);
@@ -419,7 +497,7 @@ void main() {
   });
 
   test('RenderObject.dispose nulls the layer on non-repaint boundaries', () {
-    final TestRenderObject renderObject = TestRenderObject(allowPaintBounds: true);
+    final renderObject = TestRenderObject(allowPaintBounds: true);
     // Force a layer to get set.
     renderObject.isRepaintBoundary = true;
     PaintingContext.repaintCompositedChild(renderObject, debugAlsoPaintedParent: true);
@@ -431,10 +509,10 @@ void main() {
   });
 
   test('Add composition callback works', () {
-    final ContainerLayer root = ContainerLayer();
-    final PaintingContext context = PaintingContext(root, Rect.zero);
-    bool calledBack = false;
-    final TestObservingRenderObject object = TestObservingRenderObject((Layer layer) {
+    final root = ContainerLayer();
+    final context = PaintingContext(root, Rect.zero);
+    var calledBack = false;
+    final object = TestObservingRenderObject((Layer layer) {
       expect(layer, root);
       calledBack = true;
     });
@@ -452,7 +530,7 @@ void main() {
     TestRenderingFlutterBinding.instance.onErrors = () {
       caughtErrors = TestRenderingFlutterBinding.instance.takeAllFlutterErrorDetails().toList();
     };
-    final TestRenderObject object = TestRenderObject(allowPaintBounds: true);
+    final object = TestRenderObject(allowPaintBounds: true);
     object.isRepaintBoundary = true;
     object.attach(TestRenderingFlutterBinding.instance.pipelineOwner);
     object.layout(const BoxConstraints.tightForFinite());
@@ -468,7 +546,7 @@ void main() {
 
   test('ContainerParentDataMixin asserts parentData type', () {
     final TestRenderObject renderObject = TestRenderObjectWithoutSetupParentData();
-    final TestRenderObject child = TestRenderObject();
+    final child = TestRenderObject();
     expect(
       () => renderObject.add(child),
       throwsA(
@@ -483,6 +561,11 @@ void main() {
         ),
       ),
     );
+  });
+
+  test('PictureRecorder getter', () {
+    final context = PaintingContext(ContainerLayer(), Rect.zero);
+    expect(context.recorder.isRecording, isTrue);
   });
 }
 
@@ -504,7 +587,7 @@ class TestObservingRenderObject extends RenderBox {
 // prior layer and forces the painting context to create a new one. The second
 // frame reuses the layer painted on the first frame.
 void _testPaintingContextLayerReuse<L extends Layer>(_LayerTestPaintCallback painter) {
-  final _TestCustomLayerBox box = _TestCustomLayerBox(painter);
+  final box = _TestCustomLayerBox(painter);
   layout(box, phase: EnginePhase.paint);
 
   // Force a repaint. Otherwise, pumpFrame is a noop.
@@ -515,13 +598,12 @@ void _testPaintingContextLayerReuse<L extends Layer>(_LayerTestPaintCallback pai
   expect(box.paintedLayers[0], same(box.paintedLayers[1]));
 }
 
-typedef _LayerTestPaintCallback =
-    Layer? Function(
-      PaintingContextCallback painter,
-      PaintingContext context,
-      Offset offset,
-      Layer? oldLayer,
-    );
+typedef _LayerTestPaintCallback = Layer? Function(
+  PaintingContextCallback painter,
+  PaintingContext context,
+  Offset offset,
+  Layer? oldLayer,
+);
 
 class _TestCustomLayerBox extends RenderBox {
   _TestCustomLayerBox(this.painter);
@@ -667,4 +749,11 @@ class TestThrowingRenderObject extends RenderObject {
     assert(false); // The test shouldn't call this.
     return Rect.zero;
   }
+}
+
+final class _TestPipelineOwner extends PipelineOwner {
+  // Make these protected fields visible for testing.
+  Iterable<RenderObject> get needLayout => super.nodesNeedingLayout;
+
+  Iterable<RenderObject> get needPaint => super.nodesNeedingPaint;
 }

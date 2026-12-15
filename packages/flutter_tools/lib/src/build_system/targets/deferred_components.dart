@@ -5,6 +5,7 @@
 import 'package:meta/meta.dart';
 
 import '../../android/deferred_components_gen_snapshot_validator.dart';
+import '../../android/deferred_components_validator.dart';
 import '../../base/deferred_component.dart';
 import '../../build_info.dart';
 import '../../project.dart';
@@ -12,10 +13,9 @@ import '../build_system.dart';
 import '../depfile.dart';
 import 'android.dart';
 
-/// Creates a [DeferredComponentsGenSnapshotValidator], runs the checks, and displays the validator
-/// output to the developer if changes are recommended.
+/// Creates a [DeferredComponentsGenSnapshotValidator], runs the checks, and
+/// displays the validator output to the developer if changes are recommended.
 class DeferredComponentsGenSnapshotValidatorTarget extends Target {
-  /// Create an [AndroidAotDeferredComponentsBundle] implementation for a given [targetPlatform] and [buildMode].
   DeferredComponentsGenSnapshotValidatorTarget({
     required this.deferredComponentsDependencies,
     required this.nonDeferredComponentsDependencies,
@@ -40,9 +40,7 @@ class DeferredComponentsGenSnapshotValidatorTarget extends Target {
     return <String>[
       for (final AndroidAotDeferredComponentsBundle target in deferredComponentsDependencies)
         if (deferredComponentsTargets.contains(target.name))
-          getAndroidArchForName(
-            getNameForTargetPlatform(target.dependency.targetPlatform),
-          ).archName,
+          getCpuArchForName(target.dependency.targetPlatform.getName()).androidArchName,
     ];
   }
 
@@ -60,7 +58,7 @@ class DeferredComponentsGenSnapshotValidatorTarget extends Target {
 
   @override
   List<Target> get dependencies {
-    final List<Target> deps = <Target>[CompositeTarget(deferredComponentsDependencies)];
+    final deps = <Target>[CompositeTarget(deferredComponentsDependencies)];
     deps.addAll(nonDeferredComponentsDependencies);
     return deps;
   }
@@ -70,10 +68,17 @@ class DeferredComponentsGenSnapshotValidatorTarget extends Target {
 
   @override
   Future<void> build(Environment environment) async {
+    final FlutterProject project = FlutterProject.fromDirectory(
+      environment.projectDir,
+      logger: environment.logger,
+    );
     validator = DeferredComponentsGenSnapshotValidator(
       environment,
       title: title,
       exitOnFail: exitOnFail,
+      outputDir: project.buildDirectory.childDirectory(
+        DeferredComponentsValidator.kDeferredComponentsTempDirectory,
+      ),
     );
 
     final List<LoadingUnit> generatedLoadingUnits = LoadingUnit.parseGeneratedLoadingUnits(
@@ -84,7 +89,7 @@ class DeferredComponentsGenSnapshotValidatorTarget extends Target {
 
     validator!
       ..checkAppAndroidManifestComponentLoadingUnitMapping(
-        FlutterProject.current().manifest.deferredComponents ?? <DeferredComponent>[],
+        project.manifest.deferredComponents ?? <DeferredComponent>[],
         generatedLoadingUnits,
       )
       ..checkAgainstLoadingUnitsCache(generatedLoadingUnits)

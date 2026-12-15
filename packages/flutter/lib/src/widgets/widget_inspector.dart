@@ -27,37 +27,54 @@ import 'dart:ui'
 import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
-import 'package:meta/meta_meta.dart';
 
 import 'basic.dart';
 import 'binding.dart';
 import 'debug.dart';
 import 'framework.dart';
 import 'gesture_detector.dart';
+import 'icon_data.dart';
+import 'media_query.dart';
+import 'routes.dart';
 import 'service_extensions.dart';
 import 'view.dart';
 
 /// Signature for the builder callback used by
 /// [WidgetInspector.exitWidgetSelectionButtonBuilder].
-typedef ExitWidgetSelectionButtonBuilder =
-    Widget Function(
-      BuildContext context, {
-      required VoidCallback onPressed,
-      required GlobalKey key,
-    });
+typedef ExitWidgetSelectionButtonBuilder = Widget Function(
+  BuildContext context, {
+  required VoidCallback onPressed,
+  required String semanticsLabel,
+  required GlobalKey key,
+});
 
 /// Signature for the builder callback used by
 /// [WidgetInspector.moveExitWidgetSelectionButtonBuilder].
-typedef MoveExitWidgetSelectionButtonBuilder =
-    Widget Function(BuildContext context, {required VoidCallback onPressed, bool isLeftAligned});
+typedef MoveExitWidgetSelectionButtonBuilder = Widget Function(
+  BuildContext context, {
+  required VoidCallback onPressed,
+  required String semanticsLabel,
+  bool usesDefaultAlignment,
+});
+
+/// Signature for the builder callback used by
+/// [WidgetInspector.tapBehaviorButtonBuilder].
+typedef TapBehaviorButtonBuilder = Widget Function(
+  BuildContext context, {
+  required VoidCallback onPressed,
+  required String semanticsLabel,
+  required bool selectionOnTapEnabled,
+});
 
 /// Signature for a method that registers the service extension `callback` with
 /// the given `name`.
 ///
 /// Used as argument to [WidgetInspectorService.initServiceExtensions]. The
 /// [BindingBase.registerServiceExtension] implements this signature.
-typedef RegisterServiceExtensionCallback =
-    void Function({required String name, required ServiceExtensionCallback callback});
+typedef RegisterServiceExtensionCallback = void Function({
+  required String name,
+  required ServiceExtensionCallback callback,
+});
 
 /// A layer that mimics the behavior of another layer.
 ///
@@ -88,9 +105,7 @@ class _ProxyLayer extends Layer {
 /// secondary screenshot canvas so that a screenshot can be recorded at the same
 /// time as performing a normal paint.
 class _MulticastCanvas implements Canvas {
-  _MulticastCanvas({required Canvas main, required Canvas screenshot})
-    : _main = main,
-      _screenshot = screenshot;
+  _MulticastCanvas({required this._main, required this._screenshot});
 
   final Canvas _main;
   final Canvas _screenshot;
@@ -357,15 +372,7 @@ class _ScreenshotContainerLayer extends OffsetLayer {
 /// a screenshot.
 class _ScreenshotData {
   _ScreenshotData({required this.target}) : containerLayer = _ScreenshotContainerLayer() {
-    // TODO(polina-c): stop duplicating code across disposables
-    // https://github.com/flutter/flutter/issues/137435
-    if (kFlutterMemoryAllocationsEnabled) {
-      FlutterMemoryAllocations.instance.dispatchObjectCreated(
-        library: 'package:flutter/widgets.dart',
-        className: '$_ScreenshotData',
-        object: this,
-      );
-    }
+    assert(debugMaybeDispatchCreated('widgets', '_ScreenshotData', this));
   }
 
   /// Target to take a screenshot of.
@@ -407,9 +414,7 @@ class _ScreenshotData {
   /// Releases allocated resources.
   @mustCallSuper
   void dispose() {
-    if (kFlutterMemoryAllocationsEnabled) {
-      FlutterMemoryAllocations.instance.dispatchObjectDisposed(object: this);
-    }
+    assert(debugMaybeDispatchDisposed(this));
     containerLayer.dispose();
   }
 }
@@ -455,7 +460,7 @@ class _ScreenshotPaintingContext extends PaintingContext {
   }
 
   bool get _isScreenshotRecording {
-    final bool hasScreenshotCanvas = _screenshotCanvas != null;
+    final hasScreenshotCanvas = _screenshotCanvas != null;
     assert(() {
       if (hasScreenshotCanvas) {
         assert(_screenshotCurrentLayer != null);
@@ -588,12 +593,12 @@ class _ScreenshotPaintingContext extends PaintingContext {
     double pixelRatio = 1.0,
     bool debugPaint = false,
   }) async {
-    RenderObject repaintBoundary = renderObject;
+    var repaintBoundary = renderObject;
     while (!repaintBoundary.isRepaintBoundary) {
       repaintBoundary = repaintBoundary.parent!;
     }
-    final _ScreenshotData data = _ScreenshotData(target: renderObject);
-    final _ScreenshotPaintingContext context = _ScreenshotPaintingContext(
+    final data = _ScreenshotData(target: renderObject);
+    final context = _ScreenshotPaintingContext(
       containerLayer: repaintBoundary.debugLayer!,
       estimatedBounds: repaintBoundary.paintBounds,
       screenshotData: data,
@@ -605,7 +610,7 @@ class _ScreenshotPaintingContext extends PaintingContext {
       // want to capture debugPaint information as well.
       data.containerLayer.append(_ProxyLayer(repaintBoundary.debugLayer!));
       data.foundTarget = true;
-      final OffsetLayer offsetLayer = repaintBoundary.debugLayer! as OffsetLayer;
+      final offsetLayer = repaintBoundary.debugLayer! as OffsetLayer;
       data.screenshotOffset = offsetLayer.offset;
     } else {
       // Repaint everything under the repaint boundary.
@@ -680,21 +685,17 @@ class _DiagnosticsPathNode {
   final int? childIndex;
 }
 
-List<_DiagnosticsPathNode>? _followDiagnosticableChain(
-  List<Diagnosticable> chain, {
-  String? name,
-  DiagnosticsTreeStyle? style,
-}) {
-  final List<_DiagnosticsPathNode> path = <_DiagnosticsPathNode>[];
+List<_DiagnosticsPathNode>? _followDiagnosticableChain(List<Diagnosticable> chain) {
+  final path = <_DiagnosticsPathNode>[];
   if (chain.isEmpty) {
     return path;
   }
-  DiagnosticsNode diagnostic = chain.first.toDiagnosticsNode(name: name, style: style);
-  for (int i = 1; i < chain.length; i += 1) {
+  DiagnosticsNode diagnostic = chain.first.toDiagnosticsNode();
+  for (var i = 1; i < chain.length; i += 1) {
     final Diagnosticable target = chain[i];
-    bool foundMatch = false;
+    var foundMatch = false;
     final List<DiagnosticsNode> children = diagnostic.getChildren();
-    for (int j = 0; j < children.length; j += 1) {
+    for (var j = 0; j < children.length; j += 1) {
       final DiagnosticsNode child = children[j];
       if (child.value == target) {
         foundMatch = true;
@@ -788,6 +789,7 @@ mixin WidgetInspectorService {
   /// normal interactions. Otherwise the previously selected widget is
   /// highlighted but the application can be interacted with normally.
   @visibleForTesting
+  // ignore: avoid_setters_without_getters
   set isSelectMode(bool enabled) {
     _changeWidgetSelectionMode(enabled);
   }
@@ -904,7 +906,7 @@ mixin WidgetInspectorService {
       name: name,
       callback: (Map<String, String> parameters) async {
         if (parameters.containsKey('enabled')) {
-          final bool value = parameters['enabled'] == 'true';
+          final value = parameters['enabled'] == 'true';
           await setter(value);
           _postExtensionStateChangedEvent(name, value);
         }
@@ -964,7 +966,7 @@ mixin WidgetInspectorService {
       name: name,
       callback: (Map<String, String> parameters) async {
         int index;
-        final List<String> args = <String>[
+        final args = <String>[
           for (index = 0; parameters['arg$index'] != null; index++) parameters['arg$index']!,
         ];
         // Verify that the only arguments other than perhaps 'isolateId' are
@@ -999,25 +1001,23 @@ mixin WidgetInspectorService {
   int _errorsSinceReload = 0;
 
   void _reportStructuredError(FlutterErrorDetails details) {
-    final Map<String, Object?> errorJson =
-        _nodeToJson(
-          details.toDiagnosticsNode(),
-          InspectorSerializationDelegate(
-            groupName: _consoleObjectGroup,
-            subtreeDepth: 5,
-            includeProperties: true,
-            maxDescendantsTruncatableNode: 5,
-            service: this,
-          ),
-        )!;
+    final Map<String, Object?> errorJson = _nodeToJson(
+      details.toDiagnosticsNode(),
+      InspectorSerializationDelegate(
+        groupName: _consoleObjectGroup,
+        subtreeDepth: 5,
+        includeProperties: true,
+        maxDescendantsTruncatableNode: 5,
+        service: this,
+      ),
+    )!;
 
     errorJson['errorsSinceReload'] = _errorsSinceReload;
     if (_errorsSinceReload == 0) {
-      errorJson['renderedErrorText'] =
-          TextTreeRenderer(
-            wrapWidthProperties: FlutterError.wrapWidth,
-            maxDescendentsTruncatableNode: 5,
-          ).render(details.toDiagnosticsNode(style: DiagnosticsTreeStyle.error)).trimRight();
+      errorJson['renderedErrorText'] = TextTreeRenderer(
+        wrapWidthProperties: FlutterError.wrapWidth,
+        maxDescendentsTruncatableNode: 5,
+      ).render(details.toDiagnosticsNode(style: DiagnosticsTreeStyle.error)).trimRight();
     } else {
       errorJson['renderedErrorText'] = 'Another exception was thrown: ${details.summary}';
     }
@@ -1042,7 +1042,7 @@ mixin WidgetInspectorService {
   bool isStructuredErrorsEnabled() {
     // This is a debug mode only feature and will default to false for
     // profile mode.
-    bool enabled = false;
+    var enabled = false;
     assert(() {
       // TODO(kenz): add support for structured errors on the web.
       enabled = const bool.fromEnvironment(
@@ -1314,10 +1314,9 @@ mixin WidgetInspectorService {
           width: double.parse(parameters['width']!),
           height: double.parse(parameters['height']!),
           margin: parameters.containsKey('margin') ? double.parse(parameters['margin']!) : 0.0,
-          maxPixelRatio:
-              parameters.containsKey('maxPixelRatio')
-                  ? double.parse(parameters['maxPixelRatio']!)
-                  : 1.0,
+          maxPixelRatio: parameters.containsKey('maxPixelRatio')
+              ? double.parse(parameters['maxPixelRatio']!)
+              : 1.0,
           debugPaint: parameters['debugPaint'] == 'true',
         );
         if (image == null) {
@@ -1540,10 +1539,11 @@ mixin WidgetInspectorService {
   /// or other packages.
   @protected
   void addPubRootDirectories(List<String> pubRootDirectories) {
-    pubRootDirectories =
-        pubRootDirectories.map<String>((String directory) => Uri.parse(directory).path).toList();
+    pubRootDirectories = pubRootDirectories
+        .map<String>((String directory) => Uri.parse(directory).path)
+        .toList();
 
-    final Set<String> directorySet = Set<String>.from(pubRootDirectories);
+    final directorySet = Set<String>.of(pubRootDirectories);
     if (_pubRootDirectories != null) {
       directorySet.addAll(_pubRootDirectories!);
     }
@@ -1563,10 +1563,11 @@ mixin WidgetInspectorService {
     if (_pubRootDirectories == null) {
       return;
     }
-    pubRootDirectories =
-        pubRootDirectories.map<String>((String directory) => Uri.parse(directory).path).toList();
+    pubRootDirectories = pubRootDirectories
+        .map<String>((String directory) => Uri.parse(directory).path)
+        .toList();
 
-    final Set<String> directorySet = Set<String>.from(_pubRootDirectories!);
+    final directorySet = Set<String>.of(_pubRootDirectories!);
     directorySet.removeAll(pubRootDirectories);
 
     _pubRootDirectories = directorySet.toList();
@@ -1606,22 +1607,39 @@ mixin WidgetInspectorService {
   bool setSelection(Object? object, [String? groupName]) {
     switch (object) {
       case Element() when object != selection.currentElement:
+        selection.clearCandidates();
         selection.currentElement = object;
-        _sendInspectEvent(selection.currentElement);
+        _notifyToolsOfSelection(selection.currentElement);
         return true;
       case RenderObject() when object != selection.current:
+        selection.clearCandidates();
         selection.current = object;
-        _sendInspectEvent(selection.current);
+        _notifyToolsOfSelection(selection.current);
         return true;
     }
     return false;
   }
 
-  /// Notify attached tools to navigate to an object's source location.
-  void _sendInspectEvent(Object? object) {
+  /// Notify connected tools (e.g. Flutter DevTools, IDE plugins) that a new
+  /// widget has been selected.
+  ///
+  /// This method triggers two actions:
+  /// 1. It calls [developer.inspect] on the provided [object], making it
+  ///    available for inspection in Flutter DevTools.
+  /// 2. It posts a 'navigate' event on the `ToolEvent` stream with the source
+  ///    code location of the selected widget, allowing IDEs to navigate to
+  ///    the corresponding file and line.
+  ///
+  /// If [restrictToProjectFiles] is true and the selected widget is not from
+  /// the local project (i.e., it's from the Flutter framework or a package),
+  /// the 'navigate' event will point to the nearest ancestor widget that is
+  /// part of the local project.
+  void _notifyToolsOfSelection(Object? object, {bool restrictToProjectFiles = false}) {
     inspect(object);
 
-    final _Location? location = _getSelectedSummaryWidgetLocation(null);
+    final developer.CreationLocation? location = _getSelectedWidgetLocation(
+      restrictToSummaryTree: restrictToProjectFiles,
+    );
     if (location != null) {
       postEvent('navigate', <String, Object>{
         'fileUri': location.file, // URI file path of the location.
@@ -1674,7 +1692,7 @@ mixin WidgetInspectorService {
     // encoded when we try to print the url as a string. DevTools will not
     // load properly if this character is encoded in the url.
     // Related: https://github.com/flutter/devtools/issues/2475.
-    final String devToolsInspectorUri = uri.toString();
+    final devToolsInspectorUri = uri.toString();
     final int startQueryParamIndex = devToolsInspectorUri.indexOf('?');
     // The query parameter character '?' should be present because we manually
     // added query parameters above.
@@ -1699,10 +1717,9 @@ mixin WidgetInspectorService {
     final List<_DiagnosticsPathNode> path = switch (value) {
       RenderObject() => _getRenderObjectParentChain(value, groupName)!,
       Element() => _getElementParentChain(value, groupName),
-      _ =>
-        throw FlutterError.fromParts(<DiagnosticsNode>[
-          ErrorSummary('Cannot get parent chain for node of type ${value.runtimeType}'),
-        ]),
+      _ => throw FlutterError.fromParts(<DiagnosticsNode>[
+        ErrorSummary('Cannot get parent chain for node of type ${value.runtimeType}'),
+      ]),
     };
 
     InspectorSerializationDelegate createDelegate() =>
@@ -1722,7 +1739,7 @@ mixin WidgetInspectorService {
   List<Element> _getRawElementParentChain(Element element, {required int? numLocalParents}) {
     List<Element> elements = element.debugGetDiagnosticChain();
     if (numLocalParents != null) {
-      for (int i = 0; i < elements.length; i += 1) {
+      for (var i = 0; i < elements.length; i += 1) {
         if (_isValueCreatedByLocalProject(elements[i])) {
           numLocalParents = numLocalParents! - 1;
           if (numLocalParents <= 0) {
@@ -1750,7 +1767,7 @@ mixin WidgetInspectorService {
     RenderObject? renderObject,
     String groupName,
   ) {
-    final List<RenderObject> chain = <RenderObject>[];
+    final chain = <RenderObject>[];
     while (renderObject != null) {
       chain.add(renderObject);
       renderObject = renderObject.parent;
@@ -1775,7 +1792,7 @@ mixin WidgetInspectorService {
   }
 
   bool _isValueCreatedByLocalProject(Object? value) {
-    final _Location? creationLocation = _getCreationLocation(value);
+    final developer.CreationLocation? creationLocation = _getCreationLocation(value);
     if (creationLocation == null) {
       return false;
     }
@@ -1813,7 +1830,7 @@ mixin WidgetInspectorService {
   /// Wrapper around `json.encode` that uses a ring of cached values to prevent
   /// the Dart garbage collector from collecting objects between when
   /// the value is returned over the VM service protocol and when the
-  /// separate observatory protocol command has to be used to retrieve its full
+  /// separate VM service protocol command has to be used to retrieve its full
   /// contents.
   //
   // TODO(jacobr): Replace this with a better solution once
@@ -1830,8 +1847,9 @@ mixin WidgetInspectorService {
     int maxDescendentsTruncatableNode,
   ) {
     if (nodes.every((DiagnosticsNode node) => node.value is Element) && isWidgetCreationTracked()) {
-      final List<DiagnosticsNode> localNodes =
-          nodes.where((DiagnosticsNode node) => _isValueCreatedByLocalProject(node.value)).toList();
+      final List<DiagnosticsNode> localNodes = nodes
+          .where((DiagnosticsNode node) => _isValueCreatedByLocalProject(node.value))
+          .toList();
       if (localNodes.isNotEmpty) {
         return localNodes;
       }
@@ -1873,11 +1891,8 @@ mixin WidgetInspectorService {
   }
 
   List<Object> _getChildren(String? diagnosticsNodeId, String groupName) {
-    final DiagnosticsNode? node = toObject(diagnosticsNodeId) as DiagnosticsNode?;
-    final InspectorSerializationDelegate delegate = InspectorSerializationDelegate(
-      groupName: groupName,
-      service: this,
-    );
+    final node = toObject(diagnosticsNodeId) as DiagnosticsNode?;
+    final delegate = InspectorSerializationDelegate(groupName: groupName, service: this);
     return _nodesToJson(
       node == null ? const <DiagnosticsNode>[] : _getChildrenFiltered(node, delegate),
       delegate,
@@ -1923,7 +1938,7 @@ mixin WidgetInspectorService {
       return <Object>[];
     }
 
-    final InspectorSerializationDelegate delegate = InspectorSerializationDelegate(
+    final delegate = InspectorSerializationDelegate(
       groupName: groupName,
       summaryTree: true,
       service: this,
@@ -1944,7 +1959,7 @@ mixin WidgetInspectorService {
   List<Object> _getChildrenDetailsSubtree(String? diagnosticableId, String groupName) {
     final DiagnosticsNode? node = _idToDiagnosticsNode(diagnosticableId);
     // With this value of minDepth we only expand one extra level of important nodes.
-    final InspectorSerializationDelegate delegate = InspectorSerializationDelegate(
+    final delegate = InspectorSerializationDelegate(
       groupName: groupName,
       includeProperties: true,
       service: this,
@@ -1983,14 +1998,55 @@ mixin WidgetInspectorService {
     List<DiagnosticsNode> nodes,
     InspectorSerializationDelegate delegate,
   ) {
-    final List<DiagnosticsNode> children = <DiagnosticsNode>[
-      for (final DiagnosticsNode child in nodes)
-        if (!delegate.summaryTree || _shouldShowInSummaryTree(child))
-          child
-        else
-          ..._getChildrenFiltered(child, delegate),
-    ];
+    final children = <DiagnosticsNode>[];
+
+    for (final child in nodes) {
+      // Check to see if the current node is enabling or disabling the widget inspector for its
+      // children and update the delegate.
+      final InspectorSerializationDelegate? updatedDelegate =
+          _updateDelegateForWidgetInspectorEnabledState(delegate: delegate, node: child);
+
+      // We don't report the current node if:
+      //   - the current node is a reference to a DisableWidgetInspectorScope
+      //   - the current node is a reference to an EnableWidgetInspectorScope
+      //   - DisableWidgetInspectorScope was previously encountered in a parent node and
+      //     EnableWidgetInspectorScope hasn't been encountered as a descendant
+      //   - we're building a summary tree and the node is filtered
+      final bool inDisableWidgetInspectorScope =
+          (updatedDelegate?.inDisableWidgetInspectorScope ?? false) ||
+          delegate.inDisableWidgetInspectorScope;
+      if (!inDisableWidgetInspectorScope &&
+          (!delegate.summaryTree || _shouldShowInSummaryTree(child))) {
+        children.add(child);
+      } else {
+        children.addAll(_getChildrenFiltered(child, updatedDelegate ?? delegate));
+      }
+    }
     return children;
+  }
+
+  /// Returns a new [InspectorSerializationDelegate] if [node] references either an
+  /// [EnableWidgetInspectorScope] or [DisableWidgetInspectorScope] and the value of
+  /// `delegate.inDisableInspectorWidgetScope` is updated.
+  ///
+  /// If [EnableWidgetInspectorScope] is encountered and `delegate.inDisableInspectorWidgetScope`
+  /// is already false, null is returned.
+  ///
+  /// If [DisableWidgetInspectorScope] is encountered and `delegate.inDisableInspectorWidgetScope`
+  /// is already true, null is returned.
+  InspectorSerializationDelegate? _updateDelegateForWidgetInspectorEnabledState({
+    required InspectorSerializationDelegate delegate,
+    required DiagnosticsNode node,
+  }) {
+    final Object? value = node.value;
+    if (!delegate.inDisableWidgetInspectorScope &&
+        value is _DisableWidgetInspectorScopeProxyElement) {
+      return delegate.copyWith(inDisableWidgetInspectorScope: true);
+    } else if (delegate.inDisableWidgetInspectorScope &&
+        value is _EnableWidgetInspectorScopeProxyElement) {
+      return delegate.copyWith(inDisableWidgetInspectorScope: false);
+    }
+    return null;
   }
 
   /// Returns a JSON representation of the [DiagnosticsNode] for the root
@@ -2039,10 +2095,10 @@ mixin WidgetInspectorService {
 
   Future<Map<String, Object?>> _getRootWidgetTree(Map<String, String> parameters) {
     final String groupName = parameters['groupName']!;
-    final bool isSummaryTree = parameters['isSummaryTree'] == 'true';
-    final bool withPreviews = parameters['withPreviews'] == 'true';
+    final isSummaryTree = parameters['isSummaryTree'] == 'true';
+    final withPreviews = parameters['withPreviews'] == 'true';
     // If the "fullDetails" parameter is not provided, default to true.
-    final bool fullDetails = parameters['fullDetails'] != 'false';
+    final fullDetails = parameters['fullDetails'] != 'false';
 
     final Map<String, Object?>? result = _getRootWidgetTreeImpl(
       groupName: groupName,
@@ -2078,7 +2134,7 @@ mixin WidgetInspectorService {
       }
       final Object? value = node.value;
       if (value is Element) {
-        final RenderObject? renderObject = value.renderObject;
+        final RenderObject? renderObject = _renderObjectOrNull(value);
         if (renderObject is RenderParagraph) {
           additionalPropertiesJson['textPreview'] = renderObject.text.toPlainText();
         }
@@ -2093,8 +2149,9 @@ mixin WidgetInspectorService {
         subtreeDepth: 1000000,
         summaryTree: isSummaryTree,
         service: this,
-        addAdditionalPropertiesCallback:
-            shouldAddAdditionalProperties ? combinedAddAdditionalPropertiesCallback : null,
+        addAdditionalPropertiesCallback: shouldAddAdditionalProperties
+            ? combinedAddAdditionalPropertiesCallback
+            : null,
       ),
       fullDetails: fullDetails,
     );
@@ -2169,8 +2226,9 @@ mixin WidgetInspectorService {
     if (object is! Element && object is! RenderObject) {
       return null;
     }
-    final RenderObject? renderObject =
-        object is Element ? object.renderObject : (object as RenderObject?);
+    final RenderObject? renderObject = object is Element
+        ? _renderObjectOrNull(object)
+        : (object as RenderObject?);
     if (renderObject == null || !renderObject.attached) {
       return null;
     }
@@ -2229,95 +2287,97 @@ mixin WidgetInspectorService {
         summaryTree: true,
         subtreeDepth: subtreeDepth,
         service: this,
-        addAdditionalPropertiesCallback: (
-          DiagnosticsNode node,
-          InspectorSerializationDelegate delegate,
-        ) {
-          final Object? value = node.value;
-          final RenderObject? renderObject = value is Element ? value.renderObject : null;
-          if (renderObject == null) {
-            return const <String, Object>{};
-          }
-
-          final DiagnosticsSerializationDelegate renderObjectSerializationDelegate = delegate
-              .copyWith(subtreeDepth: 0, includeProperties: true, expandPropertyValues: false);
-          final Map<String, Object> additionalJson = <String, Object>{
-            // Only include renderObject properties separately if this value is not already the renderObject.
-            // Only include if we are expanding property values to mitigate the risk of infinite loops if
-            // RenderObjects have properties that are Element objects.
-            if (value is! RenderObject && delegate.expandPropertyValues)
-              'renderObject': renderObject.toDiagnosticsNode().toJsonMap(
-                renderObjectSerializationDelegate,
-              ),
-          };
-
-          final RenderObject? renderParent = renderObject.parent;
-          if (renderParent != null && delegate.subtreeDepth > 0 && delegate.expandPropertyValues) {
-            final Object? parentCreator = renderParent.debugCreator;
-            if (parentCreator is DebugCreator) {
-              additionalJson['parentRenderElement'] = parentCreator.element
-                  .toDiagnosticsNode()
-                  .toJsonMap(delegate.copyWith(subtreeDepth: 0, includeProperties: true));
-              // TODO(jacobr): also describe the path back up the tree to
-              // the RenderParentElement from the current element. It
-              // could be a surprising distance up the tree if a lot of
-              // elements don't have their own RenderObjects.
-            }
-          }
-
-          try {
-            if (!renderObject.debugNeedsLayout) {
-              // ignore: invalid_use_of_protected_member
-              final Constraints constraints = renderObject.constraints;
-              final Map<String, Object> constraintsProperty = <String, Object>{
-                'type': constraints.runtimeType.toString(),
-                'description': constraints.toString(),
-              };
-              if (constraints is BoxConstraints) {
-                constraintsProperty.addAll(<String, Object>{
-                  'minWidth': constraints.minWidth.toString(),
-                  'minHeight': constraints.minHeight.toString(),
-                  'maxWidth': constraints.maxWidth.toString(),
-                  'maxHeight': constraints.maxHeight.toString(),
-                });
+        addAdditionalPropertiesCallback:
+            (DiagnosticsNode node, InspectorSerializationDelegate delegate) {
+              final Object? value = node.value;
+              final RenderObject? renderObject = value is Element
+                  ? _renderObjectOrNull(value)
+                  : null;
+              if (renderObject == null) {
+                return const <String, Object>{};
               }
-              additionalJson['constraints'] = constraintsProperty;
-            }
-          } catch (e) {
-            // Constraints are sometimes unavailable even though
-            // debugNeedsLayout is false.
-          }
 
-          try {
-            if (renderObject is RenderBox) {
-              additionalJson['isBox'] = true;
-              additionalJson['size'] = <String, Object>{
-                'width': renderObject.size.width.toString(),
-                'height': renderObject.size.height.toString(),
+              final DiagnosticsSerializationDelegate renderObjectSerializationDelegate = delegate
+                  .copyWith(subtreeDepth: 0, includeProperties: true, expandPropertyValues: false);
+              final additionalJson = <String, Object>{
+                // Only include renderObject properties separately if this value is not already the renderObject.
+                // Only include if we are expanding property values to mitigate the risk of infinite loops if
+                // RenderObjects have properties that are Element objects.
+                if (value is! RenderObject && delegate.expandPropertyValues)
+                  'renderObject': renderObject.toDiagnosticsNode().toJsonMap(
+                    renderObjectSerializationDelegate,
+                  ),
               };
 
-              final ParentData? parentData = renderObject.parentData;
-              if (parentData is FlexParentData) {
-                additionalJson['flexFactor'] = parentData.flex!;
-                additionalJson['flexFit'] = (parentData.fit ?? FlexFit.tight).name;
-              } else if (parentData is BoxParentData) {
-                final Offset offset = parentData.offset;
-                additionalJson['parentData'] = <String, Object>{
-                  'offsetX': offset.dx.toString(),
-                  'offsetY': offset.dy.toString(),
-                };
+              final RenderObject? renderParent = renderObject.parent;
+              if (renderParent != null &&
+                  delegate.subtreeDepth > 0 &&
+                  delegate.expandPropertyValues) {
+                final Object? parentCreator = renderParent.debugCreator;
+                if (parentCreator is DebugCreator) {
+                  additionalJson['parentRenderElement'] = parentCreator.element
+                      .toDiagnosticsNode()
+                      .toJsonMap(delegate.copyWith(subtreeDepth: 0, includeProperties: true));
+                  // TODO(jacobr): also describe the path back up the tree to
+                  // the RenderParentElement from the current element. It
+                  // could be a surprising distance up the tree if a lot of
+                  // elements don't have their own RenderObjects.
+                }
               }
-            } else if (renderObject is RenderView) {
-              additionalJson['size'] = <String, Object>{
-                'width': renderObject.size.width.toString(),
-                'height': renderObject.size.height.toString(),
-              };
-            }
-          } catch (e) {
-            // Not laid out yet.
-          }
-          return additionalJson;
-        },
+
+              try {
+                if (!renderObject.debugNeedsLayout) {
+                  // ignore: invalid_use_of_protected_member
+                  final Constraints constraints = renderObject.constraints;
+                  final constraintsProperty = <String, Object>{
+                    'type': constraints.runtimeType.toString(),
+                    'description': constraints.toString(),
+                  };
+                  if (constraints is BoxConstraints) {
+                    constraintsProperty.addAll(<String, Object>{
+                      'minWidth': constraints.minWidth.toString(),
+                      'minHeight': constraints.minHeight.toString(),
+                      'maxWidth': constraints.maxWidth.toString(),
+                      'maxHeight': constraints.maxHeight.toString(),
+                    });
+                  }
+                  additionalJson['constraints'] = constraintsProperty;
+                }
+              } catch (e) {
+                // Constraints are sometimes unavailable even though
+                // debugNeedsLayout is false.
+              }
+
+              try {
+                if (renderObject is RenderBox) {
+                  additionalJson['isBox'] = true;
+                  additionalJson['size'] = <String, Object>{
+                    'width': renderObject.size.width.toString(),
+                    'height': renderObject.size.height.toString(),
+                  };
+
+                  final ParentData? parentData = renderObject.parentData;
+                  if (parentData is FlexParentData) {
+                    additionalJson['flexFactor'] = parentData.flex ?? 0;
+                    additionalJson['flexFit'] = (parentData.fit ?? FlexFit.tight).name;
+                  } else if (parentData is BoxParentData) {
+                    final Offset offset = parentData.offset;
+                    additionalJson['parentData'] = <String, Object>{
+                      'offsetX': offset.dx.toString(),
+                      'offsetY': offset.dy.toString(),
+                    };
+                  }
+                } else if (renderObject is RenderView) {
+                  additionalJson['size'] = <String, Object>{
+                    'width': renderObject.size.width.toString(),
+                    'height': renderObject.size.height.toString(),
+                  };
+                }
+              } catch (e) {
+                // Not laid out yet.
+              }
+              return additionalJson;
+            },
       ),
     );
     return Future<Map<String, dynamic>>.value(<String, dynamic>{'result': result});
@@ -2328,9 +2388,9 @@ mixin WidgetInspectorService {
     final String parameter = parameters['flexFit']!;
     final FlexFit flexFit = _toEnumEntry<FlexFit>(FlexFit.values, parameter);
     final Object? object = toObject(id);
-    bool succeed = false;
+    var succeed = false;
     if (object != null && object is Element) {
-      final RenderObject? render = object.renderObject;
+      final RenderObject? render = _renderObjectOrNull(object);
       final ParentData? parentData = render?.parentData;
       if (parentData is FlexParentData) {
         parentData.fit = flexFit;
@@ -2346,9 +2406,9 @@ mixin WidgetInspectorService {
     final String flexFactor = parameters['flexFactor']!;
     final int? factor = flexFactor == 'null' ? null : int.parse(flexFactor);
     final dynamic object = toObject(id);
-    bool succeed = false;
+    var succeed = false;
     if (object != null && object is Element) {
-      final RenderObject? render = object.renderObject;
+      final RenderObject? render = _renderObjectOrNull(object);
       final ParentData? parentData = render?.parentData;
       if (parentData is FlexParentData) {
         parentData.flex = factor;
@@ -2370,9 +2430,9 @@ mixin WidgetInspectorService {
       parameters['crossAxisAlignment']!,
     );
     final Object? object = toObject(id);
-    bool succeed = false;
+    var succeed = false;
     if (object != null && object is Element) {
-      final RenderObject? render = object.renderObject;
+      final RenderObject? render = _renderObjectOrNull(object);
       if (render is RenderFlex) {
         render.mainAxisAlignment = mainAxisAlignment;
         render.crossAxisAlignment = crossAxisAlignment;
@@ -2385,7 +2445,7 @@ mixin WidgetInspectorService {
   }
 
   T _toEnumEntry<T>(List<T> enumEntries, String name) {
-    for (final T entry in enumEntries) {
+    for (final entry in enumEntries) {
       if (entry.toString() == name) {
         return entry;
       }
@@ -2401,7 +2461,7 @@ mixin WidgetInspectorService {
   }
 
   DiagnosticsNode? _getSelectedWidgetDiagnosticsNode(String? previousSelectionId) {
-    final DiagnosticsNode? previousSelection = toObject(previousSelectionId) as DiagnosticsNode?;
+    final previousSelection = toObject(previousSelectionId) as DiagnosticsNode?;
     final Element? current = selection.currentElement;
     return current == previousSelection?.value ? previousSelection : current?.toDiagnosticsNode();
   }
@@ -2417,15 +2477,25 @@ mixin WidgetInspectorService {
     return _safeJsonEncode(_getSelectedSummaryWidget(null, groupName));
   }
 
-  _Location? _getSelectedSummaryWidgetLocation(String? previousSelectionId) {
-    return _getCreationLocation(_getSelectedSummaryDiagnosticsNode(previousSelectionId)?.value);
+  /// Returns the creation location of the currently selected widget.
+  ///
+  /// If [restrictToSummaryTree] is true and the currently selected widget is
+  /// not in the summary tree (i.e. not created by the current project), this
+  /// method will instead return the location of its nearest ancestor widget
+  /// that is in the summary tree.
+  developer.CreationLocation? _getSelectedWidgetLocation({bool restrictToSummaryTree = false}) {
+    final DiagnosticsNode? selectedNode = restrictToSummaryTree
+        ? _getSelectedSummaryDiagnosticsNode(null)
+        : _getSelectedWidgetDiagnosticsNode(null);
+
+    return _getCreationLocation(selectedNode?.value);
   }
 
   DiagnosticsNode? _getSelectedSummaryDiagnosticsNode(String? previousSelectionId) {
     if (!isWidgetCreationTracked()) {
       return _getSelectedWidgetDiagnosticsNode(previousSelectionId);
     }
-    final DiagnosticsNode? previousSelection = toObject(previousSelectionId) as DiagnosticsNode?;
+    final previousSelection = toObject(previousSelectionId) as DiagnosticsNode?;
     Element? current = selection.currentElement;
     if (current != null && !_isValueCreatedByLocalProject(current)) {
       Element? firstLocal;
@@ -2451,7 +2521,7 @@ mixin WidgetInspectorService {
   ///
   /// {@macro flutter.widgets.WidgetInspectorService.getChildrenSummaryTree}
   bool isWidgetCreationTracked() {
-    _widgetCreationTracked ??= const _WidgetForTypeTests() is _HasCreationLocation;
+    _widgetCreationTracked ??= (developer.CreationLocation.of(const _WidgetForTypeTests()) != null);
     return _widgetCreationTracked!;
   }
 
@@ -2553,6 +2623,12 @@ mixin WidgetInspectorService {
     _clearStats();
     _resetErrorCount();
   }
+
+  /// Safely get the render object of an [Element].
+  ///
+  /// If the element is not yet mounted, the result will be null.
+  RenderObject? _renderObjectOrNull(Element element) =>
+      element.mounted ? element.renderObject : null;
 }
 
 /// Accumulator for a count associated with a specific source location.
@@ -2568,7 +2644,7 @@ class _LocationCount {
   /// Whether the location is local to the current project.
   final bool local;
 
-  final _Location location;
+  final developer.CreationLocation location;
 
   int get count => _count;
   int _count = 0;
@@ -2620,11 +2696,7 @@ class _ElementLocationStatsTracker {
   /// the creation location is local to the current project.
   void add(Element element) {
     final Object widget = element.widget;
-    if (widget is! _HasCreationLocation) {
-      return;
-    }
-    final _HasCreationLocation creationLocationSource = widget;
-    final _Location? location = creationLocationSource._location;
+    final developer.CreationLocation? location = developer.CreationLocation.of(widget);
     if (location == null) {
       return;
     }
@@ -2680,14 +2752,14 @@ class _ElementLocationStatsTracker {
   /// Exports the current counts and then resets the stats to prepare to track
   /// the next frame of data.
   Map<String, dynamic> exportToJson(Duration startTime, {required int frameNumber}) {
-    final List<int> events = List<int>.filled(active.length * 2, 0);
-    int j = 0;
+    final events = List<int>.filled(active.length * 2, 0);
+    var j = 0;
     for (final _LocationCount stat in active) {
       events[j++] = stat.id;
       events[j++] = stat.count;
     }
 
-    final Map<String, dynamic> json = <String, dynamic>{
+    final json = <String, dynamic>{
       'startTime': startTime.inMicroseconds,
       'frameNumber': frameNumber,
       'events': events,
@@ -2696,9 +2768,9 @@ class _ElementLocationStatsTracker {
     // Encode the new locations using the older encoding.
     if (newLocations.isNotEmpty) {
       // Add all newly used location ids to the JSON.
-      final Map<String, List<int>> locationsJson = <String, List<int>>{};
+      final locationsJson = <String, List<int>>{};
       for (final _LocationCount entry in newLocations) {
-        final _Location location = entry.location;
+        final developer.CreationLocation location = entry.location;
         final List<int> jsonForFile = locationsJson.putIfAbsent(location.file, () => <int>[]);
         jsonForFile
           ..add(entry.id)
@@ -2710,10 +2782,9 @@ class _ElementLocationStatsTracker {
 
     // Encode the new locations using the newer encoding (as of v2.4.0).
     if (newLocations.isNotEmpty) {
-      final Map<String, Map<String, List<Object?>>> fileLocationsMap =
-          <String, Map<String, List<Object?>>>{};
+      final fileLocationsMap = <String, Map<String, List<Object?>>>{};
       for (final _LocationCount entry in newLocations) {
-        final _Location location = entry.location;
+        final developer.CreationLocation location = entry.location;
         final Map<String, List<Object?>> locations = fileLocationsMap.putIfAbsent(
           location.file,
           () => <String, List<Object?>>{
@@ -2750,8 +2821,7 @@ class _WidgetForTypeTests extends Widget {
 /// Select a location on your device or emulator and view what widgets and
 /// render object that best matches the location. An outline of the selected
 /// widget and terse summary information is shown on device with detailed
-/// information is shown in the observatory or in IntelliJ when using the
-/// Flutter Plugin.
+/// information is shown in Flutter DevTools.
 ///
 /// The inspector has a select mode and a view mode.
 ///
@@ -2772,6 +2842,7 @@ class WidgetInspector extends StatefulWidget {
   const WidgetInspector({
     super.key,
     required this.child,
+    required this.tapBehaviorButtonBuilder,
     required this.exitWidgetSelectionButtonBuilder,
     required this.moveExitWidgetSelectionButtonBuilder,
   });
@@ -2794,6 +2865,15 @@ class WidgetInspector extends StatefulWidget {
   /// The button UI should respond to the `leftAligned` argument.
   final MoveExitWidgetSelectionButtonBuilder? moveExitWidgetSelectionButtonBuilder;
 
+  /// A builder that is called to create the button that changes the default tap
+  /// behavior when Select Widget mode is enabled.
+  ///
+  /// The `onPressed` callback passed as an argument to the builder should be
+  /// hooked up to the returned widget.
+  ///
+  /// The button UI should respond to the `selectionOnTapEnabled` argument.
+  final TapBehaviorButtonBuilder? tapBehaviorButtonBuilder;
+
   @override
   State<WidgetInspector> createState() => _WidgetInspectorState();
 }
@@ -2813,6 +2893,11 @@ class _WidgetInspectorState extends State<WidgetInspector> with WidgetsBindingOb
   /// as selecting the edge of the bounding box.
   static const double _edgeHitMargin = 2.0;
 
+  ValueNotifier<bool> get _selectionOnTapEnabled =>
+      WidgetsBinding.instance.debugWidgetInspectorSelectionOnTapEnabled;
+
+  bool get _isSelectModeWithSelectionOnTapEnabled => isSelectMode && _selectionOnTapEnabled.value;
+
   @override
   void initState() {
     super.initState();
@@ -2821,6 +2906,7 @@ class _WidgetInspectorState extends State<WidgetInspector> with WidgetsBindingOb
     WidgetsBinding.instance.debugShowWidgetInspectorOverrideNotifier.addListener(
       _selectionInformationChanged,
     );
+    _selectionOnTapEnabled.addListener(_selectionInformationChanged);
     selection = WidgetInspectorService.instance.selection;
     isSelectMode = WidgetsBinding.instance.debugShowWidgetInspectorOverride;
   }
@@ -2831,6 +2917,7 @@ class _WidgetInspectorState extends State<WidgetInspector> with WidgetsBindingOb
     WidgetsBinding.instance.debugShowWidgetInspectorOverrideNotifier.removeListener(
       _selectionInformationChanged,
     );
+    _selectionOnTapEnabled.removeListener(_selectionInformationChanged);
     super.dispose();
   }
 
@@ -2846,7 +2933,7 @@ class _WidgetInspectorState extends State<WidgetInspector> with WidgetsBindingOb
     RenderObject object,
     Matrix4 transform,
   ) {
-    bool hit = false;
+    var hit = false;
     final Matrix4? inverse = Matrix4.tryInvert(transform);
     if (inverse == null) {
       // We cannot invert the transform. That means the object doesn't appear on
@@ -2862,7 +2949,7 @@ class _WidgetInspectorState extends State<WidgetInspector> with WidgetsBindingOb
           diagnostics.value is! RenderObject) {
         continue;
       }
-      final RenderObject child = diagnostics.value! as RenderObject;
+      final child = diagnostics.value! as RenderObject;
       final Rect? paintClip = object.describeApproximatePaintClip(child);
       if (paintClip != null && !paintClip.contains(localPosition)) {
         continue;
@@ -2899,8 +2986,8 @@ class _WidgetInspectorState extends State<WidgetInspector> with WidgetsBindingOb
   /// on the edge of a render object's bounding box and to matches found by
   /// [RenderBox.hitTest].
   List<RenderObject> hitTest(Offset position, RenderObject root) {
-    final List<RenderObject> regularHits = <RenderObject>[];
-    final List<RenderObject> edgeHits = <RenderObject>[];
+    final regularHits = <RenderObject>[];
+    final edgeHits = <RenderObject>[];
 
     _hitTestHelper(regularHits, edgeHits, position, root, root.getTransformTo(null));
     // Order matches by the size of the hit area.
@@ -2910,21 +2997,21 @@ class _WidgetInspectorState extends State<WidgetInspector> with WidgetsBindingOb
     }
 
     regularHits.sort((RenderObject a, RenderObject b) => area(a).compareTo(area(b)));
-    final Set<RenderObject> hits = <RenderObject>{...edgeHits, ...regularHits};
+    final hits = <RenderObject>{...edgeHits, ...regularHits};
     return hits.toList();
   }
 
   void _inspectAt(Offset position) {
-    if (!isSelectMode) {
+    if (!_isSelectModeWithSelectionOnTapEnabled) {
       return;
     }
 
-    final RenderIgnorePointer ignorePointer =
+    final ignorePointer =
         _ignorePointerKey.currentContext!.findRenderObject()! as RenderIgnorePointer;
     final RenderObject userRender = ignorePointer.child!;
     final List<RenderObject> selected = hitTest(position, userRender);
 
-    selection.candidates = selected;
+    selection.candidates = _filterInspectorHitCandidatesToModalRouteScope(selected);
   }
 
   void _handlePanDown(DragDownDetails event) {
@@ -2951,17 +3038,23 @@ class _WidgetInspectorState extends State<WidgetInspector> with WidgetsBindingOb
       selection.clear();
     } else {
       // Otherwise notify DevTools of the current selection.
-      WidgetInspectorService.instance._sendInspectEvent(selection.current);
+      WidgetInspectorService.instance._notifyToolsOfSelection(
+        selection.current,
+        restrictToProjectFiles: true,
+      );
     }
   }
 
   void _handleTap() {
-    if (!isSelectMode) {
+    if (!_isSelectModeWithSelectionOnTapEnabled) {
       return;
     }
     if (_lastPointerLocation != null) {
       _inspectAt(_lastPointerLocation!);
-      WidgetInspectorService.instance._sendInspectEvent(selection.current);
+      WidgetInspectorService.instance._notifyToolsOfSelection(
+        selection.current,
+        restrictToProjectFiles: true,
+      );
     }
   }
 
@@ -2979,17 +3072,200 @@ class _WidgetInspectorState extends State<WidgetInspector> with WidgetsBindingOb
           onPanUpdate: _handlePanUpdate,
           behavior: HitTestBehavior.opaque,
           excludeFromSemantics: true,
-          child: IgnorePointer(ignoring: isSelectMode, key: _ignorePointerKey, child: widget.child),
+          child: IgnorePointer(
+            ignoring: _isSelectModeWithSelectionOnTapEnabled,
+            key: _ignorePointerKey,
+            child: widget.child,
+          ),
         ),
-        _InspectorOverlay(selection: selection),
+        Positioned.fill(child: _InspectorOverlay(selection: selection)),
         if (isSelectMode && widget.exitWidgetSelectionButtonBuilder != null)
-          _ExitWidgetSelectionButtonGroup(
+          _WidgetInspectorButtonGroup(
+            tapBehaviorButtonBuilder: widget.tapBehaviorButtonBuilder,
             exitWidgetSelectionButtonBuilder: widget.exitWidgetSelectionButtonBuilder!,
             moveExitWidgetSelectionButtonBuilder: widget.moveExitWidgetSelectionButtonBuilder,
           ),
       ],
     );
   }
+}
+
+/// Enables the Flutter DevTools Widget Inspector for a [Widget] subtree.
+///
+/// The widget inspector is enabled by default, so this widget is only useful if
+/// it is a descendant of [DisableWidgetInspectorScope] in the widget tree.
+///
+/// See also:
+///
+///  * [DisableWidgetInspectorScope], the widget used to disable the inspector for a widget subtree.
+///  * [WidgetInspector], the widget used to provide inspector support for a widget subtree.
+class EnableWidgetInspectorScope extends ProxyWidget {
+  /// Enables the Flutter DevTools Widget Inspector for the [Widget] subtree rooted at [child].
+  const EnableWidgetInspectorScope({super.key, required super.child});
+
+  @override
+  Element createElement() => _EnableWidgetInspectorScopeProxyElement(this);
+}
+
+class _EnableWidgetInspectorScopeProxyElement extends ProxyElement {
+  _EnableWidgetInspectorScopeProxyElement(super.widget);
+
+  @override
+  void notifyClients(covariant ProxyWidget oldWidget) {
+    // Do nothing.
+  }
+}
+
+/// Disables the Flutter DevTools Widget Inspector for a [Widget] subtree.
+///
+/// This is useful for hiding implementation details of widgets in contexts where the additional
+/// information may be confusing to end users. For example, a widget previewer may display multiple
+/// previews of user defined widgets and decide to only display the user defined widgets in the
+/// inspector while hiding the scaffolding used to host the widgets in the previewer.
+///
+/// See also:
+///
+///  * [EnableWidgetInspectorScope], the widget used to enable the inspector for a widget subtree.
+///  * [WidgetInspector], the widget used to provide inspector support for a widget subtree.
+class DisableWidgetInspectorScope extends ProxyWidget {
+  /// Disables the Flutter DevTools Widget Inspector for the [Widget] subtree rooted at [child].
+  const DisableWidgetInspectorScope({super.key, required super.child});
+
+  @override
+  Element createElement() => _DisableWidgetInspectorScopeProxyElement(this);
+}
+
+class _DisableWidgetInspectorScopeProxyElement extends ProxyElement {
+  _DisableWidgetInspectorScopeProxyElement(super.widget);
+
+  @override
+  void notifyClients(covariant ProxyWidget oldWidget) {
+    // Do nothing.
+  }
+}
+
+/// Defines the visual and behavioral variants for an [InspectorButton].
+enum InspectorButtonVariant {
+  /// A standard button with a filled background and foreground icon.
+  filled,
+
+  /// A button that can be toggled on or off, visually representing its state.
+  ///
+  /// The [InspectorButton.toggledOn] property determines its current state.
+  toggle,
+
+  /// A button that displays only an icon, typically with a transparent background.
+  iconOnly,
+}
+
+/// An abstract base class for creating Material or Cupertino-styled inspector
+/// buttons.
+///
+/// Subclasses are responsible for implementing the design-specific rendering
+/// logic in the [build] method and providing design-specific colors via
+/// [foregroundColor] and [backgroundColor].
+abstract class InspectorButton extends StatelessWidget {
+  /// Creates an inspector button.
+  ///
+  /// This is the base constructor used by named constructors.
+  const InspectorButton({
+    super.key,
+    required this.onPressed,
+    required this.semanticsLabel,
+    required this.icon,
+    this.buttonKey,
+    required this.variant,
+    this.toggledOn,
+  });
+
+  /// Creates an inspector button with the [InspectorButtonVariant.filled] style.
+  ///
+  /// This button typically has a solid background color and a contrasting icon.
+  const InspectorButton.filled({
+    super.key,
+    required this.onPressed,
+    required this.semanticsLabel,
+    required this.icon,
+    this.buttonKey,
+  }) : variant = InspectorButtonVariant.filled,
+       toggledOn = null;
+
+  /// Creates an inspector button with the [InspectorButtonVariant.toggle] style.
+  ///
+  /// This button can be in an "on" or "off" state, visually indicated.
+  /// The [toggledOn] parameter defaults to `true`.
+  const InspectorButton.toggle({
+    super.key,
+    required this.onPressed,
+    required this.semanticsLabel,
+    required this.icon,
+    bool this.toggledOn = true,
+  }) : buttonKey = null,
+       variant = InspectorButtonVariant.toggle;
+
+  /// Creates an inspector button with the [InspectorButtonVariant.iconOnly] style.
+  ///
+  /// This button typically displays only an icon with a transparent background.
+  const InspectorButton.iconOnly({
+    super.key,
+    required this.onPressed,
+    required this.semanticsLabel,
+    required this.icon,
+  }) : buttonKey = null,
+       variant = InspectorButtonVariant.iconOnly,
+       toggledOn = null;
+
+  /// The callback that is called when the button is tapped.
+  final VoidCallback onPressed;
+
+  /// The semantic label for the button, used for accessibility.
+  final String semanticsLabel;
+
+  /// The icon to display within the button.
+  final IconData icon;
+
+  /// An optional key to identify the button widget.
+  final GlobalKey? buttonKey;
+
+  /// The visual and behavioral variant of the button.
+  ///
+  /// See [InspectorButtonVariant] for available styles.
+  final InspectorButtonVariant variant;
+
+  /// For [InspectorButtonVariant.toggle] buttons, this determines if the button
+  /// is currently in the "on" (true) or "off" (false) state.
+  final bool? toggledOn;
+
+  /// The standard height and width for the button.
+  static const double buttonSize = 32.0;
+
+  /// The standard size for the icon when it's not the only element (e.g., in filled or toggle buttons).
+  ///
+  /// For [InspectorButtonVariant.iconOnly], the icon typically takes up the full [buttonSize].
+  static const double buttonIconSize = 18.0;
+
+  /// Gets the appropriate icon size based on the button's [variant].
+  ///
+  /// Returns [buttonSize] if the variant is [InspectorButtonVariant.iconOnly],
+  /// otherwise returns [buttonIconSize].
+  double get iconSizeForVariant {
+    switch (variant) {
+      case InspectorButtonVariant.iconOnly:
+        return buttonSize;
+      case InspectorButtonVariant.filled:
+      case InspectorButtonVariant.toggle:
+        return buttonIconSize;
+    }
+  }
+
+  /// Provides the appropriate foreground color for the button's icon.
+  Color foregroundColor(BuildContext context);
+
+  /// Provides the appropriate background color for the button.
+  Color backgroundColor(BuildContext context);
+
+  @override
+  Widget build(BuildContext context);
 }
 
 /// Mutable selection state of the inspector.
@@ -3027,6 +3303,18 @@ class InspectorSelection with ChangeNotifier {
     _computeCurrent();
   }
 
+  /// Clears [candidates] without changing [current] or [currentElement].
+  ///
+  /// Used when the selection is updated from DevTools or another tool so stale
+  /// on-device hit-test candidates are not drawn on the overlay.
+  void clearCandidates() {
+    if (_candidates.isEmpty) {
+      return;
+    }
+    _candidates = <RenderObject>[];
+    _index = 0;
+  }
+
   /// Selected render object typically from the [candidates] list.
   ///
   /// Setting [candidates] or calling [clear] resets the selection.
@@ -3038,7 +3326,7 @@ class InspectorSelection with ChangeNotifier {
   set current(RenderObject? value) {
     if (_current != value) {
       _current = value;
-      _currentElement = (value?.debugCreator as DebugCreator?)?.element;
+      _currentElement = _elementForRenderObject(value);
       notifyListeners();
     }
   }
@@ -3101,7 +3389,7 @@ class _InspectorOverlay extends LeafRenderObjectWidget {
 }
 
 class _RenderInspectorOverlay extends RenderBox {
-  _RenderInspectorOverlay({required InspectorSelection selection}) : _selection = selection;
+  _RenderInspectorOverlay({required this._selection});
 
   InspectorSelection get selection => _selection;
   InspectorSelection _selection;
@@ -3198,6 +3486,82 @@ const Color _kTooltipBackgroundColor = Color.fromARGB(230, 60, 60, 60);
 const Color _kHighlightedRenderObjectFillColor = Color.fromARGB(128, 128, 128, 255);
 const Color _kHighlightedRenderObjectBorderColor = Color.fromARGB(128, 64, 64, 128);
 
+Element? _elementForRenderObject(RenderObject? object) {
+  final Object? creator = object?.debugCreator;
+  if (creator is DebugCreator) {
+    return creator.element;
+  }
+  return null;
+}
+
+ModalRoute<Object?>? _modalRouteForRenderObject(RenderObject? object) {
+  final Element? element = _elementForRenderObject(object);
+  if (element == null) {
+    return null;
+  }
+  return ModalRoute.of<Object?>(element);
+}
+
+double _inspectorHitArea(RenderObject object) {
+  final Size size = object.semanticBounds.size;
+  return size.width * size.height;
+}
+
+ModalRoute<Object?>? _inspectorScopeRouteForHits(List<RenderObject> hits) {
+  for (final hit in hits) {
+    final ModalRoute<Object?>? route = _modalRouteForRenderObject(hit);
+    if (route?.isCurrent ?? false) {
+      return route;
+    }
+  }
+
+  // When multiple modal routes are hit (e.g. scaffold behind a bottom sheet),
+  // prefer the route for the most specific (smallest) target.
+  RenderObject? smallestHit;
+  double smallestArea = double.infinity;
+  for (final hit in hits) {
+    final ModalRoute<Object?>? route = _modalRouteForRenderObject(hit);
+    if (route == null) {
+      continue;
+    }
+    final double area = _inspectorHitArea(hit);
+    if (area < smallestArea) {
+      smallestArea = area;
+      smallestHit = hit;
+    }
+  }
+  if (smallestHit != null) {
+    return _modalRouteForRenderObject(smallestHit);
+  }
+
+  return _modalRouteForRenderObject(hits.first);
+}
+
+List<RenderObject> _filterInspectorHitCandidatesToModalRouteScope(List<RenderObject> hits) {
+  if (hits.isEmpty) {
+    return hits;
+  }
+
+  // Ignore widgets that belong to offstage modal routes.
+  final List<RenderObject> onstageHits = hits.where((RenderObject hit) {
+    final ModalRoute<Object?>? route = _modalRouteForRenderObject(hit);
+    return route == null || !route.offstage;
+  }).toList();
+  if (onstageHits.isEmpty) {
+    return onstageHits;
+  }
+
+  final ModalRoute<Object?>? scopeRoute = _inspectorScopeRouteForHits(onstageHits);
+  final List<RenderObject> scopedHits = onstageHits
+      .where((RenderObject hit) => identical(_modalRouteForRenderObject(hit), scopeRoute))
+      .toList();
+
+  scopedHits.sort(
+    (RenderObject a, RenderObject b) => _inspectorHitArea(a).compareTo(_inspectorHitArea(b)),
+  );
+  return scopedHits;
+}
+
 /// A layer that outlines the selected [RenderObject] and candidate render
 /// objects that also match the last pointer location.
 ///
@@ -3210,7 +3574,7 @@ class _InspectorOverlayLayer extends Layer {
     required this.selection,
     required this.rootRenderObject,
   }) {
-    bool inDebugMode = false;
+    var inDebugMode = false;
     assert(() {
       inDebugMode = true;
       return true;
@@ -3266,21 +3630,22 @@ class _InspectorOverlayLayer extends Layer {
       return;
     }
 
-    final List<_TransformedRect> candidates = <_TransformedRect>[];
+    final candidates = <_TransformedRect>[];
     for (final RenderObject candidate in selection.candidates) {
       if (candidate == selected ||
           !candidate.attached ||
-          !_isInInspectorRenderObjectTree(candidate)) {
+          !_isInInspectorRenderObjectTree(candidate) ||
+          !identical(_modalRouteForRenderObject(candidate), _modalRouteForRenderObject(selected))) {
         continue;
       }
       candidates.add(_TransformedRect(candidate, rootRenderObject));
     }
-    final _TransformedRect selectedRect = _TransformedRect(selected, rootRenderObject);
+    final selectedRect = _TransformedRect(selected, rootRenderObject);
     final String widgetName = selection.currentElement!.toStringShort();
     final String width = selectedRect.rect.width.toStringAsFixed(1);
     final String height = selectedRect.rect.height.toStringAsFixed(1);
 
-    final _InspectorOverlayRenderState state = _InspectorOverlayRenderState(
+    final state = _InspectorOverlayRenderState(
       overlayRect: overlayRect,
       selected: selectedRect,
       tooltip: '$widgetName ($width x $height)',
@@ -3297,23 +3662,21 @@ class _InspectorOverlayLayer extends Layer {
   }
 
   ui.Picture _buildPicture(_InspectorOverlayRenderState state) {
-    final ui.PictureRecorder recorder = ui.PictureRecorder();
-    final Canvas canvas = Canvas(recorder, state.overlayRect);
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder, state.overlayRect);
     final Size size = state.overlayRect.size;
     // The overlay rect could have an offset if the widget inspector does
     // not take all the screen.
     canvas.translate(state.overlayRect.left, state.overlayRect.top);
 
-    final Paint fillPaint =
-        Paint()
-          ..style = PaintingStyle.fill
-          ..color = _kHighlightedRenderObjectFillColor;
+    final fillPaint = Paint()
+      ..style = PaintingStyle.fill
+      ..color = _kHighlightedRenderObjectFillColor;
 
-    final Paint borderPaint =
-        Paint()
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.0
-          ..color = _kHighlightedRenderObjectBorderColor;
+    final borderPaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.0
+      ..color = _kHighlightedRenderObjectBorderColor;
 
     // Highlight the selected renderObject.
     final Rect selectedPaintRect = state.selected.rect.deflate(0.5);
@@ -3340,9 +3703,9 @@ class _InspectorOverlayLayer extends Layer {
       state.selected.rect,
     );
     if (!targetRect.hasNaN) {
-      final Offset target = Offset(targetRect.left, targetRect.center.dy);
-      const double offsetFromWidget = 9.0;
-      final double verticalOffset = (targetRect.height) / 2 + offsetFromWidget;
+      final target = Offset(targetRect.left, targetRect.center.dy);
+      const offsetFromWidget = 9.0;
+      final double verticalOffset = targetRect.height / 2 + offsetFromWidget;
 
       _paintDescription(
         canvas,
@@ -3370,17 +3733,16 @@ class _InspectorOverlayLayer extends Layer {
   ) {
     canvas.save();
     final double maxWidth = math.max(size.width - 2 * (_kScreenEdgeMargin + _kTooltipPadding), 0);
-    final TextSpan? textSpan = _textPainter?.text as TextSpan?;
+    final textSpan = _textPainter?.text as TextSpan?;
     if (_textPainter == null || textSpan!.text != message || _textPainterMaxWidth != maxWidth) {
       _textPainterMaxWidth = maxWidth;
       _textPainter?.dispose();
-      _textPainter =
-          TextPainter()
-            ..maxLines = _kMaxTooltipLines
-            ..ellipsis = '...'
-            ..text = TextSpan(style: _messageStyle, text: message)
-            ..textDirection = textDirection
-            ..layout(maxWidth: maxWidth);
+      _textPainter = TextPainter()
+        ..maxLines = _kMaxTooltipLines
+        ..ellipsis = '...'
+        ..text = TextSpan(style: _messageStyle, text: message)
+        ..textDirection = textDirection
+        ..layout(maxWidth: maxWidth);
     }
 
     final Size tooltipSize =
@@ -3393,10 +3755,9 @@ class _InspectorOverlayLayer extends Layer {
       preferBelow: false,
     );
 
-    final Paint tooltipBackground =
-        Paint()
-          ..style = PaintingStyle.fill
-          ..color = _kTooltipBackgroundColor;
+    final tooltipBackground = Paint()
+      ..style = PaintingStyle.fill
+      ..color = _kTooltipBackgroundColor;
     canvas.drawRect(
       Rect.fromPoints(tipOffset, tipOffset.translate(tooltipSize.width, tooltipSize.height)),
       tooltipBackground,
@@ -3411,7 +3772,7 @@ class _InspectorOverlayLayer extends Layer {
     const double wedgeSize = _kTooltipPadding * 2;
     double wedgeX = math.max(tipOffset.dx, target.dx) + wedgeSize * 2;
     wedgeX = math.min(wedgeX, tipOffset.dx + tooltipSize.width - wedgeSize * 2);
-    final List<Offset> wedge = <Offset>[
+    final wedge = <Offset>[
       Offset(wedgeX - wedgeSize, wedgeY),
       Offset(wedgeX + wedgeSize, wedgeY),
       Offset(wedgeX, wedgeY + (tooltipBelow ? -wedgeSize : wedgeSize)),
@@ -3459,22 +3820,24 @@ const double _kOffScreenMargin = 1.0;
 
 const TextStyle _messageStyle = TextStyle(color: Color(0xFFFFFFFF), fontSize: 10.0, height: 1.2);
 
-class _ExitWidgetSelectionButtonGroup extends StatefulWidget {
-  const _ExitWidgetSelectionButtonGroup({
+class _WidgetInspectorButtonGroup extends StatefulWidget {
+  const _WidgetInspectorButtonGroup({
     required this.exitWidgetSelectionButtonBuilder,
     required this.moveExitWidgetSelectionButtonBuilder,
+    required this.tapBehaviorButtonBuilder,
   });
 
   final ExitWidgetSelectionButtonBuilder exitWidgetSelectionButtonBuilder;
   final MoveExitWidgetSelectionButtonBuilder? moveExitWidgetSelectionButtonBuilder;
+  final TapBehaviorButtonBuilder? tapBehaviorButtonBuilder;
 
   @override
-  State<_ExitWidgetSelectionButtonGroup> createState() => _ExitWidgetSelectionButtonGroupState();
+  State<_WidgetInspectorButtonGroup> createState() => _WidgetInspectorButtonGroupState();
 }
 
-class _ExitWidgetSelectionButtonGroupState extends State<_ExitWidgetSelectionButtonGroup> {
-  static const double _kExitWidgetSelectionButtonPadding = 4.0;
+class _WidgetInspectorButtonGroupState extends State<_WidgetInspectorButtonGroup> {
   static const double _kExitWidgetSelectionButtonMargin = 10.0;
+  static const bool _defaultSelectionOnTapEnabled = true;
 
   final GlobalKey _exitWidgetSelectionButtonKey = GlobalKey(
     debugLabel: 'Exit Widget Selection button',
@@ -3482,33 +3845,90 @@ class _ExitWidgetSelectionButtonGroupState extends State<_ExitWidgetSelectionBut
 
   String? _tooltipMessage;
 
-  bool _leftAligned = true;
+  /// Indicates whether the button is using the default alignment based on text direction.
+  ///
+  /// For LTR, the default alignment is on the left.
+  /// For RTL, the default alignment is on the right.
+  bool _usesDefaultAlignment = true;
+
+  ValueNotifier<bool> get _selectionOnTapEnabled =>
+      WidgetsBinding.instance.debugWidgetInspectorSelectionOnTapEnabled;
+
+  Widget? get _moveExitWidgetSelectionButton {
+    final MoveExitWidgetSelectionButtonBuilder? buttonBuilder =
+        widget.moveExitWidgetSelectionButtonBuilder;
+    if (buttonBuilder == null) {
+      return null;
+    }
+
+    final TextDirection textDirection = Directionality.of(context);
+
+    final buttonLabel =
+        'Move to the ${_usesDefaultAlignment == (textDirection == TextDirection.ltr) ? 'right' : 'left'}';
+
+    return _WidgetInspectorButton(
+      button: buttonBuilder(
+        context,
+        onPressed: () {
+          _changeButtonGroupAlignment();
+          _onTooltipHidden();
+        },
+        semanticsLabel: buttonLabel,
+        usesDefaultAlignment: _usesDefaultAlignment,
+      ),
+      onTooltipVisible: () {
+        _changeTooltipMessage(buttonLabel);
+      },
+      onTooltipHidden: _onTooltipHidden,
+    );
+  }
+
+  Widget get _exitWidgetSelectionButton {
+    const buttonLabel = 'Exit Select Widget mode';
+    return _WidgetInspectorButton(
+      button: widget.exitWidgetSelectionButtonBuilder(
+        context,
+        onPressed: _exitWidgetSelectionMode,
+        semanticsLabel: buttonLabel,
+        key: _exitWidgetSelectionButtonKey,
+      ),
+      onTooltipVisible: () {
+        _changeTooltipMessage(buttonLabel);
+      },
+      onTooltipHidden: _onTooltipHidden,
+    );
+  }
+
+  Widget? get _tapBehaviorButton {
+    final TapBehaviorButtonBuilder? buttonBuilder = widget.tapBehaviorButtonBuilder;
+    if (buttonBuilder == null) {
+      return null;
+    }
+
+    return _WidgetInspectorButton(
+      button: buttonBuilder(
+        context,
+        onPressed: _changeSelectionOnTapMode,
+        semanticsLabel: 'Change widget selection mode for taps',
+        selectionOnTapEnabled: _selectionOnTapEnabled.value,
+      ),
+      onTooltipVisible: _changeSelectionOnTapTooltip,
+      onTooltipHidden: _onTooltipHidden,
+    );
+  }
+
+  bool get _tooltipVisible => _tooltipMessage != null;
 
   @override
   Widget build(BuildContext context) {
-    final Widget? moveExitWidgetSelectionButton =
-        widget.moveExitWidgetSelectionButtonBuilder != null
-            ? Padding(
-              padding: EdgeInsets.only(
-                left: _leftAligned ? _kExitWidgetSelectionButtonPadding : 0.0,
-                right: _leftAligned ? 0.0 : _kExitWidgetSelectionButtonPadding,
-              ),
-              child: _TooltipGestureDetector(
-                button: widget.moveExitWidgetSelectionButtonBuilder!(
-                  context,
-                  onPressed: () {
-                    _changeButtonGroupAlignment();
-                    _onTooltipHidden();
-                  },
-                  isLeftAligned: _leftAligned,
-                ),
-                onTooltipVisible: () {
-                  _changeTooltipMessage('Move to the ${_leftAligned ? 'right' : 'left'}');
-                },
-                onTooltipHidden: _onTooltipHidden,
-              ),
-            )
-            : null;
+    final double bottomPadding = math.max(
+      _kExitWidgetSelectionButtonMargin,
+      MediaQuery.viewPaddingOf(context).bottom,
+    );
+
+    final Widget selectionModeButtons = Column(
+      children: <Widget>[?_tapBehaviorButton, _exitWidgetSelectionButton],
+    );
 
     final Widget buttonGroup = Stack(
       alignment: AlignmentDirectional.topCenter,
@@ -3517,47 +3937,57 @@ class _ExitWidgetSelectionButtonGroupState extends State<_ExitWidgetSelectionBut
           painter: _ExitWidgetSelectionTooltipPainter(
             tooltipMessage: _tooltipMessage,
             buttonKey: _exitWidgetSelectionButtonKey,
-            isLeftAligned: _leftAligned,
+            usesDefaultAlignment: _usesDefaultAlignment,
           ),
         ),
         Row(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          mainAxisAlignment: MainAxisAlignment.center,
           children: <Widget>[
-            if (!_leftAligned && moveExitWidgetSelectionButton != null)
-              moveExitWidgetSelectionButton,
-            _TooltipGestureDetector(
-              button: widget.exitWidgetSelectionButtonBuilder(
-                context,
-                onPressed: _exitWidgetSelectionMode,
-                key: _exitWidgetSelectionButtonKey,
-              ),
-              onTooltipVisible: () {
-                _changeTooltipMessage('Exit Select Widget mode');
-              },
-              onTooltipHidden: _onTooltipHidden,
-            ),
-            if (_leftAligned && moveExitWidgetSelectionButton != null)
-              moveExitWidgetSelectionButton,
+            if (_usesDefaultAlignment) selectionModeButtons,
+            ?_moveExitWidgetSelectionButton,
+            if (!_usesDefaultAlignment) selectionModeButtons,
           ],
         ),
       ],
     );
 
-    return Positioned(
-      left: _leftAligned ? _kExitWidgetSelectionButtonMargin : null,
-      right: _leftAligned ? null : _kExitWidgetSelectionButtonMargin,
-      bottom: _kExitWidgetSelectionButtonMargin,
+    return Positioned.directional(
+      textDirection: Directionality.of(context),
+      start: _usesDefaultAlignment ? _kExitWidgetSelectionButtonMargin : null,
+      end: _usesDefaultAlignment ? null : _kExitWidgetSelectionButtonMargin,
+      bottom: bottomPadding,
       child: buttonGroup,
     );
   }
 
   void _exitWidgetSelectionMode() {
     WidgetInspectorService.instance._changeWidgetSelectionMode(false);
+    // Reset to default selection on tap behavior on exit.
+    _changeSelectionOnTapMode(selectionOnTapEnabled: _defaultSelectionOnTapEnabled);
+  }
+
+  void _changeSelectionOnTapMode({bool? selectionOnTapEnabled}) {
+    final bool newValue = selectionOnTapEnabled ?? !_selectionOnTapEnabled.value;
+    _selectionOnTapEnabled.value = newValue;
+    WidgetInspectorService.instance.selection.clear();
+    if (_tooltipVisible) {
+      _changeSelectionOnTapTooltip();
+    }
+  }
+
+  void _changeSelectionOnTapTooltip() {
+    _changeTooltipMessage(
+      _selectionOnTapEnabled.value
+          ? 'Disable widget selection for taps'
+          : 'Enable widget selection for taps',
+    );
   }
 
   void _changeButtonGroupAlignment() {
     if (mounted) {
       setState(() {
-        _leftAligned = !_leftAligned;
+        _usesDefaultAlignment = !_usesDefaultAlignment;
       });
     }
   }
@@ -3575,8 +4005,8 @@ class _ExitWidgetSelectionButtonGroupState extends State<_ExitWidgetSelectionBut
   }
 }
 
-class _TooltipGestureDetector extends StatefulWidget {
-  const _TooltipGestureDetector({
+class _WidgetInspectorButton extends StatefulWidget {
+  const _WidgetInspectorButton({
     required this.button,
     required this.onTooltipVisible,
     required this.onTooltipHidden,
@@ -3590,10 +4020,10 @@ class _TooltipGestureDetector extends StatefulWidget {
   static const Duration _tooltipDelayDuration = Duration(milliseconds: 100);
 
   @override
-  State<_TooltipGestureDetector> createState() => _TooltipGestureDetectorState();
+  State<_WidgetInspectorButton> createState() => _WidgetInspectorButtonState();
 }
 
-class _TooltipGestureDetectorState extends State<_TooltipGestureDetector> {
+class _WidgetInspectorButtonState extends State<_WidgetInspectorButton> {
   Timer? _tooltipVisibleTimer;
   Timer? _tooltipHiddenTimer;
 
@@ -3613,18 +4043,18 @@ class _TooltipGestureDetectorState extends State<_TooltipGestureDetector> {
       children: <Widget>[
         GestureDetector(
           onLongPress: () {
-            _tooltipVisibleAfter(_TooltipGestureDetector._tooltipDelayDuration);
+            _tooltipVisibleAfter(_WidgetInspectorButton._tooltipDelayDuration);
             _tooltipHiddenAfter(
-              _TooltipGestureDetector._tooltipShownOnLongPressDuration +
-                  _TooltipGestureDetector._tooltipDelayDuration,
+              _WidgetInspectorButton._tooltipShownOnLongPressDuration +
+                  _WidgetInspectorButton._tooltipDelayDuration,
             );
           },
           child: MouseRegion(
             onEnter: (_) {
-              _tooltipVisibleAfter(_TooltipGestureDetector._tooltipDelayDuration);
+              _tooltipVisibleAfter(_WidgetInspectorButton._tooltipDelayDuration);
             },
             onExit: (_) {
-              _tooltipHiddenAfter(_TooltipGestureDetector._tooltipDelayDuration);
+              _tooltipHiddenAfter(_WidgetInspectorButton._tooltipDelayDuration);
             },
             child: widget.button,
           ),
@@ -3663,17 +4093,17 @@ class _ExitWidgetSelectionTooltipPainter extends CustomPainter {
   _ExitWidgetSelectionTooltipPainter({
     required this.tooltipMessage,
     required this.buttonKey,
-    required this.isLeftAligned,
+    required this.usesDefaultAlignment,
   });
 
   final String? tooltipMessage;
   final GlobalKey buttonKey;
-  final bool isLeftAligned;
+  final bool usesDefaultAlignment;
 
   @override
   void paint(Canvas canvas, Size size) {
     // Do not paint the tooltip if it is currently hidden.
-    final bool isVisible = tooltipMessage != null;
+    final isVisible = tooltipMessage != null;
     if (!isVisible) {
       return;
     }
@@ -3685,21 +4115,19 @@ class _ExitWidgetSelectionTooltipPainter extends CustomPainter {
     }
 
     // Define tooltip appearance.
-    const double tooltipPadding = 4.0;
-    const double tooltipSpacing = 6.0;
+    const tooltipPadding = 4.0;
+    const tooltipSpacing = 6.0;
 
-    final TextPainter tooltipTextPainter =
-        TextPainter()
-          ..maxLines = 1
-          ..ellipsis = '...'
-          ..text = TextSpan(text: tooltipMessage, style: _messageStyle)
-          ..textDirection = TextDirection.ltr
-          ..layout();
+    final tooltipTextPainter = TextPainter()
+      ..maxLines = 1
+      ..ellipsis = '...'
+      ..text = TextSpan(text: tooltipMessage, style: _messageStyle)
+      ..textDirection = TextDirection.ltr
+      ..layout();
 
-    final Paint tooltipPaint =
-        Paint()
-          ..style = PaintingStyle.fill
-          ..color = _kTooltipBackgroundColor;
+    final tooltipPaint = Paint()
+      ..style = PaintingStyle.fill
+      ..color = _kTooltipBackgroundColor;
 
     // Determine tooltip position.
     final double buttonWidth = buttonRenderObject.paintBounds.width;
@@ -3709,8 +4137,9 @@ class _ExitWidgetSelectionTooltipPainter extends CustomPainter {
     final double tooltipWidth = textWidth + (tooltipPadding * 2);
     final double tooltipHeight = textHeight + (tooltipPadding * 2);
 
-    final double tooltipXOffset =
-        isLeftAligned ? 0 - buttonWidth : 0 - (tooltipWidth - buttonWidth);
+    final double tooltipXOffset = usesDefaultAlignment
+        ? 0 - buttonWidth
+        : 0 - (tooltipWidth - buttonWidth);
     final double tooltipYOffset = 0 - tooltipHeight - tooltipSpacing;
 
     // Draw tooltip background.
@@ -3732,53 +4161,6 @@ class _ExitWidgetSelectionTooltipPainter extends CustomPainter {
   }
 }
 
-/// Interface for classes that track the source code location the their
-/// constructor was called from.
-///
-/// {@macro flutter.widgets.WidgetInspectorService.getChildrenSummaryTree}
-// ignore: unused_element
-abstract class _HasCreationLocation {
-  _Location? get _location;
-}
-
-/// A tuple with file, line, and column number, for displaying human-readable
-/// file locations.
-class _Location {
-  const _Location({
-    required this.file,
-    required this.line,
-    required this.column,
-    // TODO(srawlins): `unused_element_parameter` is being separated from
-    // `unused_element`. Ignore both names until the separation is complete.
-    // ignore: unused_element, unused_element_parameter
-    this.name,
-  });
-
-  /// File path of the location.
-  final String file;
-
-  /// 1-based line number.
-  final int line;
-
-  /// 1-based column number.
-  final int column;
-
-  /// Optional name of the parameter or function at this location.
-  final String? name;
-
-  Map<String, Object?> toJsonMap() {
-    return <String, Object?>{
-      'file': file,
-      'line': line,
-      'column': column,
-      if (name != null) 'name': name,
-    };
-  }
-
-  @override
-  String toString() => <String>[if (name != null) name!, file, '$line', '$column'].join(':');
-}
-
 bool _isDebugCreator(DiagnosticsNode node) => node is DiagnosticsDebugCreator;
 
 /// Transformer to parse and gather information about [DiagnosticsDebugCreator].
@@ -3791,17 +4173,17 @@ Iterable<DiagnosticsNode> debugTransformDebugCreator(Iterable<DiagnosticsNode> p
   if (!kDebugMode) {
     return <DiagnosticsNode>[];
   }
-  final List<DiagnosticsNode> pending = <DiagnosticsNode>[];
+  final pending = <DiagnosticsNode>[];
   ErrorSummary? errorSummary;
-  for (final DiagnosticsNode node in properties) {
+  for (final node in properties) {
     if (node is ErrorSummary) {
       errorSummary = node;
       break;
     }
   }
-  bool foundStackTrace = false;
-  final List<DiagnosticsNode> result = <DiagnosticsNode>[];
-  for (final DiagnosticsNode node in properties) {
+  var foundStackTrace = false;
+  final result = <DiagnosticsNode>[];
+  for (final node in properties) {
     if (!foundStackTrace && node is DiagnosticsStackTrace) {
       foundStackTrace = true;
     }
@@ -3825,7 +4207,7 @@ Iterable<DiagnosticsNode> debugTransformDebugCreator(Iterable<DiagnosticsNode> p
 Iterable<DiagnosticsNode> _parseDiagnosticsNode(DiagnosticsNode node, ErrorSummary? errorSummary) {
   assert(_isDebugCreator(node));
   try {
-    final DebugCreator debugCreator = node.value! as DebugCreator;
+    final debugCreator = node.value! as DebugCreator;
     final Element element = debugCreator.element;
     return _describeRelevantUserCode(element, errorSummary);
   } catch (error, stack) {
@@ -3835,12 +4217,11 @@ Iterable<DiagnosticsNode> _parseDiagnosticsNode(DiagnosticsNode node, ErrorSumma
           exception: error,
           stack: stack,
           library: 'widget inspector',
-          informationCollector:
-              () => <DiagnosticsNode>[
-                DiagnosticsNode.message(
-                  'This exception was caught while trying to describe the user-relevant code of another error.',
-                ),
-              ],
+          informationCollector: () => <DiagnosticsNode>[
+            DiagnosticsNode.message(
+              'This exception was caught while trying to describe the user-relevant code of another error.',
+            ),
+          ],
         ),
       );
     });
@@ -3870,7 +4251,7 @@ Iterable<DiagnosticsNode> _describeRelevantUserCode(Element element, ErrorSummar
     return false;
   }
 
-  final List<DiagnosticsNode> nodes = <DiagnosticsNode>[];
+  final nodes = <DiagnosticsNode>[];
   bool processElement(Element target) {
     // TODO(chunhtai): should print out all the widgets that are about to cross
     // package boundaries.
@@ -3937,9 +4318,9 @@ class DevToolsDeepLinkProperty extends DiagnosticsProperty<String> {
 /// Currently is local creation locations are only available for
 /// [Widget] and [Element].
 bool debugIsLocalCreationLocation(Object object) {
-  bool isLocal = false;
+  var isLocal = false;
   assert(() {
-    final _Location? location = _getCreationLocation(object);
+    final developer.CreationLocation? location = _getCreationLocation(object);
     if (location != null) {
       isLocal = WidgetInspectorService.instance._isLocalCreationLocation(location.file);
     }
@@ -3953,7 +4334,7 @@ bool debugIsLocalCreationLocation(Object object) {
 /// This is a faster variant of `debugIsLocalCreationLocation` that is available
 /// in debug and profile builds but only works for [Widget].
 bool debugIsWidgetLocalCreation(Widget widget) {
-  final _Location? location = _getObjectCreationLocation(widget);
+  final developer.CreationLocation? location = developer.CreationLocation.of(widget);
   return location != null &&
       WidgetInspectorService.instance._isLocalCreationLocation(location.file);
 }
@@ -3966,12 +4347,8 @@ bool debugIsWidgetLocalCreation(Widget widget) {
 ///
 /// Currently creation locations are only available for [Widget] and [Element].
 String? _describeCreationLocation(Object object) {
-  final _Location? location = _getCreationLocation(object);
+  final developer.CreationLocation? location = _getCreationLocation(object);
   return location?.toString();
-}
-
-_Location? _getObjectCreationLocation(Object object) {
-  return object is _HasCreationLocation ? object._location : null;
 }
 
 /// Returns the creation location of an object if one is available.
@@ -3979,18 +4356,18 @@ _Location? _getObjectCreationLocation(Object object) {
 /// {@macro flutter.widgets.WidgetInspectorService.getChildrenSummaryTree}
 ///
 /// Currently creation locations are only available for [Widget] and [Element].
-_Location? _getCreationLocation(Object? object) {
+developer.CreationLocation? _getCreationLocation(Object? object) {
   final Object? candidate = object is Element && !object.debugIsDefunct ? object.widget : object;
-  return candidate == null ? null : _getObjectCreationLocation(candidate);
+  return candidate == null ? null : developer.CreationLocation.of(candidate);
 }
 
-// _Location objects are always const so we don't need to worry about the GC
+// CreationLocation objects are always const so we don't need to worry about the GC
 // issues that are a concern for other object ids tracked by
 // [WidgetInspectorService].
-final Map<_Location, int> _locationToId = <_Location, int>{};
-final List<_Location> _locations = <_Location>[];
+final Map<developer.CreationLocation, int> _locationToId = <developer.CreationLocation, int>{};
+final List<developer.CreationLocation> _locations = <developer.CreationLocation>[];
 
-int _toLocationId(_Location location) {
+int _toLocationId(developer.CreationLocation location) {
   int? id = _locationToId[location];
   if (id != null) {
     return id;
@@ -4002,15 +4379,14 @@ int _toLocationId(_Location location) {
 }
 
 Map<String, dynamic> _locationIdMapToJson() {
-  const String idsKey = 'ids';
-  const String linesKey = 'lines';
-  const String columnsKey = 'columns';
-  const String namesKey = 'names';
+  const idsKey = 'ids';
+  const linesKey = 'lines';
+  const columnsKey = 'columns';
+  const namesKey = 'names';
 
-  final Map<String, Map<String, List<Object?>>> fileLocationsMap =
-      <String, Map<String, List<Object?>>>{};
-  for (final MapEntry<_Location, int> entry in _locationToId.entries) {
-    final _Location location = entry.key;
+  final fileLocationsMap = <String, Map<String, List<Object?>>>{};
+  for (final MapEntry<developer.CreationLocation, int> entry in _locationToId.entries) {
+    final developer.CreationLocation location = entry.key;
     final Map<String, List<Object?>> locations = fileLocationsMap.putIfAbsent(
       location.file,
       () => <String, List<Object?>>{
@@ -4044,6 +4420,7 @@ class InspectorSerializationDelegate implements DiagnosticsSerializationDelegate
     this.includeProperties = false,
     required this.service,
     this.addAdditionalPropertiesCallback,
+    this.inDisableWidgetInspectorScope = false,
   });
 
   /// Service used by GUI tools to interact with the [WidgetInspector].
@@ -4053,7 +4430,7 @@ class InspectorSerializationDelegate implements DiagnosticsSerializationDelegate
   /// contain live object ids.
   ///
   /// Object ids returned as part of the json will remain live at least until
-  /// [WidgetInspectorService.disposeGroup()] is called on [groupName].
+  /// [WidgetInspectorService.disposeGroup] is called on [groupName].
   final String? groupName;
 
   /// Whether the tree should only include nodes created by the local project.
@@ -4071,6 +4448,10 @@ class InspectorSerializationDelegate implements DiagnosticsSerializationDelegate
   @override
   final bool expandPropertyValues;
 
+  /// If true, tree nodes will not be reported in responses until an EnableWidgetInspectorScope is
+  /// encountered.
+  final bool inDisableWidgetInspectorScope;
+
   /// Callback to add additional experimental serialization properties.
   ///
   /// This callback can be used to customize the serialization of DiagnosticsNode
@@ -4085,7 +4466,7 @@ class InspectorSerializationDelegate implements DiagnosticsSerializationDelegate
 
   @override
   Map<String, Object?> additionalNodeProperties(DiagnosticsNode node, {bool fullDetails = true}) {
-    final Map<String, Object?> result = <String, Object?>{};
+    final result = <String, Object?>{};
     final Object? value = node.value;
     if (summaryTree && fullDetails) {
       result['summaryTree'] = true;
@@ -4093,7 +4474,7 @@ class InspectorSerializationDelegate implements DiagnosticsSerializationDelegate
     if (_interactive) {
       result['valueId'] = service.toId(value, groupName!);
     }
-    final _Location? creationLocation = _getCreationLocation(value);
+    final developer.CreationLocation? creationLocation = _getCreationLocation(value);
     if (creationLocation != null) {
       if (fullDetails) {
         result['locationId'] = _toLocationId(creationLocation);
@@ -4146,10 +4527,11 @@ class InspectorSerializationDelegate implements DiagnosticsSerializationDelegate
   }
 
   @override
-  DiagnosticsSerializationDelegate copyWith({
+  InspectorSerializationDelegate copyWith({
     int? subtreeDepth,
     bool? includeProperties,
     bool? expandPropertyValues,
+    bool? inDisableWidgetInspectorScope,
   }) {
     return InspectorSerializationDelegate(
       groupName: groupName,
@@ -4160,13 +4542,10 @@ class InspectorSerializationDelegate implements DiagnosticsSerializationDelegate
       includeProperties: includeProperties ?? this.includeProperties,
       service: service,
       addAdditionalPropertiesCallback: addAdditionalPropertiesCallback,
+      inDisableWidgetInspectorScope:
+          inDisableWidgetInspectorScope ?? this.inDisableWidgetInspectorScope,
     );
   }
-}
-
-@Target(<TargetKind>{TargetKind.method})
-class _WidgetFactory {
-  const _WidgetFactory();
 }
 
 /// Annotation which marks a function as a widget factory for the purpose of
@@ -4223,11 +4602,7 @@ class _WidgetFactory {
 /// See also:
 ///
 /// * the documentation for [Track widget creation](https://flutter.dev/to/track-widget-creation).
-// The below ignore is needed because the static type of the annotation is used
-// by the CFE kernel transformer that implements the instrumentation to
-// recognize the annotation.
-// ignore: library_private_types_in_public_api
-const _WidgetFactory widgetFactory = _WidgetFactory();
+const widgetFactory = pragma('track-creation-locations');
 
 /// Does not hold keys from garbage collection.
 @visibleForTesting
@@ -4267,7 +4642,7 @@ class WeakMap<K, V> {
     if (_isPrimitive(key)) {
       return _primitives.remove(key);
     } else {
-      final V? result = _objects[key!] as V?;
+      final result = _objects[key!] as V?;
       _objects[key] = null;
       return result;
     }

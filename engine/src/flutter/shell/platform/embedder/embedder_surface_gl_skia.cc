@@ -68,12 +68,10 @@ bool EmbedderSurfaceGLSkia::GLContextFBOResetAfterPresent() const {
 }
 
 // |GPUSurfaceGLDelegate|
-SkMatrix EmbedderSurfaceGLSkia::GLContextSurfaceTransformation() const {
+DlMatrix EmbedderSurfaceGLSkia::GLContextSurfaceTransformation() const {
   auto callback = gl_dispatch_table_.gl_surface_transformation_callback;
   if (!callback) {
-    SkMatrix matrix;
-    matrix.setIdentity();
-    return matrix;
+    return DlMatrix();
   }
   return callback();
 }
@@ -125,6 +123,19 @@ sk_sp<GrDirectContext> EmbedderSurfaceGLSkia::CreateResourceContext() const {
          "Expect degraded performance. Set a valid make_resource_current "
          "callback on FlutterOpenGLRendererConfig.";
   return nullptr;
+}
+
+// |EmbedderSurface|
+void EmbedderSurfaceGLSkia::ReleaseResourceContext() const {
+  if (!valid_ || !gl_dispatch_table_.gl_make_resource_current_callback) {
+    return;
+  }
+  // EGL defers destruction while a context is current. Detach it on the IO
+  // thread before that thread exits and the embedder destroys its contexts.
+  if (!gl_dispatch_table_.gl_clear_current_callback()) {
+    FML_LOG(ERROR)
+        << "Could not release the resource context from the IO thread.";
+  }
 }
 
 }  // namespace flutter

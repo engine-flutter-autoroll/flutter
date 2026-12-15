@@ -10,10 +10,9 @@ library;
 
 import 'dart:ui' show Brightness, Color, ColorSpace;
 
-import '../../foundation.dart';
-import '../widgets/basic.dart';
-import '../widgets/framework.dart';
-import '../widgets/media_query.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
+
 import 'interface_level.dart';
 import 'theme.dart';
 
@@ -1010,15 +1009,13 @@ class CupertinoDynamicColor with Diagnosticable implements Color {
   /// brightness, normal contrast, [CupertinoUserInterfaceLevelData.base]
   /// elevation level).
   CupertinoDynamicColor resolveFrom(BuildContext context) {
-    final Brightness brightness =
-        _isPlatformBrightnessDependent
-            ? CupertinoTheme.maybeBrightnessOf(context) ?? Brightness.light
-            : Brightness.light;
+    final Brightness brightness = _isPlatformBrightnessDependent
+        ? CupertinoTheme.maybeBrightnessOf(context) ?? Brightness.light
+        : Brightness.light;
 
-    final CupertinoUserInterfaceLevelData level =
-        _isInterfaceElevationDependent
-            ? CupertinoUserInterfaceLevel.maybeOf(context) ?? CupertinoUserInterfaceLevelData.base
-            : CupertinoUserInterfaceLevelData.base;
+    final CupertinoUserInterfaceLevelData level = _isInterfaceElevationDependent
+        ? CupertinoUserInterfaceLevel.maybeOf(context) ?? CupertinoUserInterfaceLevelData.base
+        : CupertinoUserInterfaceLevelData.base;
 
     final bool highContrast =
         _isHighContrastDependent && (MediaQuery.maybeHighContrastOf(context) ?? false);
@@ -1092,11 +1089,11 @@ class CupertinoDynamicColor with Diagnosticable implements Color {
   @override
   String toString({DiagnosticLevel minLevel = DiagnosticLevel.info}) {
     String toString(String name, Color color) {
-      final String marker = color == _effectiveColor ? '*' : '';
+      final marker = color == _effectiveColor ? '*' : '';
       return '$marker$name = $color$marker';
     }
 
-    final List<String> xs = <String>[
+    final xs = <String>[
       toString('color', color),
       if (_isPlatformBrightnessDependent) toString('darkColor', darkColor),
       if (_isHighContrastDependent) toString('highContrastColor', highContrastColor),
@@ -1159,29 +1156,51 @@ class CupertinoDynamicColor with Diagnosticable implements Color {
     }
   }
 
+  @Deprecated(
+    'Use component accessors like .r or .g, or toARGB32 for an explicit conversion. '
+    'This feature was deprecated after v3.33.0-1.0.pre.',
+  )
   @override
   int get value => _effectiveColor.value;
 
   @override
-  // TODO(matanl): Remove once https://github.com/flutter/engine/pull/56329 lands in the framework.
-  // ignore: override_on_non_overriding_member, public_member_api_docs
-  int toARGB32() => value;
+  int toARGB32() => _effectiveColor.toARGB32();
 
+  @Deprecated(
+    'Use (*.a * 255.0).round().clamp(0, 255). '
+    'This feature was deprecated after v3.33.0-1.0.pre.',
+  )
   @override
   int get alpha => _effectiveColor.alpha;
 
+  @Deprecated(
+    'Use (*.b * 255.0).round().clamp(0, 255). '
+    'This feature was deprecated after v3.33.0-1.0.pre.',
+  )
   @override
   int get blue => _effectiveColor.blue;
 
   @override
   double computeLuminance() => _effectiveColor.computeLuminance();
 
+  @Deprecated(
+    'Use (*.g * 255.0).round().clamp(0, 255). '
+    'This feature was deprecated after v3.33.0-1.0.pre.',
+  )
   @override
   int get green => _effectiveColor.green;
 
+  @Deprecated(
+    'Use .a. '
+    'This feature was deprecated after v3.33.0-1.0.pre.',
+  )
   @override
   double get opacity => _effectiveColor.opacity;
 
+  @Deprecated(
+    'Use (*.r * 255.0).round().clamp(0, 255). '
+    'This feature was deprecated after v3.33.0-1.0.pre.',
+  )
   @override
   int get red => _effectiveColor.red;
 
@@ -1194,6 +1213,10 @@ class CupertinoDynamicColor with Diagnosticable implements Color {
   @override
   Color withGreen(int g) => _effectiveColor.withGreen(g);
 
+  @Deprecated(
+    'Use .withValues() to avoid precision loss. '
+    'This feature was deprecated after v3.33.0-1.0.pre.',
+  )
   @override
   Color withOpacity(double opacity) => _effectiveColor.withOpacity(opacity);
 

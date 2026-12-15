@@ -107,8 +107,21 @@ vk::UniquePipeline PipelineCacheVK::CreatePipeline(
   return std::move(pipeline);
 }
 
-void PipelineCacheVK::PersistCacheToDisk() const {
+void PipelineCacheVK::PersistCacheToDisk() {
+  // PersistCacheToDisk is run on a worker thread pool.  Calls to
+  // PipelineCacheDataPersist should be serialized so that multiple worker
+  // threads do not concurrently write to the cache file.
+  Lock persist_lock(persist_mutex_);
   if (!is_valid_) {
+    return;
+  }
+  // Ensure the device is still alive and keep it alive for the duration of the
+  // persist, since the cache only holds a weak reference and may outlive the
+  // context. During normal ContextVK teardown, ContextVK declares its worker
+  // loop after its device holder, so worker threads are joined before
+  // ContextVK releases its reference to the device.
+  std::shared_ptr<DeviceHolderVK> strong_device = device_holder_.lock();
+  if (!strong_device) {
     return;
   }
   const auto& vk_caps = CapabilitiesVK::Cast(*caps_);

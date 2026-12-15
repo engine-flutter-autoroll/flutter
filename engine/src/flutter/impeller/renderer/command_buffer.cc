@@ -26,8 +26,20 @@ bool CommandBuffer::SubmitCommands(const CompletionCallback& callback) {
   return OnSubmitCommands(callback);
 }
 
-bool CommandBuffer::SubmitCommands() {
-  return SubmitCommands(nullptr);
+CommandBuffer::SubmitResult CommandBuffer::SubmitCommandsWithReceipt(
+    const CompletionCallback& callback) {
+  if (!IsValid()) {
+    if (callback) {
+      callback(Status::kError);
+    }
+    return SubmitResult(false);
+  }
+  return OnSubmitCommandsWithReceipt(callback);
+}
+
+CommandBuffer::SubmitResult CommandBuffer::OnSubmitCommandsWithReceipt(
+    CompletionCallback callback) {
+  return SubmitResult(OnSubmitCommands(std::move(callback)));
 }
 
 void CommandBuffer::WaitUntilCompleted() {

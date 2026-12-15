@@ -6,6 +6,7 @@
 
 #include <stdlib.h>
 
+#include "flutter/display_list/image/dl_image_skia.h"
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "third_party/skia/include/core/SkImage.h"
 
@@ -13,15 +14,15 @@ namespace flutter {
 
 namespace {
 
-std::shared_ptr<DlColorSource> CreateCheckerboardShader(SkColor c1,
-                                                        SkColor c2,
-                                                        int size) {
+static std::shared_ptr<DlColorSource> CreateCheckerboardShader(SkColor c1,
+                                                               SkColor c2,
+                                                               int size) {
   SkBitmap bm;
   bm.allocN32Pixels(2 * size, 2 * size);
   bm.eraseColor(c1);
   bm.eraseArea(SkIRect::MakeLTRB(0, 0, size, size), c2);
   bm.eraseArea(SkIRect::MakeLTRB(size, size, 2 * size, 2 * size), c2);
-  auto image = DlImage::Make(SkImages::RasterFromBitmap(bm));
+  auto image = DlImageSkia::Make(SkImages::RasterFromBitmap(bm));
   return DlColorSource::MakeImage(image, DlTileMode::kRepeat,
                                   DlTileMode::kRepeat,
                                   DlImageSampling::kNearestNeighbor);
@@ -29,7 +30,7 @@ std::shared_ptr<DlColorSource> CreateCheckerboardShader(SkColor c1,
 
 }  // anonymous namespace
 
-void DrawCheckerboard(DlCanvas* canvas, const SkRect& rect) {
+void DrawCheckerboard(DlCanvas* canvas, const DlRect& rect) {
   // Draw a checkerboard
   canvas->Save();
   canvas->ClipRect(rect, DlClipOp::kIntersect, false);

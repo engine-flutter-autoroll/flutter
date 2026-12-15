@@ -4,11 +4,14 @@
 
 #import "flutter/shell/platform/darwin/macos/framework/Source/FlutterRenderer.h"
 
+#import "flutter/shell/platform/darwin/common/framework/Headers/FlutterMacros.h"
 #import "flutter/shell/platform/darwin/macos/framework/Source/FlutterEngine_Internal.h"
 #import "flutter/shell/platform/darwin/macos/framework/Source/FlutterExternalTexture.h"
 #import "flutter/shell/platform/darwin/macos/framework/Source/FlutterViewController_Internal.h"
 #import "flutter/shell/platform/darwin/macos/framework/Source/FlutterViewEngineProvider.h"
 #include "flutter/shell/platform/embedder/embedder.h"
+
+FLUTTER_ASSERT_ARC
 
 #pragma mark - Static callbacks that require the engine.
 
@@ -38,10 +41,28 @@ static bool OnAcquireExternalTexture(void* user_data,
   FlutterDarwinContextMetalSkia* _darwinMetalContext;
 }
 
+namespace {
+
+// Attempts to find the integrated GPU backed metal device.
+//
+// See also: https://developer.apple.com/documentation/metal/multi-gpu-systems?language=objc
+id<MTLDevice> SelectMetalDevice() {
+  NSArray<id<MTLDevice>>* devices = MTLCopyAllDevices();
+  for (id<MTLDevice> device in devices) {
+    if (@available(macOS 10.15, *)) {
+      if (device.hasUnifiedMemory) {
+        return device;
+      }
+    }
+  }
+  return MTLCreateSystemDefaultDevice();
+}
+}  // namespace
+
 - (instancetype)initWithFlutterEngine:(nonnull FlutterEngine*)flutterEngine {
   self = [super initWithDelegate:self engine:flutterEngine];
   if (self) {
-    _device = MTLCreateSystemDefaultDevice();
+    _device = SelectMetalDevice();
     if (!_device) {
       NSLog(@"Could not acquire Metal device.");
       return nil;

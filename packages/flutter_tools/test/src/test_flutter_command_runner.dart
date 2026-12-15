@@ -6,20 +6,58 @@ import 'dart:async';
 
 import 'package:args/args.dart';
 import 'package:args/command_runner.dart';
-import 'package:flutter_tools/src/base/context.dart';
+import 'package:flutter_tools/src/android/gradle_utils.dart';
+import 'package:flutter_tools/src/application_package.dart';
 import 'package:flutter_tools/src/base/file_system.dart';
-import 'package:flutter_tools/src/base/logger.dart';
-import 'package:flutter_tools/src/base/user_messages.dart';
+import 'package:flutter_tools/src/base/template.dart';
 import 'package:flutter_tools/src/cache.dart';
 import 'package:flutter_tools/src/commands/create.dart';
-import 'package:flutter_tools/src/globals.dart' as globals;
+import 'package:flutter_tools/src/context/android_context.dart';
+import 'package:flutter_tools/src/context/tool_context.dart';
+import 'package:flutter_tools/src/dart/pub.dart';
+import 'package:flutter_tools/src/device.dart';
+import 'package:flutter_tools/src/doctor.dart';
+import 'package:flutter_tools/src/experimental/extension_manager.dart';
+import 'package:flutter_tools/src/features.dart';
+import 'package:flutter_tools/src/ios/plist_parser.dart';
+import 'package:flutter_tools/src/macos/cocoapods.dart';
+import 'package:flutter_tools/src/resident_runner.dart';
 import 'package:flutter_tools/src/runner/flutter_command.dart';
 import 'package:flutter_tools/src/runner/flutter_command_runner.dart';
+import 'package:flutter_tools/src/template.dart';
+import 'package:unified_analytics/unified_analytics.dart';
+
+import 'contexts.dart';
+import 'fakes.dart';
 
 export 'package:test/test.dart' hide isInstanceOf, test;
 
-CommandRunner<void> createTestCommandRunner([FlutterCommand? command]) {
-  final FlutterCommandRunner runner = TestFlutterCommandRunner();
+CommandRunner<void> createTestCommandRunner([
+  FlutterCommand? command,
+  Analytics? analytics,
+  ToolContext? toolContext,
+  FeatureFlags? featureFlags,
+  Pub? pub,
+  ApplicationPackageFactory? applicationPackageFactory,
+]) {
+  final FlutterCommandRunnerContext runnerContext = switch (command?.context) {
+    final FlutterCommandContext commandContext => TestFlutterCommandRunnerContext.from(
+      commandContext,
+      analytics: analytics,
+      applicationPackageFactory: applicationPackageFactory,
+      featureFlags: featureFlags,
+      pub: pub,
+      toolContext: toolContext,
+    ),
+    null => TestFlutterCommandRunnerContext(
+      analytics: analytics,
+      applicationPackageFactory: applicationPackageFactory,
+      featureFlags: featureFlags,
+      pub: pub,
+      toolContext: toolContext,
+    ),
+  };
+  final runner = TestFlutterCommandRunner(context: runnerContext);
   if (command != null) {
     runner.addCommand(command);
   }
@@ -29,36 +67,126 @@ CommandRunner<void> createTestCommandRunner([FlutterCommand? command]) {
 /// Creates a flutter project in the [temp] directory using the
 /// [arguments] list if specified, or `--no-pub` if not.
 /// Returns the path to the flutter project.
-Future<String> createProject(Directory temp, {List<String>? arguments}) async {
+Future<String> createProject(
+  Directory temp, {
+  String name = 'flutter_project',
+  List<String>? arguments,
+  ToolContext? toolContext,
+}) async {
   arguments ??= <String>['--no-pub'];
-  final String projectPath = globals.fs.path.join(temp.path, 'flutter_project');
-  final CreateCommand command = CreateCommand();
-  final CommandRunner<void> runner = createTestCommandRunner(command);
+  final String projectPath = temp.fileSystem.path.join(temp.path, name);
+  final ToolContext resolvedToolContext = toolContext ?? FakeToolContext(fs: temp.fileSystem);
+  final FeatureFlags resolvedFeatureFlags = TestFeatureFlags();
+  final resolvedPub = Pub(featureFlags: resolvedFeatureFlags, toolContext: resolvedToolContext);
+  final command = CreateCommand(
+    context: TestCreateCommandContext(
+      featureFlags: resolvedFeatureFlags,
+      pub: resolvedPub,
+      toolContext: resolvedToolContext,
+    ),
+  );
+  final CommandRunner<void> runner = createTestCommandRunner(
+    command,
+    null,
+    resolvedToolContext,
+    resolvedFeatureFlags,
+    resolvedPub,
+  );
   await runner.run(<String>['create', ...arguments, projectPath]);
   return projectPath;
 }
 
 class TestFlutterCommandRunner extends FlutterCommandRunner {
+  factory TestFlutterCommandRunner({
+    FlutterCommandRunnerContext? context,
+    Analytics? analytics,
+    AndroidContext? androidContext,
+    ApplicationPackageFactory? applicationPackageFactory,
+    CocoaPods? cocoaPods,
+    DeviceManager? deviceManager,
+    DevtoolsLauncher? devtoolsLauncher,
+    Doctor? doctor,
+    ExtensionManager? extensionManager,
+    FeatureFlags? featureFlags,
+    GradleUtils? gradleUtils,
+    PlistParser? plistParser,
+    Pub? pub,
+    TemplateLocator? templateLocator,
+    TemplateRenderer? templateRenderer,
+    ToolContext? toolContext,
+    bool verboseHelp = false,
+  }) {
+    final FlutterCommandRunnerContext resolvedContext =
+        context != null &&
+            analytics == null &&
+            androidContext == null &&
+            applicationPackageFactory == null &&
+            cocoaPods == null &&
+            deviceManager == null &&
+            devtoolsLauncher == null &&
+            doctor == null &&
+            extensionManager == null &&
+            featureFlags == null &&
+            gradleUtils == null &&
+            plistParser == null &&
+            pub == null &&
+            templateLocator == null &&
+            templateRenderer == null &&
+            toolContext == null
+        ? context
+        : context != null
+        ? TestFlutterCommandRunnerContext.from(
+            context,
+            analytics: analytics,
+            androidContext: androidContext,
+            applicationPackageFactory: applicationPackageFactory,
+            cocoaPods: cocoaPods,
+            deviceManager: deviceManager,
+            devtoolsLauncher: devtoolsLauncher,
+            doctor: doctor,
+            extensionManager: extensionManager,
+            featureFlags: featureFlags,
+            gradleUtils: gradleUtils,
+            plistParser: plistParser,
+            pub: pub,
+            templateLocator: templateLocator,
+            templateRenderer: templateRenderer,
+            toolContext: toolContext,
+          )
+        : TestFlutterCommandRunnerContext(
+            analytics: analytics,
+            androidContext: androidContext,
+            applicationPackageFactory: applicationPackageFactory,
+            cocoaPods: cocoaPods,
+            deviceManager: deviceManager,
+            devtoolsLauncher: devtoolsLauncher,
+            doctor: doctor,
+            extensionManager: extensionManager,
+            featureFlags: featureFlags,
+            gradleUtils: gradleUtils,
+            plistParser: plistParser,
+            pub: pub,
+            templateLocator: templateLocator,
+            templateRenderer: templateRenderer,
+            toolContext: toolContext,
+          );
+    return TestFlutterCommandRunner._(context: resolvedContext, verboseHelp: verboseHelp);
+  }
+
+  TestFlutterCommandRunner._({required super.context, super.verboseHelp}) : _context = context;
+
+  final FlutterCommandRunnerContext _context;
+
   @override
   Future<void> runCommand(ArgResults topLevelResults) async {
-    final Logger topLevelLogger = globals.logger;
-    final Map<Type, dynamic> contextOverrides = <Type, dynamic>{
-      if (topLevelResults['verbose'] as bool) Logger: VerboseLogger(topLevelLogger),
-    };
-    return context.run<void>(
-      overrides: contextOverrides.map<Type, Generator>((Type type, dynamic value) {
-        return MapEntry<Type, Generator>(type, () => value);
-      }),
-      body: () {
-        Cache.flutterRoot ??= Cache.defaultFlutterRoot(
-          platform: globals.platform,
-          fileSystem: globals.fs,
-          userMessages: UserMessages(),
-        );
-        // For compatibility with tests that set this to a relative path.
-        Cache.flutterRoot = globals.fs.path.normalize(globals.fs.path.absolute(Cache.flutterRoot!));
-        return super.runCommand(topLevelResults);
-      },
-    );
+    final FlutterCommandRunnerContext(:Cache cache, :FileSystem fs) = _context;
+    // For compatibility with tests that set this to a relative path.
+    cache.flutterRoot = fs.path.normalize(fs.path.absolute(cache.flutterRoot));
+    return super.runCommand(topLevelResults);
+  }
+
+  @override
+  void printUsage() {
+    _context.logger.printStatus(usage);
   }
 }

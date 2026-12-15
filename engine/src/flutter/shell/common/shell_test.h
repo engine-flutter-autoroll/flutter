@@ -71,6 +71,7 @@ class ShellTest : public FixtureTest {
     // Defaults to calling ShellTestPlatformView::Create with the provided
     // arguments.
     Shell::CreateCallback<PlatformView> platform_view_create_callback;
+    std::optional<int64_t> engine_id;
   };
 
   ShellTest();
@@ -91,6 +92,7 @@ class ShellTest : public FixtureTest {
                            std::unique_ptr<PlatformMessage> message);
 
   void SendSemanticsAction(Shell* shell,
+                           int64_t view_id,
                            int32_t node_id,
                            SemanticsAction action,
                            fml::MallocMapping args);
@@ -160,6 +162,14 @@ class ShellTest : public FixtureTest {
   static int UnreportedTimingsCount(Shell* shell);
 
   static void TurnOffGPU(Shell* shell, bool value);
+
+  static bool ShouldDiscardLayerTree(Shell* shell,
+                                     int64_t view_id,
+                                     const flutter::LayerTree& tree);
+
+  static rapidjson::Value MakePipelineUsageJson(
+      const impeller::PipelineLibrary& pipeline_library,
+      rapidjson::Document::AllocatorType& allocator);
 
  private:
   ThreadHost thread_host_;

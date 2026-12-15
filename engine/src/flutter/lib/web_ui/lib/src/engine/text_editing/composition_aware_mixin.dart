@@ -13,7 +13,7 @@ import 'text_editing.dart';
 /// an [EditingState] with new composition values; namely, [EditingState.composingBaseOffset]
 /// and [EditingState.composingExtentOffset].
 ///
-/// A class with this mixin should call [addCompositionEventHandlers] on initalization, and
+/// A class with this mixin should call [addCompositionEventHandlers] on initialization, and
 /// [removeCompositionEventHandlers] on deinitalization.
 ///
 /// See also:
@@ -47,6 +47,11 @@ mixin CompositionAwareMixin {
   /// so it is safe to reference it to get the current composingText.
   String? composingText;
 
+  /// The base offset of the composing text in the `InputElement` or `TextAreaElement`.
+  ///
+  /// Will be null if composing just started, ended, or no composing is being done.
+  int? composingBase;
+
   void addCompositionEventHandlers(DomHTMLElement domElement) {
     domElement.addEventListener(_kCompositionStart, _compositionStartListener);
     domElement.addEventListener(_kCompositionUpdate, _compositionUpdateListener);
@@ -57,36 +62,38 @@ mixin CompositionAwareMixin {
     domElement.removeEventListener(_kCompositionStart, _compositionStartListener);
     domElement.removeEventListener(_kCompositionUpdate, _compositionUpdateListener);
     domElement.removeEventListener(_kCompositionEnd, _compositionEndListener);
+    // Composition can't be observed ending anymore.
+    resetComposition();
   }
 
-  JSVoid _handleCompositionStart(DomEvent event) {
+  void resetComposition() {
     composingText = null;
+    composingBase = null;
   }
 
-  JSVoid _handleCompositionUpdate(DomEvent event) {
-    if (domInstanceOfString(event, 'CompositionEvent')) {
+  void _handleCompositionStart(DomEvent event) => resetComposition();
+
+  void _handleCompositionUpdate(DomEvent event) {
+    if (event.isA<DomCompositionEvent>()) {
       composingText = (event as DomCompositionEvent).data;
     }
   }
 
-  JSVoid _handleCompositionEnd(DomEvent event) {
-    composingText = null;
-  }
+  void _handleCompositionEnd(DomEvent event) => resetComposition();
 
   EditingState determineCompositionState(EditingState editingState) {
-    if (editingState.extentOffset == null || composingText == null || editingState.text == null) {
+    if (composingText == null) {
       return editingState;
     }
 
-    final int composingBase = editingState.extentOffset! - composingText!.length;
-
-    if (composingBase < 0) {
+    composingBase ??= editingState.extentOffset - composingText!.length;
+    if (composingBase! < 0) {
       return editingState;
     }
 
     return editingState.copyWith(
       composingBaseOffset: composingBase,
-      composingExtentOffset: composingBase + composingText!.length,
+      composingExtentOffset: composingBase! + composingText!.length,
     );
   }
 }

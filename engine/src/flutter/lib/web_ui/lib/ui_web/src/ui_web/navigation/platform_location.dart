@@ -60,12 +60,12 @@ abstract interface class PlatformLocation {
   /// Moves forwards or backwards through the history stack.
   ///
   /// A negative [count] value causes a backward move in the history stack. And
-  /// a positive [count] value causs a forward move.
+  /// a positive [count] value causes a forward move.
   ///
   /// Examples:
   ///
   /// * `go(-2)` moves back 2 steps in history.
-  /// * `go(3)` moves forward 3 steps in hisotry.
+  /// * `go(3)` moves forward 3 steps in history.
   ///
   /// See: https://developer.mozilla.org/en-US/docs/Web/API/History/go
   void go(int count);
@@ -89,7 +89,10 @@ class BrowserPlatformLocation implements PlatformLocation {
 
   @visibleForTesting
   DomEventListener getOrCreateDomEventListener(EventListener fn) {
-    return _popStateListenersCache.putIfAbsent(fn, () => createDomEventListener(fn));
+    final DomEventListener jsListener = createDomEventListener((DomEvent event) {
+      fn(event);
+    });
+    return _popStateListenersCache.putIfAbsent(fn, () => jsListener);
   }
 
   @override
@@ -114,7 +117,7 @@ class BrowserPlatformLocation implements PlatformLocation {
   String get search => _location.search!;
 
   @override
-  String get hash => _location.locationHash;
+  String get hash => _location.hash;
 
   @override
   Object? get state => _history.state;

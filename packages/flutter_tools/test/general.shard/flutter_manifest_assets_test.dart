@@ -9,10 +9,10 @@ import '../src/common.dart';
 
 void main() {
   group('parsing of assets section in flutter manifests', () {
-    testWithoutContext('ignores empty list of assets', () {
-      final BufferLogger logger = BufferLogger.test();
+    test('ignores empty list of assets', () {
+      final logger = BufferLogger.test();
 
-      const String manifest = '''
+      const manifest = '''
 name: test
 dependencies:
   flutter:
@@ -30,9 +30,9 @@ flutter:
       expect(flutterManifest!.assets, isEmpty);
     });
 
-    testWithoutContext('parses two simple asset declarations', () async {
-      final BufferLogger logger = BufferLogger.test();
-      const String manifest = '''
+    test('parses two simple asset declarations', () async {
+      final logger = BufferLogger.test();
+      const manifest = '''
 name: test
 dependencies:
   flutter:
@@ -44,8 +44,10 @@ flutter:
     - a/bar
 ''';
 
-      final FlutterManifest flutterManifest =
-          FlutterManifest.createFromString(manifest, logger: logger)!;
+      final FlutterManifest flutterManifest = FlutterManifest.createFromString(
+        manifest,
+        logger: logger,
+      )!;
 
       expect(flutterManifest.assets, <AssetsEntry>[
         AssetsEntry(uri: Uri.parse('a/foo')),
@@ -53,9 +55,9 @@ flutter:
       ]);
     });
 
-    testWithoutContext('does not crash on empty entry', () {
-      final BufferLogger logger = BufferLogger.test();
-      const String manifest = '''
+    test('does not crash on empty entry', () {
+      final logger = BufferLogger.test();
+      const manifest = '''
 name: test
 dependencies:
   flutter:
@@ -72,10 +74,10 @@ flutter:
       expect(logger.errorText, contains('Asset manifest contains a null or empty uri.'));
     });
 
-    testWithoutContext('handles special characters in asset URIs', () {
-      final BufferLogger logger = BufferLogger.test();
+    test('handles special characters in asset URIs', () {
+      final logger = BufferLogger.test();
 
-      const String manifest = '''
+      const manifest = '''
 name: test
 dependencies:
   flutter:
@@ -88,20 +90,22 @@ flutter:
     - lib/gallery/aaa bbb
 ''';
 
-      final FlutterManifest flutterManifest =
-          FlutterManifest.createFromString(manifest, logger: logger)!;
+      final FlutterManifest flutterManifest = FlutterManifest.createFromString(
+        manifest,
+        logger: logger,
+      )!;
       final List<AssetsEntry> assets = flutterManifest.assets;
 
       expect(assets, <AssetsEntry>[
-        AssetsEntry(uri: Uri.parse('lib/gallery/abc%23xyz')),
-        AssetsEntry(uri: Uri.parse('lib/gallery/abc%3Fxyz')),
+        AssetsEntry(uri: Uri.parse('lib/gallery/abc#xyz')),
+        AssetsEntry(uri: Uri.parse('lib/gallery/abc?xyz')),
         AssetsEntry(uri: Uri.parse('lib/gallery/aaa%20bbb')),
       ]);
     });
 
-    testWithoutContext('parses an asset with flavors', () async {
-      final BufferLogger logger = BufferLogger.test();
-      const String manifest = '''
+    test('parses an asset with flavors', () async {
+      final logger = BufferLogger.test();
+      const manifest = '''
 name: test
 dependencies:
   flutter:
@@ -115,18 +119,20 @@ flutter:
         - strawberry
 ''';
 
-      final FlutterManifest flutterManifest =
-          FlutterManifest.createFromString(manifest, logger: logger)!;
+      final FlutterManifest flutterManifest = FlutterManifest.createFromString(
+        manifest,
+        logger: logger,
+      )!;
 
       expect(flutterManifest.assets, <AssetsEntry>[
         AssetsEntry(uri: Uri.parse('a/foo'), flavors: const <String>{'apple', 'strawberry'}),
       ]);
     });
 
-    testWithoutContext("prints an error when an asset entry's flavor is not a string", () async {
-      final BufferLogger logger = BufferLogger.test();
+    test("prints an error when an asset entry's flavor is not a string", () async {
+      final logger = BufferLogger.test();
 
-      const String manifest = '''
+      const manifest = '''
 name: test
 dependencies:
   flutter:

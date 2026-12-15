@@ -9,7 +9,8 @@
 /// @docImport 'layer.dart';
 library;
 
-import 'dart:ui' as ui show PictureRecorder, SceneBuilder, SemanticsUpdate;
+import 'dart:async';
+import 'dart:ui' as ui show PictureRecorder, Rect, SceneBuilder, SemanticsUpdate;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
@@ -56,7 +57,8 @@ mixin RendererBinding
     platformDispatcher
       ..onMetricsChanged = handleMetricsChanged
       ..onTextScaleFactorChanged = handleTextScaleFactorChanged
-      ..onPlatformBrightnessChanged = handlePlatformBrightnessChanged;
+      ..onPlatformBrightnessChanged = handlePlatformBrightnessChanged
+      ..onAlwaysUse24HourFormatChanged = handleAlwaysUse24HourFormatChanged;
     addPersistentFrameCallback(_handlePersistentFrameCallback);
     initMouseTracker();
     if (kIsWeb) {
@@ -85,43 +87,49 @@ mixin RendererBinding
         setter: (bool value) async {
           if (debugInvertOversizedImages != value) {
             debugInvertOversizedImages = value;
-            return _forceRepaint();
+            // We don't want to block the vm service response on the frame
+            // actually rendering, just schedule it and return;
+            unawaited(_forceRepaint());
           }
-          return Future<void>.value();
         },
       );
       registerBoolServiceExtension(
         name: RenderingServiceExtensions.debugPaint.name,
         getter: () async => debugPaintSizeEnabled,
-        setter: (bool value) {
+        setter: (bool value) async {
           if (debugPaintSizeEnabled == value) {
-            return Future<void>.value();
+            return;
           }
           debugPaintSizeEnabled = value;
-          return _forceRepaint();
+          // We don't want to block the vm service response on the frame
+          // actually rendering, just schedule it and return;
+          unawaited(_forceRepaint());
         },
       );
       registerBoolServiceExtension(
         name: RenderingServiceExtensions.debugPaintBaselinesEnabled.name,
         getter: () async => debugPaintBaselinesEnabled,
-        setter: (bool value) {
+        setter: (bool value) async {
           if (debugPaintBaselinesEnabled == value) {
-            return Future<void>.value();
+            return;
           }
           debugPaintBaselinesEnabled = value;
-          return _forceRepaint();
+          // We don't want to block the vm service response on the frame
+          // actually rendering, just schedule it and return;
+          unawaited(_forceRepaint());
         },
       );
       registerBoolServiceExtension(
         name: RenderingServiceExtensions.repaintRainbow.name,
         getter: () async => debugRepaintRainbowEnabled,
-        setter: (bool value) {
+        setter: (bool value) async {
           final bool repaint = debugRepaintRainbowEnabled && !value;
           debugRepaintRainbowEnabled = value;
           if (repaint) {
-            return _forceRepaint();
+            // We don't want to block the vm service response on the frame
+            // actually rendering, just schedule it and return;
+            unawaited(_forceRepaint());
           }
-          return Future<void>.value();
         },
       );
       registerServiceExtension(
@@ -133,34 +141,40 @@ mixin RendererBinding
       registerBoolServiceExtension(
         name: RenderingServiceExtensions.debugDisableClipLayers.name,
         getter: () async => debugDisableClipLayers,
-        setter: (bool value) {
+        setter: (bool value) async {
           if (debugDisableClipLayers == value) {
-            return Future<void>.value();
+            return;
           }
           debugDisableClipLayers = value;
-          return _forceRepaint();
+          // We don't want to block the vm service response on the frame
+          // actually rendering, just schedule it and return;
+          unawaited(_forceRepaint());
         },
       );
       registerBoolServiceExtension(
         name: RenderingServiceExtensions.debugDisablePhysicalShapeLayers.name,
         getter: () async => debugDisablePhysicalShapeLayers,
-        setter: (bool value) {
+        setter: (bool value) async {
           if (debugDisablePhysicalShapeLayers == value) {
-            return Future<void>.value();
+            return;
           }
           debugDisablePhysicalShapeLayers = value;
-          return _forceRepaint();
+          // We don't want to block the vm service response on the frame
+          // actually rendering, just schedule it and return;
+          unawaited(_forceRepaint());
         },
       );
       registerBoolServiceExtension(
         name: RenderingServiceExtensions.debugDisableOpacityLayers.name,
         getter: () async => debugDisableOpacityLayers,
-        setter: (bool value) {
+        setter: (bool value) async {
           if (debugDisableOpacityLayers == value) {
-            return Future<void>.value();
+            return;
           }
           debugDisableOpacityLayers = value;
-          return _forceRepaint();
+          // We don't want to block the vm service response on the frame
+          // actually rendering, just schedule it and return;
+          unawaited(_forceRepaint());
         },
       );
       return true;
@@ -389,7 +403,7 @@ mixin RendererBinding
   @protected
   @visibleForTesting
   void handleMetricsChanged() {
-    bool forceFrame = false;
+    var forceFrame = false;
     for (final RenderView view in renderViews) {
       forceFrame = forceFrame || view.child != null;
       view.configuration = createViewConfigurationFor(view);
@@ -432,6 +446,12 @@ mixin RendererBinding
   @protected
   void handlePlatformBrightnessChanged() {}
 
+  /// Called when the [PlatformDispatcher.alwaysUse24HourFormat] setting changes.
+  ///
+  /// See [dart:ui.PlatformDispatcher.onAlwaysUse24HourFormatChanged].
+  @protected
+  void handleAlwaysUse24HourFormatChanged() {}
+
   /// Creates a [MouseTracker] which manages state about currently connected
   /// mice, for hover notification.
   ///
@@ -442,7 +462,7 @@ mixin RendererBinding
     _mouseTracker =
         tracker ??
         MouseTracker((Offset position, int viewId) {
-          final HitTestResult result = HitTestResult();
+          final result = HitTestResult();
           hitTestInView(result, position, viewId);
           return result;
         });
@@ -472,10 +492,76 @@ mixin RendererBinding
     );
   }
 
+  @override
+  ui.Rect? getRectOfSemanticsNodeInViewCoordinates(int viewId, int nodeId) {
+    final RenderView? renderView = _viewIdToRenderView[viewId];
+    assert(
+      renderView != null,
+      'getRectOfSemanticsNodeInViewCoordinates was called for unknown view $viewId.',
+    );
+    if (renderView == null) {
+      return null;
+    }
+
+    final SemanticsOwner? semanticsOwner = renderView.owner?.semanticsOwner;
+    assert(
+      semanticsOwner != null,
+      'getRectOfSemanticsNodeInViewCoordinates was called for view $viewId, but the view does not have a '
+      'SemanticsOwner. Semantics must be enabled for the lookup to succeed.',
+    );
+    if (semanticsOwner == null) {
+      return null;
+    }
+
+    final SemanticsNode? node = semanticsOwner.getSemanticsNode(nodeId);
+    assert(
+      node != null,
+      'getRectOfSemanticsNodeInViewCoordinates was called for unknown node $nodeId in view $viewId.',
+    );
+    if (node == null) {
+      return null;
+    }
+
+    var transform = Matrix4.identity();
+    SemanticsNode? current = node;
+    while (current != null) {
+      if (current.transform != null) {
+        transform = current.transform! * transform as Matrix4;
+      }
+      current = current.parent;
+    }
+
+    // The walk above accumulates RenderView's root transform, which scales
+    // from logical to physical pixels. Undo it with the same matrix the
+    // framework applied, so the result is in logical pixels regardless of
+    // what that matrix encodes.
+    final rootInverse = Matrix4.copy(renderView.configuration.toMatrix())..invert();
+    transform = rootInverse * transform as Matrix4;
+
+    return MatrixUtils.transformRect(transform, node.rect);
+  }
+
   void _handleWebFirstFrame(Duration _) {
     assert(kIsWeb);
-    const MethodChannel methodChannel = MethodChannel('flutter/service_worker');
-    methodChannel.invokeMethod<void>('first-frame');
+    // Best-effort notification: there may be no handler registered for this
+    // channel, so a missing handler is not an error. Other failures are still
+    // reported below.
+    const methodChannel = OptionalMethodChannel('flutter/service_worker');
+    methodChannel
+        .invokeMethod<void>('first-frame')
+        .then(
+          (_) {},
+          onError: (Object error, StackTrace stack) {
+            FlutterError.reportError(
+              FlutterErrorDetails(
+                exception: error,
+                stack: stack,
+                library: 'rendering library',
+                context: ErrorDescription('while sending the first-frame event'),
+              ),
+            );
+          },
+        );
   }
 
   void _handlePersistentFrameCallback(Duration timeStamp) {
@@ -704,18 +790,18 @@ String _debugCollectSemanticsTrees(DebugSemanticsDumpOrder childOrder) {
   if (RendererBinding.instance.renderViews.isEmpty) {
     return 'No render tree root was added to the binding.';
   }
-  const String explanation =
+  const explanation =
       'For performance reasons, the framework only generates semantics when asked to do so by the platform.\n'
       'Usually, platforms only ask for semantics when assistive technologies (like screen readers) are running.\n'
       'To generate semantics, try turning on an assistive technology (like VoiceOver or TalkBack) on your device.';
-  final List<String> trees = <String>[];
-  bool printedExplanation = false;
+  final trees = <String>[];
+  var printedExplanation = false;
   for (final RenderView renderView in RendererBinding.instance.renderViews) {
     final String? tree = renderView.debugSemantics?.toStringDeep(childOrder: childOrder);
     if (tree != null) {
       trees.add(tree);
     } else {
-      String message = 'Semantics not generated for $renderView.';
+      var message = 'Semantics not generated for $renderView.';
       if (!printedExplanation) {
         printedExplanation = true;
         message = '$message\n$explanation';

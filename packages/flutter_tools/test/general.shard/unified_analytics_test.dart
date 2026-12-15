@@ -11,8 +11,8 @@ import '../src/common.dart';
 import '../src/fakes.dart';
 
 void main() {
-  const String userBranch = 'abc123';
-  const String clientIde = 'VSCode';
+  const userBranch = 'abc123';
+  const clientIde = 'VSCode';
 
   late MemoryFileSystem fs;
   late Config config;
@@ -35,21 +35,17 @@ void main() {
       expect(enabledFeatures, isNull);
     });
 
-    testWithoutContext('getEnabledFeatures not null', () {
+    test('getEnabledFeatures not null', () {
       config.setValue('cli-animations', true);
-      config.setValue('enable-flutter-preview', true);
 
       final String? enabledFeatures = getEnabledFeatures(config);
       expect(enabledFeatures, isNotNull);
-      expect(
-        enabledFeatures!.split(','),
-        unorderedEquals(<String>['enable-flutter-preview', 'cli-animations']),
-      );
+      expect(enabledFeatures!.split(','), unorderedEquals(<String>['cli-animations']));
     });
   });
 
   group('Unit testing getAnalytics', () {
-    testWithoutContext('Successfully creates the instance for standard branch', () {
+    test('Successfully creates the instance for standard branch', () {
       final Analytics analytics = getAnalytics(
         runningOnBot: false,
         flutterVersion: FakeFlutterVersion(),
@@ -67,7 +63,7 @@ void main() {
       expect(analytics, isNot(isA<NoOpAnalytics>()));
     });
 
-    testWithoutContext('NoOp instance for user branch', () {
+    test('NoOp instance for user branch', () {
       final Analytics analytics = getAnalytics(
         runningOnBot: false,
         flutterVersion: FakeFlutterVersion(
@@ -88,7 +84,7 @@ void main() {
       expect(analytics, isA<NoOpAnalytics>());
     });
 
-    testWithoutContext('NoOp instance for unknown branch', () {
+    test('NoOp instance for unknown branch', () {
       final Analytics analytics = getAnalytics(
         runningOnBot: false,
         flutterVersion: FakeFlutterVersion(frameworkRevision: 'unknown'),
@@ -106,7 +102,7 @@ void main() {
       expect(analytics, isA<NoOpAnalytics>());
     });
 
-    testWithoutContext('NoOp instance when running on bots', () {
+    test('NoOp instance when running on bots', () {
       final Analytics analytics = getAnalytics(
         runningOnBot: true,
         flutterVersion: FakeFlutterVersion(),
@@ -124,7 +120,7 @@ void main() {
       expect(analytics, isA<NoOpAnalytics>());
     });
 
-    testWithoutContext('NoOp instance when suppressing via env variable', () {
+    test('NoOp instance when suppressing via env variable', () {
       final Analytics analytics = getAnalytics(
         runningOnBot: false,
         flutterVersion: FakeFlutterVersion(),
@@ -142,7 +138,77 @@ void main() {
       expect(analytics, isA<NoOpAnalytics>());
     });
 
-    testWithoutContext('Suppression prevents events from being sent', () {
+    test('NoOp instance when suppressed by an inherited DASH__SUPPRESS_ANALYTICS', () {
+      final Analytics analytics = getAnalytics(
+        runningOnBot: false,
+        flutterVersion: FakeFlutterVersion(),
+        environment: <String, String>{DashEnvVar.suppressAnalytics.name: 'true'},
+        analyticsOverride: analyticsOverride,
+        clientIde: clientIde,
+        config: config,
+      );
+
+      expect(
+        analytics.clientId,
+        NoOpAnalytics.staticClientId,
+        reason: 'The client ID should match the NoOp client id',
+      );
+      expect(analytics, isA<NoOpAnalytics>());
+    });
+
+    for (final value in const <String>['false', 'TRUE', '1', '']) {
+      test('DASH__SUPPRESS_ANALYTICS="$value" does not suppress analytics', () {
+        final Analytics analytics = getAnalytics(
+          runningOnBot: false,
+          flutterVersion: FakeFlutterVersion(),
+          environment: <String, String>{DashEnvVar.suppressAnalytics.name: value},
+          analyticsOverride: analyticsOverride,
+          clientIde: clientIde,
+          config: config,
+        );
+
+        expect(analytics, isNot(isA<NoOpAnalytics>()));
+      });
+    }
+
+    test('DASH__SUPPRESS_ANALYTICS takes precedence over the AI agent bot exemption', () {
+      final Analytics analytics = getAnalytics(
+        runningOnBot: true,
+        flutterVersion: FakeFlutterVersion(),
+        environment: <String, String>{'CLAUDECODE': '1', DashEnvVar.suppressAnalytics.name: 'true'},
+        analyticsOverride: analyticsOverride,
+        clientIde: clientIde,
+        config: config,
+      );
+
+      expect(analytics, isA<NoOpAnalytics>());
+    });
+
+    test('either suppression env variable suppresses when the other is false', () {
+      for (final environment in <Map<String, String>>[
+        <String, String>{
+          'FLUTTER_SUPPRESS_ANALYTICS': 'false',
+          DashEnvVar.suppressAnalytics.name: 'true',
+        },
+        <String, String>{
+          'FLUTTER_SUPPRESS_ANALYTICS': 'true',
+          DashEnvVar.suppressAnalytics.name: 'false',
+        },
+      ]) {
+        final Analytics analytics = getAnalytics(
+          runningOnBot: false,
+          flutterVersion: FakeFlutterVersion(),
+          environment: environment,
+          analyticsOverride: analyticsOverride,
+          clientIde: clientIde,
+          config: config,
+        );
+
+        expect(analytics, isA<NoOpAnalytics>(), reason: 'environment: $environment');
+      }
+    });
+
+    test('Suppression prevents events from being sent', () {
       expect(analyticsOverride.okToSend, true);
       analyticsOverride.send(Event.surveyShown(surveyId: 'surveyId'));
       expect(analyticsOverride.sentEvents, hasLength(1));
@@ -154,7 +220,7 @@ void main() {
       expect(analyticsOverride.sentEvents, hasLength(1));
     });
 
-    testWithoutContext('Client IDE is passed and found in events', () {
+    test('Client IDE is passed and found in events', () {
       final Analytics analytics = getAnalytics(
         runningOnBot: false,
         flutterVersion: FakeFlutterVersion(),
@@ -166,6 +232,52 @@ void main() {
       analytics as FakeAnalytics;
 
       expect(analytics.userProperty.clientIde, 'VSCode');
+    });
+
+    test('getAnalytics bypasses bot check when running on bots if run by an AI agent', () {
+      // Normally returns NoOpAnalytics when running on bot
+      final Analytics analyticsNormalBot = getAnalytics(
+        runningOnBot: true,
+        flutterVersion: FakeFlutterVersion(),
+        environment: const <String, String>{},
+        analyticsOverride: analyticsOverride,
+        clientIde: clientIde,
+        config: config,
+      );
+      expect(analyticsNormalBot, isA<NoOpAnalytics>());
+
+      // Bypasses NoOpAnalytics check and returns analyticsOverride when AI agent is detected
+      final Analytics analyticsAgentBot = getAnalytics(
+        runningOnBot: true,
+        flutterVersion: FakeFlutterVersion(),
+        environment: const <String, String>{'CLAUDECODE': '1'},
+        analyticsOverride: analyticsOverride,
+        clientIde: clientIde,
+        config: config,
+      );
+      expect(analyticsAgentBot, isNot(isA<NoOpAnalytics>()));
+      expect(analyticsAgentBot, equals(analyticsOverride));
+    });
+
+    test('Agent is passed and found in events', () {
+      final FakeAnalytics fakeAnalytics = getInitializedFakeAnalyticsInstance(
+        fs: fs,
+        fakeFlutterVersion: FakeFlutterVersion(),
+        clientIde: clientIde,
+        agent: 'Claude Code',
+      );
+
+      final Analytics analytics = getAnalytics(
+        runningOnBot: false,
+        flutterVersion: FakeFlutterVersion(),
+        environment: const <String, String>{},
+        analyticsOverride: fakeAnalytics,
+        clientIde: clientIde,
+        config: config,
+      );
+      analytics as FakeAnalytics;
+
+      expect(analytics.userProperty.aiAgent, 'Claude Code');
     });
   });
 }

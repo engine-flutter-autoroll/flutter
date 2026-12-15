@@ -11,6 +11,7 @@ library;
 import 'package:flutter/foundation.dart';
 
 import 'basic_types.dart';
+import 'debug.dart';
 
 /// Base class for [BorderRadius] that allows for text-direction aware resolution.
 ///
@@ -25,6 +26,72 @@ abstract class BorderRadiusGeometry {
   /// Abstract const constructor. This constructor enables subclasses to provide
   /// const constructors so that they can be used in const expressions.
   const BorderRadiusGeometry();
+
+  /// Creates a [BorderRadius] where all radii are `radius`.
+  // The radius applies equally on all sides, so BorderRadiusDirectional is
+  // irrelevant in this case.
+  const factory BorderRadiusGeometry.all(Radius radius) = BorderRadius.all;
+
+  /// Creates a [BorderRadius] where all radii are [Radius.circular] with the given
+  /// radius.
+  ///
+  /// Consider using the `const` [BorderRadiusGeometry.all] constructor
+  /// for better performance.
+  // The radius applies equally on all sides, so BorderRadiusDirectional is
+  // irrelevant in this case.
+  factory BorderRadiusGeometry.circular(double radius) = BorderRadius.circular;
+
+  /// Creates a horizontally symmetrical border radius.
+  ///
+  /// Utilizing the `left` and `right` properties will return a [BorderRadius],
+  /// while `start` and `end` will yield a [BorderRadiusDirectional]. These
+  /// properties cannot be used interchangeably.
+  factory BorderRadiusGeometry.horizontal({
+    Radius? left, // BorderRadius
+    Radius? right, // BorderRadius
+    Radius? start, // BorderRadiusDirectional
+    Radius? end, // BorderRadiusDirectional
+  }) {
+    assert(
+      (left == null && right == null) || (start == null && end == null),
+      'The left and right values cannot be used in conjunction with start and end.',
+    );
+
+    if (start != null || end != null) {
+      return BorderRadiusDirectional.horizontal(
+        start: start ?? Radius.zero,
+        end: end ?? Radius.zero,
+      );
+    }
+    return BorderRadius.horizontal(left: left ?? Radius.zero, right: right ?? Radius.zero);
+  }
+
+  /// Creates a [BorderRadius] with only the given non-zero values.
+  ///
+  /// The other corners will be right angles.
+  const factory BorderRadiusGeometry.only({
+    Radius topLeft,
+    Radius topRight,
+    Radius bottomLeft,
+    Radius bottomRight,
+  }) = BorderRadius.only;
+
+  /// Creates a [BorderRadiusDirectional] with only the given non-zero values.
+  ///
+  /// The other corners will be right angles.
+  const factory BorderRadiusGeometry.directional({
+    Radius topStart,
+    Radius topEnd,
+    Radius bottomStart,
+    Radius bottomEnd,
+  }) = BorderRadiusDirectional.only;
+
+  /// Creates a vertically symmetric [BorderRadius] where the top and bottom
+  /// sides of the rectangle have the same radii.
+  const factory BorderRadiusGeometry.vertical({Radius top, Radius bottom}) = BorderRadius.vertical;
+
+  /// A [BorderRadius] with all zero radii.
+  static const BorderRadiusGeometry zero = BorderRadius.zero;
 
   Radius get _topLeft;
   Radius get _topRight;
@@ -138,9 +205,9 @@ abstract class BorderRadiusGeometry {
     if (identical(a, b)) {
       return a;
     }
-    a ??= BorderRadius.zero;
-    b ??= BorderRadius.zero;
-    return a.add((b.subtract(a)) * t);
+    final BorderRadiusGeometry firstBorderRadius = a ?? BorderRadius.zero;
+    final BorderRadiusGeometry secondBorderRadius = b ?? BorderRadius.zero;
+    return firstBorderRadius.add((secondBorderRadius.subtract(firstBorderRadius)) * t);
   }
 
   /// Convert this instance into a [BorderRadius], so that the radii are
@@ -167,9 +234,9 @@ abstract class BorderRadiusGeometry {
       }
     } else {
       // visuals aren't the same and at least one isn't zero
-      final StringBuffer result = StringBuffer();
+      final result = StringBuffer();
       result.write('BorderRadius.only(');
-      bool comma = false;
+      var comma = false;
       if (_topLeft != Radius.zero) {
         result.write('topLeft: $_topLeft');
         comma = true;
@@ -207,9 +274,9 @@ abstract class BorderRadiusGeometry {
       }
     } else {
       // logicals aren't the same and at least one isn't zero
-      final StringBuffer result = StringBuffer();
+      final result = StringBuffer();
       result.write('BorderRadiusDirectional.only(');
-      bool comma = false;
+      var comma = false;
       if (_topStart != Radius.zero) {
         result.write('topStart: $_topStart');
         comma = true;
@@ -289,7 +356,10 @@ class BorderRadius extends BorderRadiusGeometry {
   const BorderRadius.all(Radius radius)
     : this.only(topLeft: radius, topRight: radius, bottomLeft: radius, bottomRight: radius);
 
-  /// Creates a border radius where all radii are [Radius.circular(radius)].
+  /// Creates a border radius where all radii are [Radius.circular] with the given
+  /// radius.
+  ///
+  /// Consider using the `const` [BorderRadius.all] constructor for better performance.
   BorderRadius.circular(double radius) : this.all(Radius.circular(radius));
 
   /// Creates a vertically symmetric border radius where the top and bottom
@@ -375,6 +445,23 @@ class BorderRadius extends BorderRadiusGeometry {
     // converting them to an RRect to be rendered, since negative radii on
     // RRects don't make sense.
     return RRect.fromRectAndCorners(
+      rect,
+      topLeft: topLeft.clamp(minimum: Radius.zero),
+      topRight: topRight.clamp(minimum: Radius.zero),
+      bottomLeft: bottomLeft.clamp(minimum: Radius.zero),
+      bottomRight: bottomRight.clamp(minimum: Radius.zero),
+    );
+  }
+
+  /// Creates an [RSuperellipse] from the current border radius and a [Rect].
+  ///
+  /// If any of the radii have negative values in x or y, those values will be
+  /// clamped to zero in order to produce a valid [RRect].
+  RSuperellipse toRSuperellipse(Rect rect) {
+    // Because the current radii could be negative, we must clamp them before
+    // converting them to an RRect to be rendered, since negative radii on
+    // RRects don't make sense.
+    return RSuperellipse.fromRectAndCorners(
       rect,
       topLeft: topLeft.clamp(minimum: Radius.zero),
       topRight: topRight.clamp(minimum: Radius.zero),
@@ -520,7 +607,11 @@ class BorderRadiusDirectional extends BorderRadiusGeometry {
   const BorderRadiusDirectional.all(Radius radius)
     : this.only(topStart: radius, topEnd: radius, bottomStart: radius, bottomEnd: radius);
 
-  /// Creates a border radius where all radii are [Radius.circular(radius)].
+  /// Creates a border radius where all radii are [Radius.circular] with the given
+  /// radius.
+  ///
+  /// Consider using the `const` [BorderRadiusDirectional.all] constructor
+  /// for better performance.
   BorderRadiusDirectional.circular(double radius) : this.all(Radius.circular(radius));
 
   /// Creates a vertically symmetric border radius where the top and bottom
@@ -706,7 +797,7 @@ class BorderRadiusDirectional extends BorderRadiusGeometry {
 
   @override
   BorderRadius resolve(TextDirection? direction) {
-    assert(direction != null);
+    assert(debugCheckCanResolveTextDirection(direction, '$BorderRadiusDirectional'));
     switch (direction!) {
       case TextDirection.rtl:
         return BorderRadius.only(
@@ -835,7 +926,7 @@ class _MixedBorderRadius extends BorderRadiusGeometry {
 
   @override
   BorderRadius resolve(TextDirection? direction) {
-    assert(direction != null);
+    assert(debugCheckCanResolveTextDirection(direction, '$_MixedBorderRadius'));
     switch (direction!) {
       case TextDirection.rtl:
         return BorderRadius.only(

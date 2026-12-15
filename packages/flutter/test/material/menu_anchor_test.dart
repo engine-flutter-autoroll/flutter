@@ -9,15 +9,16 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:leak_tracker/leak_tracker.dart';
+import 'package:leak_tracker_flutter_testing/leak_tracker_flutter_testing.dart';
 
 import '../widgets/semantics_tester.dart';
 
 void main() {
   late MenuController controller;
   String? focusedMenu;
-  final List<TestMenu> selected = <TestMenu>[];
-  final List<TestMenu> opened = <TestMenu>[];
-  final List<TestMenu> closed = <TestMenu>[];
+  final selected = <TestMenu>[];
+  final opened = <TestMenu>[];
+  final closed = <TestMenu>[];
   final GlobalKey menuItemKey = GlobalKey();
 
   void onPressed(TestMenu item) {
@@ -61,6 +62,19 @@ void main() {
     return find.byWidgetPredicate((Widget widget) => widget.runtimeType.toString() == '_MenuPanel');
   }
 
+  List<RenderObject> ancestorRenderTheaters(RenderObject child) {
+    final results = <RenderObject>[];
+    RenderObject? node = child;
+    while (node != null) {
+      if (node.runtimeType.toString() == '_RenderTheater') {
+        results.add(node);
+      }
+      final RenderObject? parent = node.parent;
+      node = parent is RenderObject ? parent : null;
+    }
+    return results;
+  }
+
   Finder findMenuBarItemLabels() {
     return find.byWidgetPredicate(
       (Widget widget) => widget.runtimeType.toString() == '_MenuItemLabel',
@@ -86,7 +100,7 @@ void main() {
     void Function(TestMenu)? onOpen,
     void Function(TestMenu)? onClose,
   }) {
-    final FocusNode focusNode = FocusNode();
+    final focusNode = FocusNode();
     addTearDown(focusNode.dispose);
     return MaterialApp(
       theme: ThemeData(useMaterial3: false),
@@ -157,7 +171,7 @@ void main() {
   Future<TestGesture> hoverOver(WidgetTester tester, Finder finder) async {
     final TestGesture gesture = await tester.createGesture(kind: PointerDeviceKind.mouse);
     await gesture.moveTo(tester.getCenter(finder));
-    await tester.pumpAndSettle();
+    await tester.pump();
     return gesture;
   }
 
@@ -212,6 +226,10 @@ void main() {
       equals(const Rect.fromLTRB(145.0, 0.0, 655.0, 48.0)),
     );
     expect(
+      tester.getRect(find.byType(MenuBar)),
+      equals(const Rect.fromLTRB(145.0, 0.0, 655.0, 48.0)),
+    );
+    expect(
       tester.getRect(find.widgetWithText(MenuItemButton, TestMenu.subMenu10.label)),
       equals(const Rect.fromLTRB(257.0, 56.0, 471.0, 104.0)),
     );
@@ -249,8 +267,12 @@ void main() {
       equals(const Rect.fromLTRB(161.0, 0.0, 639.0, 40.0)),
     );
     expect(
+      tester.getRect(find.byType(MenuBar)),
+      equals(const Rect.fromLTRB(161.0, 0.0, 639.0, 40.0)),
+    );
+    expect(
       tester.getRect(find.widgetWithText(MenuItemButton, TestMenu.subMenu10.label)),
-      equals(const Rect.fromLTRB(265.0, 40.0, 467.0, 80.0)),
+      equals(const Rect.fromLTRB(265.0, 48.0, 467.0, 88.0)),
     );
     expect(
       tester.getRect(
@@ -258,7 +280,7 @@ void main() {
             .ancestor(of: find.text(TestMenu.subMenu10.label), matching: find.byType(Material))
             .at(1),
       ),
-      equals(const Rect.fromLTRB(265.0, 40.0, 467.0, 160.0)),
+      equals(const Rect.fromLTRB(265.0, 40.0, 467.0, 176.0)),
     );
 
     await tester.pumpWidget(Container());
@@ -274,7 +296,7 @@ void main() {
     // 590 = 695 - 105
     expect(
       tester.getRect(find.byType(MenuBar)),
-      equals(const Rect.fromLTRB(105.0, 0.0, 695.0, 72.0)),
+      equals(const Rect.fromLTRB(105.0, 0.0, 695.0, 56.0)),
     );
 
     // Open and make sure things are the right size.
@@ -283,11 +305,11 @@ void main() {
 
     expect(
       tester.getRect(find.byType(MenuBar)),
-      equals(const Rect.fromLTRB(105.0, 0.0, 695.0, 72.0)),
+      equals(const Rect.fromLTRB(105.0, 0.0, 695.0, 56.0)),
     );
     expect(
       tester.getRect(find.widgetWithText(MenuItemButton, TestMenu.subMenu10.label)),
-      equals(const Rect.fromLTRB(257.0, 80.0, 491.0, 136.0)),
+      equals(const Rect.fromLTRB(257.0, 64.0, 491.0, 120.0)),
     );
     expect(
       tester.getRect(
@@ -295,12 +317,12 @@ void main() {
             .ancestor(of: find.text(TestMenu.subMenu10.label), matching: find.byType(Material))
             .at(1),
       ),
-      equals(const Rect.fromLTRB(249.0, 64.0, 499.0, 264.0)),
+      equals(const Rect.fromLTRB(249.0, 56.0, 499.0, 240.0)),
     );
   });
 
   testWidgets('Menu defaults', (WidgetTester tester) async {
-    final ThemeData themeData = ThemeData();
+    final themeData = ThemeData();
     await tester.pumpWidget(
       MaterialApp(
         theme: themeData,
@@ -314,8 +336,9 @@ void main() {
     );
 
     // Menu bar (horizontal menu).
-    Finder menuMaterial =
-        find.ancestor(of: find.byType(TextButton), matching: find.byType(Material)).first;
+    Finder menuMaterial = find
+        .ancestor(of: find.byType(TextButton), matching: find.byType(Material))
+        .first;
 
     Material material = tester.widget<Material>(menuMaterial);
     expect(opened, isEmpty);
@@ -328,8 +351,9 @@ void main() {
       const RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(4.0))),
     );
 
-    Finder buttonMaterial =
-        find.descendant(of: find.byType(TextButton), matching: find.byType(Material)).first;
+    Finder buttonMaterial = find
+        .descendant(of: find.byType(TextButton), matching: find.byType(Material))
+        .first;
     material = tester.widget<Material>(buttonMaterial);
     expect(material.color, Colors.transparent);
     expect(material.elevation, 0.0);
@@ -342,13 +366,12 @@ void main() {
     await tester.tap(find.text(TestMenu.mainMenu1.label));
     await tester.pump();
 
-    menuMaterial =
-        find
-            .ancestor(
-              of: find.widgetWithText(TextButton, TestMenu.subMenu10.label),
-              matching: find.byType(Material),
-            )
-            .first;
+    menuMaterial = find
+        .ancestor(
+          of: find.widgetWithText(TextButton, TestMenu.subMenu10.label),
+          matching: find.byType(Material),
+        )
+        .first;
 
     material = tester.widget<Material>(menuMaterial);
     expect(opened.last, equals(TestMenu.mainMenu1));
@@ -361,13 +384,12 @@ void main() {
       const RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(4.0))),
     );
 
-    buttonMaterial =
-        find
-            .descendant(
-              of: find.widgetWithText(TextButton, TestMenu.subMenu10.label),
-              matching: find.byType(Material),
-            )
-            .first;
+    buttonMaterial = find
+        .descendant(
+          of: find.widgetWithText(TextButton, TestMenu.subMenu10.label),
+          matching: find.byType(Material),
+        )
+        .first;
     material = tester.widget<Material>(buttonMaterial);
     expect(material.color, Colors.transparent);
     expect(material.elevation, 0.0);
@@ -386,7 +408,7 @@ void main() {
   });
 
   testWidgets('Menu defaults - disabled', (WidgetTester tester) async {
-    final ThemeData themeData = ThemeData();
+    final themeData = ThemeData();
     await tester.pumpWidget(
       MaterialApp(
         theme: themeData,
@@ -400,13 +422,12 @@ void main() {
     );
 
     // Menu bar (horizontal menu).
-    Finder menuMaterial =
-        find
-            .ancestor(
-              of: find.widgetWithText(TextButton, TestMenu.mainMenu5.label),
-              matching: find.byType(Material),
-            )
-            .first;
+    Finder menuMaterial = find
+        .ancestor(
+          of: find.widgetWithText(TextButton, TestMenu.mainMenu5.label),
+          matching: find.byType(Material),
+        )
+        .first;
 
     Material material = tester.widget<Material>(menuMaterial);
     expect(opened, isEmpty);
@@ -419,13 +440,12 @@ void main() {
       const RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(4.0))),
     );
 
-    Finder buttonMaterial =
-        find
-            .descendant(
-              of: find.widgetWithText(TextButton, TestMenu.mainMenu5.label),
-              matching: find.byType(Material),
-            )
-            .first;
+    Finder buttonMaterial = find
+        .descendant(
+          of: find.widgetWithText(TextButton, TestMenu.mainMenu5.label),
+          matching: find.byType(Material),
+        )
+        .first;
     material = tester.widget<Material>(buttonMaterial);
     expect(material.color, Colors.transparent);
     expect(material.elevation, 0.0);
@@ -436,13 +456,12 @@ void main() {
     await tester.tap(find.text(TestMenu.mainMenu2.label));
     await tester.pump();
 
-    menuMaterial =
-        find
-            .ancestor(
-              of: find.widgetWithText(TextButton, TestMenu.subMenu20.label),
-              matching: find.byType(Material),
-            )
-            .first;
+    menuMaterial = find
+        .ancestor(
+          of: find.widgetWithText(TextButton, TestMenu.subMenu20.label),
+          matching: find.byType(Material),
+        )
+        .first;
 
     material = tester.widget<Material>(menuMaterial);
     expect(material.color, themeData.colorScheme.surfaceContainer);
@@ -454,13 +473,12 @@ void main() {
       const RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(4.0))),
     );
 
-    buttonMaterial =
-        find
-            .descendant(
-              of: find.widgetWithText(TextButton, TestMenu.subMenu20.label),
-              matching: find.byType(Material),
-            )
-            .first;
+    buttonMaterial = find
+        .descendant(
+          of: find.widgetWithText(TextButton, TestMenu.subMenu20.label),
+          matching: find.byType(Material),
+        )
+        .first;
     material = tester.widget<Material>(buttonMaterial);
     expect(material.color, Colors.transparent);
     expect(material.elevation, 0.0);
@@ -475,7 +493,7 @@ void main() {
   });
 
   testWidgets('Menu scrollbar inherits ScrollbarTheme', (WidgetTester tester) async {
-    const ScrollbarThemeData scrollbarTheme = ScrollbarThemeData(
+    const scrollbarTheme = ScrollbarThemeData(
       thumbColor: MaterialStatePropertyAll<Color?>(Color(0xffff0000)),
       thumbVisibility: MaterialStatePropertyAll<bool?>(true),
     );
@@ -489,7 +507,7 @@ void main() {
                 menuChildren: <Widget>[
                   MenuItemButton(
                     style: ButtonStyle(
-                      minimumSize: MaterialStateProperty.all<Size>(const Size.fromHeight(1000)),
+                      minimumSize: WidgetStateProperty.all<Size>(const Size.fromHeight(1000)),
                     ),
                     onPressed: () {},
                     child: const Text('Category'),
@@ -527,7 +545,7 @@ void main() {
                   menuChildren: <Widget>[
                     MenuItemButton(
                       style: ButtonStyle(
-                        minimumSize: MaterialStateProperty.all<Size>(const Size.fromHeight(1000)),
+                        minimumSize: WidgetStateProperty.all<Size>(const Size.fromHeight(1000)),
                       ),
                       onPressed: () {},
                       child: const Text('Category'),
@@ -552,7 +570,7 @@ void main() {
   testWidgets('Focus is returned to previous focus before invoking onPressed', (
     WidgetTester tester,
   ) async {
-    final FocusNode buttonFocus = FocusNode(debugLabel: 'Button Focus');
+    final buttonFocus = FocusNode(debugLabel: 'Button Focus');
     addTearDown(buttonFocus.dispose);
     FocusNode? focusInOnPressed;
 
@@ -565,7 +583,10 @@ void main() {
         home: Material(
           child: Column(
             children: <Widget>[
-              MenuBar(controller: controller, children: createTestMenus(onPressed: onMenuSelected)),
+              MenuBar(
+                controller: controller,
+                children: createTestMenus(onPressed: onMenuSelected),
+              ),
               ElevatedButton(
                 autofocus: true,
                 onPressed: () {},
@@ -653,7 +674,9 @@ void main() {
               children: <Widget>[
                 Row(
                   children: <Widget>[
-                    Expanded(child: MenuBar(children: createTestMenus(onPressed: onPressed))),
+                    Expanded(
+                      child: MenuBar(children: createTestMenus(onPressed: onPressed)),
+                    ),
                   ],
                 ),
                 const Expanded(child: Placeholder()),
@@ -716,7 +739,9 @@ void main() {
                 children: <Widget>[
                   Row(
                     children: <Widget>[
-                      Expanded(child: MenuBar(children: createTestMenus(onPressed: onPressed))),
+                      Expanded(
+                        child: MenuBar(children: createTestMenus(onPressed: onPressed)),
+                      ),
                     ],
                   ),
                   const Expanded(child: Placeholder()),
@@ -784,8 +809,9 @@ void main() {
       final Rect buttonRect = tester.getRect(find.byType(ElevatedButton));
       expect(buttonRect, equals(const Rect.fromLTRB(328.0, 14.0, 472.0, 62.0)));
 
-      final Finder findMenuScope =
-          find.ancestor(of: find.byKey(menuItemKey), matching: find.byType(FocusScope)).first;
+      final Finder findMenuScope = find
+          .ancestor(of: find.byKey(menuItemKey), matching: find.byType(FocusScope))
+          .first;
 
       // Open the menu and make sure things are the right size, in the right place.
       await tester.tap(find.text('Press Me'));
@@ -825,10 +851,9 @@ void main() {
       final Rect buttonRect = tester.getRect(find.byType(ElevatedButton));
       expect(buttonRect, equals(const Rect.fromLTRB(328.0, 14.0, 472.0, 62.0)));
 
-      final Finder findMenuScope =
-          find
-              .ancestor(of: find.text(TestMenu.subMenu00.label), matching: find.byType(FocusScope))
-              .first;
+      final Finder findMenuScope = find
+          .ancestor(of: find.text(TestMenu.subMenu00.label), matching: find.byType(FocusScope))
+          .first;
 
       // Open the menu and make sure things are the right size, in the right place.
       await tester.tap(find.text('Press Me'));
@@ -879,10 +904,9 @@ void main() {
       final Rect buttonRect = tester.getRect(find.byType(ElevatedButton));
       expect(buttonRect, equals(const Rect.fromLTRB(328.0, 14.0, 472.0, 62.0)));
 
-      final Finder findMenuScope =
-          find
-              .ancestor(of: find.text(TestMenu.subMenu00.label), matching: find.byType(FocusScope))
-              .first;
+      final Finder findMenuScope = find
+          .ancestor(of: find.text(TestMenu.subMenu00.label), matching: find.byType(FocusScope))
+          .first;
 
       // Open the menu and make sure things are the right size, in the right place.
       await tester.tap(find.text('Press Me'));
@@ -911,10 +935,9 @@ void main() {
       expect(buttonRect, equals(const Rect.fromLTRB(328.0, 14.0, 472.0, 62.0)));
       expect(buttonRect, equals(const Rect.fromLTRB(328.0, 14.0, 472.0, 62.0)));
 
-      final Finder findMenuScope =
-          find
-              .ancestor(of: find.text(TestMenu.subMenu00.label), matching: find.byType(FocusScope))
-              .first;
+      final Finder findMenuScope = find
+          .ancestor(of: find.text(TestMenu.subMenu00.label), matching: find.byType(FocusScope))
+          .first;
 
       // Open the menu and make sure things are the right size, in the right place.
       await tester.tap(find.text('Press Me'));
@@ -944,7 +967,9 @@ void main() {
                     padding: const EdgeInsets.all(12.0),
                     child: Row(
                       children: <Widget>[
-                        Expanded(child: MenuBar(children: createTestMenus(onPressed: onPressed))),
+                        Expanded(
+                          child: MenuBar(children: createTestMenus(onPressed: onPressed)),
+                        ),
                       ],
                     ),
                   ),
@@ -1010,7 +1035,9 @@ void main() {
                       padding: const EdgeInsets.all(12.0),
                       child: Row(
                         children: <Widget>[
-                          Expanded(child: MenuBar(children: createTestMenus(onPressed: onPressed))),
+                          Expanded(
+                            child: MenuBar(children: createTestMenus(onPressed: onPressed)),
+                          ),
                         ],
                       ),
                     ),
@@ -1071,7 +1098,7 @@ void main() {
                     Expanded(
                       child: MenuBar(
                         style: MenuStyle(
-                          elevation: MaterialStateProperty.all<double?>(10),
+                          elevation: WidgetStateProperty.all<double?>(10),
                           backgroundColor: const MaterialStatePropertyAll<Color>(Colors.red),
                         ),
                         children: createTestMenus(onPressed: onPressed),
@@ -1303,11 +1330,11 @@ void main() {
     });
 
     testWidgets('diagnostics', (WidgetTester tester) async {
-      const MenuItemButton item = MenuItemButton(
+      const item = MenuItemButton(
         shortcut: SingleActivator(LogicalKeyboardKey.keyA),
         child: Text('label2'),
       );
-      final MenuBar menuBar = MenuBar(
+      final menuBar = MenuBar(
         controller: controller,
         style: const MenuStyle(
           backgroundColor: MaterialStatePropertyAll<Color>(Colors.red),
@@ -1319,14 +1346,13 @@ void main() {
       await tester.pumpWidget(MaterialApp(home: Material(child: menuBar)));
       await tester.pump();
 
-      final DiagnosticPropertiesBuilder builder = DiagnosticPropertiesBuilder();
+      final builder = DiagnosticPropertiesBuilder();
       menuBar.debugFillProperties(builder);
 
-      final List<String> description =
-          builder.properties
-              .where((DiagnosticsNode node) => !node.isFiltered(DiagnosticLevel.info))
-              .map((DiagnosticsNode node) => node.toString())
-              .toList();
+      final List<String> description = builder.properties
+          .where((DiagnosticsNode node) => !node.isFiltered(DiagnosticLevel.info))
+          .map((DiagnosticsNode node) => node.toString())
+          .toList();
 
       expect(
         description.join('\n'),
@@ -1667,7 +1693,7 @@ void main() {
 
     testWidgets('MenuAnchor tab traversal works', (WidgetTester tester) async {
       // Regression test for https://github.com/flutter/flutter/issues/144381
-      final FocusNode buttonFocusNode = FocusNode(debugLabel: TestMenu.anchorButton.label);
+      final buttonFocusNode = FocusNode(debugLabel: TestMenu.anchorButton.label);
       addTearDown(buttonFocusNode.dispose);
       await tester.pumpWidget(
         MaterialApp(
@@ -1757,7 +1783,7 @@ void main() {
     });
 
     testWidgets('MenuAnchor LTR directional traversal works', (WidgetTester tester) async {
-      final FocusNode buttonFocusNode = FocusNode(debugLabel: TestMenu.anchorButton.label);
+      final buttonFocusNode = FocusNode(debugLabel: TestMenu.anchorButton.label);
       addTearDown(buttonFocusNode.dispose);
       await tester.pumpWidget(
         MaterialApp(
@@ -1856,7 +1882,7 @@ void main() {
 
     testWidgets('MenuAnchor RTL directional traversal works', (WidgetTester tester) async {
       // Regression test for https://github.com/flutter/flutter/issues/119532
-      final FocusNode buttonFocusNode = FocusNode(debugLabel: TestMenu.anchorButton.label);
+      final buttonFocusNode = FocusNode(debugLabel: TestMenu.anchorButton.label);
       addTearDown(buttonFocusNode.dispose);
       await tester.pumpWidget(
         MaterialApp(
@@ -2054,6 +2080,137 @@ void main() {
       expect(focusedMenu, equals('MenuItemButton(Text("Sub Menu 12"))'));
     });
 
+    testWidgets('hoverOpenDelay delays when a SubmenuButton opens', (WidgetTester tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Material(
+            child: SubmenuButton(
+              hoverOpenDelay: const Duration(milliseconds: 500),
+              menuChildren: <Widget>[MenuItemButton(onPressed: () {}, child: const Text('Item 0'))],
+              child: const Text('Submenu'),
+            ),
+          ),
+        ),
+      );
+
+      // Hover over the submenu button
+      await hoverOver(tester, find.text('Submenu'));
+      await tester.pump(const Duration(milliseconds: 499));
+
+      expect(find.text('Item 0'), findsNothing);
+
+      await tester.pump(const Duration(milliseconds: 1));
+
+      // Menu should now be open
+      expect(find.text('Item 0'), findsOneWidget);
+    });
+
+    testWidgets('hoverOpenDelay can be cancelled', (WidgetTester tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Material(
+            child: Column(
+              children: <Widget>[
+                const Text('Outside'),
+                SubmenuButton(
+                  hoverOpenDelay: const Duration(milliseconds: 500),
+                  menuChildren: <Widget>[
+                    MenuItemButton(onPressed: () {}, child: const Text('Item 0')),
+                  ],
+                  child: const Text('Submenu'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+
+      // Hover over the submenu button
+      await hoverOver(tester, find.text('Submenu'));
+      await tester.pump(const Duration(milliseconds: 499));
+
+      expect(find.text('Item 0'), findsNothing);
+
+      // Move hover away before the delay completes
+      await hoverOver(tester, find.text('Outside'));
+      await tester.pump(const Duration(milliseconds: 1));
+
+      expect(find.text('Item 0'), findsNothing);
+    });
+
+    testWidgets('hoverOpenDelay restarts after cancellation', (WidgetTester tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Material(
+            child: Column(
+              children: <Widget>[
+                const Text('Outside'),
+                SubmenuButton(
+                  hoverOpenDelay: const Duration(milliseconds: 500),
+                  menuChildren: <Widget>[
+                    MenuItemButton(onPressed: () {}, child: const Text('Item 0')),
+                  ],
+                  child: const Text('Submenu'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+
+      await hoverOver(tester, find.text('Submenu'));
+      await tester.pump(const Duration(milliseconds: 499));
+
+      expect(find.text('Item 0'), findsNothing);
+
+      await hoverOver(tester, find.text('Outside'));
+      await tester.pump(const Duration(milliseconds: 1));
+
+      expect(find.text('Item 0'), findsNothing);
+
+      await hoverOver(tester, find.text('Submenu'));
+      await tester.pump(const Duration(milliseconds: 500));
+
+      expect(find.text('Item 0'), findsOneWidget);
+    });
+
+    testWidgets(
+      'Throws if non-zero hoverOpenDelay is applied to MenuBar items',
+      experimentalLeakTesting: LeakTesting.settings
+          .withIgnoredAll(), // leaking by design because of exception
+      (WidgetTester tester) async {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Material(
+              child: MenuBar(
+                children: <Widget>[
+                  SubmenuButton(
+                    hoverOpenDelay: const Duration(milliseconds: 1),
+                    menuChildren: <Widget>[
+                      MenuItemButton(onPressed: () {}, child: const Text('Item 0')),
+                    ],
+                    child: const Text('Submenu'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+
+        // Should throw because MenuBar items cannot have a hoverOpenDelay
+        expect(
+          tester.takeException(),
+          isA<FlutterError>().having(
+            (FlutterError e) => e.message,
+            'message',
+            contains(
+              'A non-zero hoverOpenDelay was used in a top-level SubmenuButton situated in a MenuBar',
+            ),
+          ),
+        );
+      },
+    );
+
     testWidgets('scrolling does not trigger hover traversal', (WidgetTester tester) async {
       // Regression test for https://github.com/flutter/flutter/issues/150911.
       final GlobalKey scrolledMenuItemKey = GlobalKey();
@@ -2093,7 +2250,7 @@ void main() {
 
       // Traverse with the keyboard to test that the menu scrolls without hover
       // focus affecting the focused menu.
-      for (int i = 2; i < 20; i++) {
+      for (var i = 2; i < 20; i++) {
         await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
         await tester.pump();
         expect(focusedMenu, equals('MenuItemButton(Text("Item $i"))'));
@@ -2101,7 +2258,7 @@ void main() {
     });
 
     testWidgets('menus close on ancestor scroll', (WidgetTester tester) async {
-      final ScrollController scrollController = ScrollController();
+      final scrollController = ScrollController();
       addTearDown(scrollController.dispose);
       await tester.pumpWidget(
         MaterialApp(
@@ -2137,9 +2294,9 @@ void main() {
 
     testWidgets('menus do not close on root menu internal scroll', (WidgetTester tester) async {
       // Regression test for https://github.com/flutter/flutter/issues/122168.
-      final ScrollController scrollController = ScrollController();
+      final scrollController = ScrollController();
       addTearDown(scrollController.dispose);
-      bool rootOpened = false;
+      var rootOpened = false;
 
       await tester.pumpWidget(
         MaterialApp(
@@ -2194,7 +2351,7 @@ void main() {
       expect(rootOpened, true);
 
       // Hover the first item.
-      final TestPointer pointer = TestPointer(1, PointerDeviceKind.mouse);
+      final pointer = TestPointer(1, PointerDeviceKind.mouse);
       await tester.sendEventToBinding(
         pointer.hover(tester.getCenter(find.text(TestMenu.mainMenu0.label))),
       );
@@ -2215,9 +2372,9 @@ void main() {
     });
 
     testWidgets('menus close on view size change', (WidgetTester tester) async {
-      final ScrollController scrollController = ScrollController();
+      final scrollController = ScrollController();
       addTearDown(scrollController.dispose);
-      final MediaQueryData mediaQueryData = MediaQueryData.fromView(tester.view);
+      final mediaQueryData = MediaQueryData.fromView(tester.view);
 
       Widget build(Size size) {
         return MaterialApp(
@@ -2253,7 +2410,7 @@ void main() {
       expect(closed, isEmpty);
       opened.clear();
 
-      const Size smallSize = Size(200, 200);
+      const smallSize = Size(200, 200);
       await changeSurfaceSize(tester, smallSize);
 
       await tester.pumpWidget(build(smallSize));
@@ -2277,7 +2434,7 @@ void main() {
       // This test verifies that `MenuAnchor`'s shortcuts continues to work even
       // when `WidgetsApp.shortcuts` contains nothing.
 
-      final FocusNode childNode = FocusNode(debugLabel: 'Dropdown Inkwell');
+      final childNode = FocusNode(debugLabel: 'Dropdown Inkwell');
       addTearDown(childNode.dispose);
 
       await tester.pumpWidget(
@@ -2325,11 +2482,11 @@ void main() {
   });
 
   group('Accelerators', () {
-    const Set<TargetPlatform> apple = <TargetPlatform>{TargetPlatform.macOS, TargetPlatform.iOS};
+    const apple = <TargetPlatform>{TargetPlatform.macOS, TargetPlatform.iOS};
     final Set<TargetPlatform> nonApple = TargetPlatform.values.toSet().difference(apple);
 
     test('Accelerator markers are stripped properly', () {
-      const Map<String, String> expected = <String, String>{
+      const expected = <String, String>{
         'Plain String': 'Plain String',
         '&Simple Accelerator': 'Simple Accelerator',
         '&Multiple &Accelerators': 'Multiple Accelerators',
@@ -2339,19 +2496,10 @@ void main() {
         '&&Multiple Ampersands &&& &&&A &&&&B &&&&': '&Multiple Ampersands & &A &&B &&',
         'Bohrium 𨨏 Code point U+28A0F': 'Bohrium 𨨏 Code point U+28A0F',
       };
-      const List<int> expectedIndices = <int>[-1, 0, 0, -1, 0, -1, 24, -1];
-      const List<bool> expectedHasAccelerator = <bool>[
-        false,
-        true,
-        true,
-        false,
-        true,
-        false,
-        true,
-        false,
-      ];
-      int acceleratorIndex = -1;
-      int count = 0;
+      const expectedIndices = <int>[-1, 0, 0, -1, 0, -1, 24, -1];
+      const expectedHasAccelerator = <bool>[false, true, true, false, true, false, true, false];
+      var acceleratorIndex = -1;
+      var count = 0;
       for (final String key in expected.keys) {
         expect(
           MenuAcceleratorLabel.stripAcceleratorMarkers(
@@ -2655,6 +2803,43 @@ void main() {
       expect(closed, unorderedEquals(<TestMenu>[TestMenu.mainMenu1, TestMenu.subMenu11]));
       expect(opened, isEmpty);
     });
+
+    // Regression test for https://github.com/flutter/flutter/issues/176374.
+    testWidgets('internal controller is created when the controller is null', (
+      WidgetTester tester,
+    ) async {
+      MenuController? testController;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: MenuAnchor(
+            controller: controller,
+            menuChildren: const <Widget>[],
+            builder: (BuildContext context, MenuController controller, Widget? child) {
+              testController = controller;
+              return const Text('Anchor');
+            },
+          ),
+        ),
+      );
+
+      expect(testController, equals(controller));
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: MenuAnchor(
+            menuChildren: const <Widget>[],
+            builder: (BuildContext context, MenuController controller, Widget? child) {
+              testController = controller;
+              return const Text('Anchor');
+            },
+          ),
+        ),
+      );
+
+      expect(testController, isNotNull);
+      expect(testController, isNot(controller));
+    });
   });
 
   group('MenuItemButton', () {
@@ -2917,7 +3102,7 @@ void main() {
     });
 
     testWidgets('SubmenuButton uses supplied controller', (WidgetTester tester) async {
-      final MenuController submenuController = MenuController();
+      final submenuController = MenuController();
       await tester.pumpWidget(
         MaterialApp(
           home: Material(
@@ -2966,14 +3151,14 @@ void main() {
     });
 
     testWidgets('diagnostics', (WidgetTester tester) async {
-      final ButtonStyle style = ButtonStyle(
-        shape: MaterialStateProperty.all<OutlinedBorder?>(const StadiumBorder()),
-        elevation: MaterialStateProperty.all<double?>(10.0),
+      final style = ButtonStyle(
+        shape: WidgetStateProperty.all<OutlinedBorder?>(const StadiumBorder()),
+        elevation: WidgetStateProperty.all<double?>(10.0),
         backgroundColor: const MaterialStatePropertyAll<Color>(Colors.red),
       );
-      final MenuStyle menuStyle = MenuStyle(
-        shape: MaterialStateProperty.all<OutlinedBorder?>(const RoundedRectangleBorder()),
-        elevation: MaterialStateProperty.all<double?>(20.0),
+      final menuStyle = MenuStyle(
+        shape: WidgetStateProperty.all<OutlinedBorder?>(const RoundedRectangleBorder()),
+        elevation: WidgetStateProperty.all<double?>(20.0),
         backgroundColor: const MaterialStatePropertyAll<Color>(Colors.green),
       );
       await tester.pumpWidget(
@@ -3000,14 +3185,13 @@ void main() {
       await tester.pump();
 
       final SubmenuButton submenu = tester.widget(find.byType(SubmenuButton));
-      final DiagnosticPropertiesBuilder builder = DiagnosticPropertiesBuilder();
+      final builder = DiagnosticPropertiesBuilder();
       submenu.debugFillProperties(builder);
 
-      final List<String> description =
-          builder.properties
-              .where((DiagnosticsNode node) => !node.isFiltered(DiagnosticLevel.info))
-              .map((DiagnosticsNode node) => node.toString())
-              .toList();
+      final List<String> description = builder.properties
+          .where((DiagnosticsNode node) => !node.isFiltered(DiagnosticLevel.info))
+          .map((DiagnosticsNode node) => node.toString())
+          .toList();
 
       expect(
         description,
@@ -3021,7 +3205,7 @@ void main() {
     });
 
     testWidgets('MenuItemButton respects closeOnActivate property', (WidgetTester tester) async {
-      final MenuController controller = MenuController();
+      final controller = MenuController();
       await tester.pumpWidget(
         MaterialApp(
           home: Material(
@@ -3150,14 +3334,14 @@ void main() {
       );
       expect(tester.getSize(find.byType(MenuItemButton)), const Size(200.0, 48.0));
       // This should throw an error.
-      final AssertionError exception = tester.takeException() as AssertionError;
+      final exception = tester.takeException() as AssertionError;
       expect(exception, isAssertionError);
     });
 
     testWidgets('MenuItemButton.styleFrom overlayColor overrides default overlay color', (
       WidgetTester tester,
     ) async {
-      const Color overlayColor = Color(0xffff0000);
+      const overlayColor = Color(0xffff0000);
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
@@ -3193,7 +3377,9 @@ void main() {
     // Regression test for https://github.com/flutter/flutter/issues/147479.
     testWidgets('MenuItemButton can build when its child is null', (WidgetTester tester) async {
       await tester.pumpWidget(
-        const MaterialApp(home: Scaffold(body: SizedBox(width: 200, child: MenuItemButton()))),
+        const MaterialApp(
+          home: Scaffold(body: SizedBox(width: 200, child: MenuItemButton())),
+        ),
       );
 
       expect(tester.takeException(), isNull);
@@ -3202,10 +3388,10 @@ void main() {
 
   group('Layout', () {
     List<Rect> collectMenuItemRects() {
-      final List<Rect> menuRects = <Rect>[];
+      final menuRects = <Rect>[];
       final List<Element> candidates = find.byType(SubmenuButton).evaluate().toList();
-      for (final Element candidate in candidates) {
-        final RenderBox box = candidate.renderObject! as RenderBox;
+      for (final candidate in candidates) {
+        final box = candidate.renderObject! as RenderBox;
         final Offset topLeft = box.localToGlobal(box.size.topLeft(Offset.zero));
         final Offset bottomRight = box.localToGlobal(box.size.bottomRight(Offset.zero));
         menuRects.add(Rect.fromPoints(topLeft, bottomRight));
@@ -3214,10 +3400,10 @@ void main() {
     }
 
     List<Rect> collectSubmenuRects() {
-      final List<Rect> menuRects = <Rect>[];
+      final menuRects = <Rect>[];
       final List<Element> candidates = findMenuPanels().evaluate().toList();
-      for (final Element candidate in candidates) {
-        final RenderBox box = candidate.renderObject! as RenderBox;
+      for (final candidate in candidates) {
+        final box = candidate.renderObject! as RenderBox;
         final Offset topLeft = box.localToGlobal(box.size.topLeft(Offset.zero));
         final Offset bottomRight = box.localToGlobal(box.size.bottomRight(Offset.zero));
         menuRects.add(Rect.fromPoints(topLeft, bottomRight));
@@ -3237,7 +3423,9 @@ void main() {
               children: <Widget>[
                 Row(
                   children: <Widget>[
-                    Expanded(child: MenuBar(children: createTestMenus(onPressed: onPressed))),
+                    Expanded(
+                      child: MenuBar(children: createTestMenus(onPressed: onPressed)),
+                    ),
                   ],
                 ),
                 const Expanded(child: Placeholder()),
@@ -3281,7 +3469,9 @@ void main() {
                 children: <Widget>[
                   Row(
                     children: <Widget>[
-                      Expanded(child: MenuBar(children: createTestMenus(onPressed: onPressed))),
+                      Expanded(
+                        child: MenuBar(children: createTestMenus(onPressed: onPressed)),
+                      ),
                     ],
                   ),
                   const Expanded(child: Placeholder()),
@@ -3429,7 +3619,6 @@ void main() {
         ),
       );
       await tester.pump();
-
       await tester.tap(find.text(TestMenu.mainMenu1.label));
       await tester.pump();
       await tester.tap(find.text(TestMenu.subMenu11.label));
@@ -3715,12 +3904,11 @@ void main() {
               child: Column(
                 children: <Widget>[
                   MenuBar(
-                    style:
-                        menuPadding != null
-                            ? MenuStyle(
-                              padding: MaterialStatePropertyAll<EdgeInsetsGeometry>(menuPadding),
-                            )
-                            : null,
+                    style: menuPadding != null
+                        ? MenuStyle(
+                            padding: MaterialStatePropertyAll<EdgeInsetsGeometry>(menuPadding),
+                          )
+                        : null,
                     children: createTestMenus(onPressed: onPressed),
                   ),
                   const Expanded(child: Placeholder()),
@@ -3771,8 +3959,8 @@ void main() {
         collectSubmenuRects(),
         equals(const <Rect>[
           Rect.fromLTRB(161.0, 0.0, 639.0, 40.0),
-          Rect.fromLTRB(265.0, 40.0, 467.0, 160.0),
-          Rect.fromLTRB(467.0, 80.0, 707.0, 240.0),
+          Rect.fromLTRB(265.0, 40.0, 467.0, 176.0),
+          Rect.fromLTRB(467.0, 80.0, 707.0, 256.0),
         ]),
       );
     });
@@ -3787,8 +3975,8 @@ void main() {
         collectSubmenuRects(),
         equals(const <Rect>[
           Rect.fromLTRB(161.0, 0.0, 639.0, 40.0),
-          Rect.fromLTRB(333.0, 40.0, 535.0, 160.0),
-          Rect.fromLTRB(93.0, 80.0, 333.0, 240.0),
+          Rect.fromLTRB(333.0, 40.0, 535.0, 176.0),
+          Rect.fromLTRB(93.0, 80.0, 333.0, 256.0),
         ]),
       );
     });
@@ -3828,8 +4016,8 @@ void main() {
     testWidgets('Menu follows content position when a LayerLink is provided', (
       WidgetTester tester,
     ) async {
-      final MenuController controller = MenuController();
-      final UniqueKey contentKey = UniqueKey();
+      final controller = MenuController();
+      final contentKey = UniqueKey();
 
       Widget boilerplate(double bottomInsets) {
         return MaterialApp(
@@ -3869,13 +4057,70 @@ void main() {
       expect(tester.getRect(findMenuPanels()).top, tester.getRect(find.byKey(contentKey)).bottom);
     });
 
+    testWidgets('menu is positioned to avoid the software keyboard', (WidgetTester tester) async {
+      // Regression test for https://github.com/flutter/flutter/issues/142921
+      // The menu should not extend into the area occupied by the software keyboard.
+      const screenSize = Size(600, 800);
+      await changeSurfaceSize(tester, screenSize);
+      const keyboardHeight = 200.0;
+      final controller = MenuController();
+
+      await tester.pumpWidget(
+        MaterialApp(
+          builder: (BuildContext context, Widget? child) {
+            return MediaQuery(
+              data: MediaQuery.of(context)
+                  .copyWith(viewInsets: const EdgeInsets.only(bottom: keyboardHeight)),
+              child: child!,
+            );
+          },
+          home: Material(
+            child: Stack(
+              children: <Widget>[
+                // Position anchor just above the keyboard, so menu would extend
+                // into keyboard area if opened below.
+                Positioned(
+                  left: 100,
+                  bottom: keyboardHeight + 100, // 100px above keyboard
+                  child: MenuAnchor(
+                    controller: controller,
+                    menuChildren: List<Widget>.generate(5, (index) {
+                      return MenuItemButton(onPressed: () {}, child: Text('Item $index'));
+                    }),
+                    builder: (BuildContext context, MenuController controller, Widget? child) {
+                      return FilledButton(
+                        onPressed: controller.open,
+                        child: const Text('Open Menu'),
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+
+      controller.open();
+      await tester.pumpAndSettle();
+
+      final Rect menuRect = tester.getRect(findMenuPanels());
+      // Menu should not extend into the keyboard area (bottom 200px of screen).
+      expect(
+        menuRect.bottom,
+        lessThanOrEqualTo(screenSize.height - keyboardHeight),
+        reason:
+            'Menu bottom (${menuRect.bottom}) should not extend into keyboard area (below ${screenSize.height - keyboardHeight})',
+      );
+    });
+
     testWidgets(
-      'Menu is correctly offsetted when a LayerLink is provided and alignmentOffset is set',
+      'Menu is correctly offset when a LayerLink is provided and alignmentOffset is set',
       (WidgetTester tester) async {
-        final MenuController controller = MenuController();
-        final UniqueKey contentKey = UniqueKey();
-        const double horizontalOffset = 16.0;
-        const double verticalOffset = 20.0;
+        final controller = MenuController();
+        final contentKey = UniqueKey();
+        const horizontalOffset = 16.0;
+        const verticalOffset = 20.0;
 
         await tester.pumpWidget(
           MaterialApp(
@@ -3910,752 +4155,1925 @@ void main() {
         );
       },
     );
-  });
 
-  group('LocalizedShortcutLabeler', () {
-    testWidgets('getShortcutLabel returns the right labels', (WidgetTester tester) async {
-      String expectedMeta;
-      String expectedCtrl;
-      String expectedAlt;
-      String expectedSeparator;
-      String expectedShift;
-      switch (defaultTargetPlatform) {
-        case TargetPlatform.android:
-        case TargetPlatform.fuchsia:
-        case TargetPlatform.linux:
-        case TargetPlatform.windows:
-          expectedCtrl = 'Ctrl';
-          expectedMeta = defaultTargetPlatform == TargetPlatform.windows ? 'Win' : 'Meta';
-          expectedAlt = 'Alt';
-          expectedShift = 'Shift';
-          expectedSeparator = '+';
-        case TargetPlatform.iOS:
-        case TargetPlatform.macOS:
-          expectedCtrl = '⌃';
-          expectedMeta = '⌘';
-          expectedAlt = '⌥';
-          expectedShift = '⇧';
-          expectedSeparator = ' ';
+    // Regression test for https://github.com/flutter/flutter/issues/171608
+    testWidgets('Menu vertical padding should not be reduced with compact visual density', (
+      WidgetTester tester,
+    ) async {
+      // Helper function to get menu padding by measuring first/last items.
+      (double, double) getMenuPadding() {
+        // Find any menu items that are available.
+        final Finder menuItems = find.byType(SubmenuButton);
+        if (menuItems.evaluate().length < 2) {
+          return (0.0, 0.0);
+        }
+
+        final Rect firstItem = tester.getRect(menuItems.first);
+        final Rect lastItem = tester.getRect(menuItems.last);
+        final Rect menuPanel = tester.getRect(find.byType(Material).last);
+
+        final double topPadding = firstItem.top - menuPanel.top;
+        final double bottomPadding = menuPanel.bottom - lastItem.bottom;
+        return (topPadding, bottomPadding);
       }
 
-      const SingleActivator allModifiers = SingleActivator(
-        LogicalKeyboardKey.keyA,
-        control: true,
-        meta: true,
-        shift: true,
-        alt: true,
+      Future<void> buildSimpleMenuAnchor(
+        TextDirection textDirection, {
+        VisualDensity visualDensity = VisualDensity.standard,
+      }) async {
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: ThemeData(visualDensity: visualDensity),
+            home: Directionality(
+              textDirection: textDirection,
+              child: Scaffold(
+                body: MenuAnchor(
+                  style: const MenuStyle(
+                    padding: WidgetStatePropertyAll<EdgeInsets>(
+                      EdgeInsets.symmetric(vertical: 12, horizontal: 4),
+                    ),
+                  ),
+                  menuChildren: const <Widget>[
+                    DecoratedBox(
+                      decoration: BoxDecoration(color: Colors.blue),
+                      child: Text('Text 1'),
+                    ),
+                    DecoratedBox(
+                      decoration: BoxDecoration(color: Colors.blue),
+                      child: Text('Text 2'),
+                    ),
+                  ],
+                  builder: (BuildContext context, MenuController controller, Widget? child) {
+                    return TextButton(
+                      onPressed: () {
+                        if (controller.isOpen) {
+                          controller.close();
+                        } else {
+                          controller.open();
+                        }
+                      },
+                      child: const Text('OPEN MENU'),
+                    );
+                  },
+                ),
+              ),
+            ),
+          ),
+        );
+
+        await tester.tap(find.text('OPEN MENU'));
+        await tester.pump();
+      }
+
+      // Pump widget with standard visual density.
+      await buildSimpleMenuAnchor(TextDirection.ltr);
+
+      final (double topStandard, double bottomStandard) = getMenuPadding();
+
+      // Pump widget with compact visual density.
+      await buildSimpleMenuAnchor(TextDirection.ltr, visualDensity: VisualDensity.compact);
+
+      final (double topCompact, double bottomCompact) = getMenuPadding();
+
+      // Compare standard vs compact padding.
+      expect(
+        topCompact,
+        equals(topStandard),
+        reason:
+            'Compact visual density should not change top padding. '
+            'Standard: $topStandard, Compact: $topCompact',
       );
-      late String allExpected;
-      switch (defaultTargetPlatform) {
-        case TargetPlatform.android:
-        case TargetPlatform.fuchsia:
-        case TargetPlatform.linux:
-        case TargetPlatform.windows:
-          allExpected = <String>[
-            expectedAlt,
-            expectedCtrl,
-            expectedMeta,
-            expectedShift,
-            'A',
-          ].join(expectedSeparator);
-        case TargetPlatform.iOS:
-        case TargetPlatform.macOS:
-          allExpected = <String>[
-            expectedCtrl,
-            expectedAlt,
-            expectedShift,
-            expectedMeta,
-            'A',
-          ].join(expectedSeparator);
-      }
-      const CharacterActivator charShortcuts = CharacterActivator('ñ');
-      const String charExpected = 'ñ';
+
+      expect(
+        bottomCompact,
+        equals(bottomStandard),
+        reason:
+            'Compact visual density should not change bottom padding. '
+            'Standard: $bottomStandard, Compact: $bottomCompact',
+      );
+    });
+
+    group('LocalizedShortcutLabeler', () {
+      testWidgets('getShortcutLabel returns the right labels', (WidgetTester tester) async {
+        String expectedMeta;
+        String expectedCtrl;
+        String expectedAlt;
+        String expectedSeparator;
+        String expectedShift;
+        switch (defaultTargetPlatform) {
+          case TargetPlatform.android:
+          case TargetPlatform.fuchsia:
+          case TargetPlatform.linux:
+          case TargetPlatform.windows:
+            expectedCtrl = 'Ctrl';
+            expectedMeta = defaultTargetPlatform == TargetPlatform.windows ? 'Win' : 'Meta';
+            expectedAlt = 'Alt';
+            expectedShift = 'Shift';
+            expectedSeparator = '+';
+          case TargetPlatform.iOS:
+          case TargetPlatform.macOS:
+            expectedCtrl = '⌃';
+            expectedMeta = '⌘';
+            expectedAlt = '⌥';
+            expectedShift = '⇧';
+            expectedSeparator = ' ';
+        }
+
+        const allModifiers = SingleActivator(
+          LogicalKeyboardKey.keyA,
+          control: true,
+          meta: true,
+          shift: true,
+          alt: true,
+        );
+        late String allExpected;
+        switch (defaultTargetPlatform) {
+          case TargetPlatform.android:
+          case TargetPlatform.fuchsia:
+          case TargetPlatform.linux:
+          case TargetPlatform.windows:
+            allExpected = <String>[
+              expectedAlt,
+              expectedCtrl,
+              expectedMeta,
+              expectedShift,
+              'A',
+            ].join(expectedSeparator);
+          case TargetPlatform.iOS:
+          case TargetPlatform.macOS:
+            allExpected = <String>[
+              expectedCtrl,
+              expectedAlt,
+              expectedShift,
+              expectedMeta,
+              'A',
+            ].join(expectedSeparator);
+        }
+        const charShortcuts = CharacterActivator('ñ');
+        const charExpected = 'ñ';
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Material(
+              child: MenuBar(
+                controller: controller,
+                children: <Widget>[
+                  SubmenuButton(
+                    menuChildren: <Widget>[
+                      MenuItemButton(shortcut: allModifiers, child: Text(TestMenu.subMenu10.label)),
+                      MenuItemButton(
+                        shortcut: charShortcuts,
+                        child: Text(TestMenu.subMenu11.label),
+                      ),
+                    ],
+                    child: Text(TestMenu.mainMenu0.label),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+        await tester.tap(find.text(TestMenu.mainMenu0.label));
+        await tester.pump();
+
+        expect(find.text(allExpected), findsOneWidget);
+        expect(find.text(charExpected), findsOneWidget);
+      }, variant: TargetPlatformVariant.all());
+    });
+
+    group('CheckboxMenuButton', () {
+      testWidgets('tapping toggles checkbox', (WidgetTester tester) async {
+        bool? checkBoxValue;
+        await tester.pumpWidget(
+          MaterialApp(
+            home: StatefulBuilder(
+              builder: (BuildContext context, StateSetter setState) {
+                return MenuBar(
+                  children: <Widget>[
+                    SubmenuButton(
+                      menuChildren: <Widget>[
+                        CheckboxMenuButton(
+                          value: checkBoxValue,
+                          onChanged: (bool? value) {
+                            setState(() {
+                              checkBoxValue = value;
+                            });
+                          },
+                          tristate: true,
+                          child: const Text('checkbox'),
+                        ),
+                      ],
+                      child: const Text('submenu'),
+                    ),
+                  ],
+                );
+              },
+            ),
+          ),
+        );
+
+        await tester.tap(find.byType(SubmenuButton));
+        await tester.pump();
+
+        expect(tester.widget<CheckboxMenuButton>(find.byType(CheckboxMenuButton)).value, null);
+
+        await tester.tap(find.byType(CheckboxMenuButton));
+        await tester.pumpAndSettle();
+        expect(checkBoxValue, false);
+
+        await tester.tap(find.byType(SubmenuButton));
+        await tester.pump();
+        await tester.tap(find.byType(CheckboxMenuButton));
+        await tester.pumpAndSettle();
+        expect(checkBoxValue, true);
+
+        await tester.tap(find.byType(SubmenuButton));
+        await tester.pump();
+        await tester.tap(find.byType(CheckboxMenuButton));
+        await tester.pumpAndSettle();
+        expect(checkBoxValue, null);
+      });
+    });
+
+    group('RadioMenuButton', () {
+      testWidgets('tapping toggles radio button', (WidgetTester tester) async {
+        int? radioValue;
+        await tester.pumpWidget(
+          MaterialApp(
+            home: StatefulBuilder(
+              builder: (BuildContext context, StateSetter setState) {
+                return MenuBar(
+                  children: <Widget>[
+                    SubmenuButton(
+                      menuChildren: <Widget>[
+                        RadioMenuButton<int>(
+                          value: 0,
+                          groupValue: radioValue,
+                          onChanged: (int? value) {
+                            setState(() {
+                              radioValue = value;
+                            });
+                          },
+                          toggleable: true,
+                          child: const Text('radio 0'),
+                        ),
+                        RadioMenuButton<int>(
+                          value: 1,
+                          groupValue: radioValue,
+                          onChanged: (int? value) {
+                            setState(() {
+                              radioValue = value;
+                            });
+                          },
+                          toggleable: true,
+                          child: const Text('radio 1'),
+                        ),
+                      ],
+                      child: const Text('submenu'),
+                    ),
+                  ],
+                );
+              },
+            ),
+          ),
+        );
+
+        await tester.tap(find.byType(SubmenuButton));
+        await tester.pump();
+
+        expect(
+          tester.widget<RadioMenuButton<int>>(find.byType(RadioMenuButton<int>).first).groupValue,
+          null,
+        );
+
+        await tester.tap(find.byType(RadioMenuButton<int>).first);
+        await tester.pumpAndSettle();
+        expect(radioValue, 0);
+
+        await tester.tap(find.byType(SubmenuButton));
+        await tester.pump();
+        await tester.tap(find.byType(RadioMenuButton<int>).first);
+        await tester.pumpAndSettle();
+        expect(radioValue, null);
+
+        await tester.tap(find.byType(SubmenuButton));
+        await tester.pump();
+        await tester.tap(find.byType(RadioMenuButton<int>).last);
+        await tester.pumpAndSettle();
+        expect(radioValue, 1);
+      });
+    });
+
+    group('Semantics', () {
+      testWidgets('MenuItemButton has platform-adaptive button semantics', (
+        WidgetTester tester,
+      ) async {
+        final semantics = SemanticsTester(tester);
+        await tester.pumpWidget(
+          Directionality(
+            textDirection: TextDirection.ltr,
+            child: Center(
+              child: MenuItemButton(
+                style: MenuItemButton.styleFrom(fixedSize: const Size(88.0, 36.0)),
+                onPressed: () {},
+                child: const Text('ABC'),
+              ),
+            ),
+          ),
+        );
+
+        // On web, menu items should have SemanticsFlag.isButton.
+        // On other platforms, they should NOT have the isButton flag.
+        expect(
+          semantics,
+          hasSemantics(
+            TestSemantics.root(
+              children: <TestSemantics>[
+                TestSemantics.rootChild(
+                  actions: <SemanticsAction>[SemanticsAction.tap, SemanticsAction.focus],
+                  label: 'ABC',
+                  rect: const Rect.fromLTRB(0.0, 0.0, 88.0, 48.0),
+                  transform: Matrix4.translationValues(356.0, 276.0, 0.0),
+                  flags: <SemanticsFlag>[
+                    if (kIsWeb) SemanticsFlag.isButton,
+                    SemanticsFlag.hasEnabledState,
+                    SemanticsFlag.isEnabled,
+                    SemanticsFlag.isFocusable,
+                  ],
+                  textDirection: TextDirection.ltr,
+                ),
+              ],
+            ),
+            ignoreId: true,
+          ),
+        );
+
+        semantics.dispose();
+      });
+
+      testWidgets('MenuItemButton semantics respects label', (WidgetTester tester) async {
+        final semantics = SemanticsTester(tester);
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Center(
+              child: MenuItemButton(
+                semanticsLabel: 'TestWidget',
+                shortcut: const SingleActivator(LogicalKeyboardKey.comma),
+                style: MenuItemButton.styleFrom(fixedSize: const Size(88.0, 36.0)),
+                onPressed: () {},
+                child: const Text('ABC'),
+              ),
+            ),
+          ),
+        );
+
+        expect(find.bySemanticsLabel('TestWidget'), findsOneWidget);
+        semantics.dispose();
+      }, variant: TargetPlatformVariant.desktop());
+
+      testWidgets('SubmenuButton has platform-adaptive button semantics', (
+        WidgetTester tester,
+      ) async {
+        final semantics = SemanticsTester(tester);
+        await tester.pumpWidget(
+          Directionality(
+            textDirection: TextDirection.ltr,
+            child: Center(
+              child: SubmenuButton(
+                onHover: (bool value) {},
+                style: SubmenuButton.styleFrom(fixedSize: const Size(88.0, 36.0)),
+                menuChildren: const <Widget>[],
+                child: const Text('ABC'),
+              ),
+            ),
+          ),
+        );
+
+        // On web, submenu buttons should have SemanticsFlag.isButton.
+        // On other platforms, they should NOT have the isButton flag.
+        expect(
+          semantics,
+          hasSemantics(
+            TestSemantics.root(
+              children: <TestSemantics>[
+                TestSemantics(
+                  rect: const Rect.fromLTRB(0.0, 0.0, 88.0, 48.0),
+                  children: <TestSemantics>[
+                    TestSemantics(
+                      rect: const Rect.fromLTRB(0.0, 0.0, 88.0, 48.0),
+                      flags: <SemanticsFlag>[
+                        if (kIsWeb) SemanticsFlag.isButton,
+                        SemanticsFlag.hasEnabledState,
+                        SemanticsFlag.hasExpandedState,
+                      ],
+                      label: 'ABC',
+                      textDirection: TextDirection.ltr,
+                    ),
+                  ],
+                ),
+              ],
+            ),
+            ignoreTransform: true,
+            ignoreId: true,
+          ),
+        );
+
+        semantics.dispose();
+      });
+
+      testWidgets('SubmenuButton expanded/collapsed state', (WidgetTester tester) async {
+        final semantics = SemanticsTester(tester);
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Center(
+              child: SubmenuButton(
+                style: SubmenuButton.styleFrom(fixedSize: const Size(88.0, 36.0)),
+                menuChildren: <Widget>[
+                  MenuItemButton(
+                    style: MenuItemButton.styleFrom(fixedSize: const Size(120.0, 36.0)),
+                    child: const Text('Item 0'),
+                    onPressed: () {},
+                  ),
+                ],
+                child: const Text('ABC'),
+              ),
+            ),
+          ),
+        );
+
+        // Test expanded state.
+        await tester.tap(find.text('ABC'));
+        await tester.pumpAndSettle();
+        expect(
+          semantics,
+          hasSemantics(
+            TestSemantics.root(
+              children: <TestSemantics>[
+                TestSemantics(
+                  id: 1,
+                  textDirection: TextDirection.ltr,
+                  children: <TestSemantics>[
+                    TestSemantics(
+                      id: 2,
+                      children: <TestSemantics>[
+                        TestSemantics(
+                          id: 3,
+                          flags: <SemanticsFlag>[SemanticsFlag.scopesRoute],
+                          children: <TestSemantics>[
+                            TestSemantics(
+                              id: 4,
+                              children: <TestSemantics>[
+                                TestSemantics(
+                                  id: 7,
+                                  children: <TestSemantics>[
+                                    TestSemantics(
+                                      id: 8,
+                                      children: <TestSemantics>[
+                                        TestSemantics(
+                                          id: 9,
+                                          flags: <SemanticsFlag>[
+                                            if (kIsWeb) SemanticsFlag.isButton,
+                                            SemanticsFlag.hasImplicitScrolling,
+                                          ],
+                                          children: <TestSemantics>[
+                                            TestSemantics(
+                                              id: 10,
+                                              label: 'Item 0',
+                                              flags: <SemanticsFlag>[
+                                                SemanticsFlag.hasEnabledState,
+                                                SemanticsFlag.isEnabled,
+                                                SemanticsFlag.isFocusable,
+                                              ],
+                                              actions: <SemanticsAction>[
+                                                SemanticsAction.tap,
+                                                SemanticsAction.focus,
+                                              ],
+                                            ),
+                                          ],
+                                        ),
+                                      ],
+                                    ),
+                                  ],
+                                ),
+                                TestSemantics(
+                                  id: 5,
+                                  label: 'ABC',
+                                  flags: <SemanticsFlag>[
+                                    SemanticsFlag.isFocused,
+                                    if (kIsWeb) SemanticsFlag.isButton,
+                                    SemanticsFlag.hasEnabledState,
+                                    SemanticsFlag.isEnabled,
+                                    SemanticsFlag.isFocusable,
+                                    SemanticsFlag.hasExpandedState,
+                                    SemanticsFlag.isExpanded,
+                                  ],
+                                  actions: <SemanticsAction>[
+                                    SemanticsAction.tap,
+                                    SemanticsAction.focus,
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ],
+            ),
+            ignoreTransform: true,
+            ignoreRect: true,
+          ),
+        );
+        // Test collapsed state.
+        await tester.tap(find.text('ABC'));
+        await tester.pumpAndSettle();
+
+        expect(find.byType(MenuItemButton), findsNothing);
+        expect(
+          semantics,
+          hasSemantics(
+            TestSemantics.root(
+              children: <TestSemantics>[
+                TestSemantics(
+                  id: 1,
+                  textDirection: TextDirection.ltr,
+                  children: <TestSemantics>[
+                    TestSemantics(
+                      id: 2,
+                      children: <TestSemantics>[
+                        TestSemantics(
+                          id: 3,
+                          flags: <SemanticsFlag>[SemanticsFlag.scopesRoute],
+                          children: <TestSemantics>[
+                            TestSemantics(
+                              id: 4,
+                              children: <TestSemantics>[
+                                TestSemantics(
+                                  id: 5,
+                                  label: 'ABC',
+                                  textDirection: TextDirection.ltr,
+                                  flags: <SemanticsFlag>[
+                                    if (kIsWeb) SemanticsFlag.isButton,
+                                    SemanticsFlag.isFocused,
+                                    SemanticsFlag.hasEnabledState,
+                                    SemanticsFlag.isEnabled,
+                                    SemanticsFlag.isFocusable,
+                                    SemanticsFlag.hasExpandedState,
+                                  ],
+                                  actions: <SemanticsAction>[
+                                    SemanticsAction.tap,
+                                    SemanticsAction.focus,
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ],
+            ),
+            ignoreTransform: true,
+            ignoreRect: true,
+          ),
+        );
+
+        semantics.dispose();
+      });
+
+      testWidgets('Animated SubmenuButton expanded/collapsed state', (WidgetTester tester) async {
+        final semantics = SemanticsTester(tester);
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Center(
+              child: SubmenuButton(
+                animated: true,
+                style: SubmenuButton.styleFrom(fixedSize: const Size(88.0, 36.0)),
+                menuChildren: <Widget>[
+                  MenuItemButton(
+                    style: MenuItemButton.styleFrom(fixedSize: const Size(120.0, 36.0)),
+                    child: const Text('Item 0'),
+                    onPressed: () {},
+                  ),
+                ],
+                child: const Text('ABC'),
+              ),
+            ),
+          ),
+        );
+
+        // Test expanded state.
+        await tester.tap(find.text('ABC'));
+        await tester.pumpAndSettle();
+        expect(
+          semantics,
+          hasSemantics(
+            TestSemantics.root(
+              children: <TestSemantics>[
+                TestSemantics(
+                  id: 1,
+                  textDirection: TextDirection.ltr,
+                  children: <TestSemantics>[
+                    TestSemantics(
+                      id: 2,
+                      children: <TestSemantics>[
+                        TestSemantics(
+                          id: 3,
+                          flags: <SemanticsFlag>[SemanticsFlag.scopesRoute],
+                          children: <TestSemantics>[
+                            TestSemantics(
+                              id: 4,
+                              children: <TestSemantics>[
+                                TestSemantics(
+                                  id: 7,
+                                  children: <TestSemantics>[
+                                    TestSemantics(
+                                      id: 8,
+                                      children: <TestSemantics>[
+                                        TestSemantics(
+                                          id: 9,
+                                          flags: <SemanticsFlag>[
+                                            if (kIsWeb) SemanticsFlag.isButton,
+                                            SemanticsFlag.hasImplicitScrolling,
+                                          ],
+                                          children: <TestSemantics>[
+                                            TestSemantics(
+                                              id: 10,
+                                              label: 'Item 0',
+                                              flags: <SemanticsFlag>[
+                                                SemanticsFlag.hasEnabledState,
+                                                SemanticsFlag.isEnabled,
+                                                SemanticsFlag.isFocusable,
+                                              ],
+                                              actions: <SemanticsAction>[
+                                                SemanticsAction.tap,
+                                                SemanticsAction.focus,
+                                              ],
+                                            ),
+                                          ],
+                                        ),
+                                      ],
+                                    ),
+                                  ],
+                                ),
+                                TestSemantics(
+                                  id: 5,
+                                  label: 'ABC',
+                                  flags: <SemanticsFlag>[
+                                    SemanticsFlag.isFocused,
+                                    if (kIsWeb) SemanticsFlag.isButton,
+                                    SemanticsFlag.hasEnabledState,
+                                    SemanticsFlag.isEnabled,
+                                    SemanticsFlag.isFocusable,
+                                    SemanticsFlag.hasExpandedState,
+                                    SemanticsFlag.isExpanded,
+                                  ],
+                                  actions: <SemanticsAction>[
+                                    SemanticsAction.tap,
+                                    SemanticsAction.focus,
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ],
+            ),
+            ignoreTransform: true,
+            ignoreRect: true,
+          ),
+        );
+        // Test collapsed state.
+        await tester.tap(find.text('ABC'));
+        await tester.pumpAndSettle();
+
+        expect(find.byType(MenuItemButton), findsNothing);
+        expect(
+          semantics,
+          hasSemantics(
+            TestSemantics.root(
+              children: <TestSemantics>[
+                TestSemantics(
+                  id: 1,
+                  textDirection: TextDirection.ltr,
+                  children: <TestSemantics>[
+                    TestSemantics(
+                      id: 2,
+                      children: <TestSemantics>[
+                        TestSemantics(
+                          id: 3,
+                          flags: <SemanticsFlag>[SemanticsFlag.scopesRoute],
+                          children: <TestSemantics>[
+                            TestSemantics(
+                              id: 4,
+                              children: <TestSemantics>[
+                                TestSemantics(
+                                  id: 5,
+                                  label: 'ABC',
+                                  textDirection: TextDirection.ltr,
+                                  flags: <SemanticsFlag>[
+                                    if (kIsWeb) SemanticsFlag.isButton,
+                                    SemanticsFlag.isFocused,
+                                    SemanticsFlag.hasEnabledState,
+                                    SemanticsFlag.isEnabled,
+                                    SemanticsFlag.isFocusable,
+                                    SemanticsFlag.hasExpandedState,
+                                  ],
+                                  actions: <SemanticsAction>[
+                                    SemanticsAction.tap,
+                                    SemanticsAction.focus,
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ],
+            ),
+            ignoreTransform: true,
+            ignoreRect: true,
+          ),
+        );
+
+        semantics.dispose();
+      });
+    }, skip: kIsWeb); // [intended] the web traversal order by using ARIA-OWNS.
+
+    // This is a regression test for https://github.com/flutter/flutter/issues/131676.
+    testWidgets('Material3 - Menu uses correct text styles', (WidgetTester tester) async {
+      const menuTextStyle = TextStyle(
+        fontSize: 18.5,
+        fontStyle: FontStyle.italic,
+        wordSpacing: 1.2,
+        decoration: TextDecoration.lineThrough,
+      );
+      final themeData = ThemeData(textTheme: const TextTheme(labelLarge: menuTextStyle));
       await tester.pumpWidget(
         MaterialApp(
+          theme: themeData,
+          home: Material(
+            child: MenuBar(
+              controller: controller,
+              children: createTestMenus(onPressed: onPressed, onOpen: onOpen, onClose: onClose),
+            ),
+          ),
+        ),
+      );
+
+      // Test menu button text style uses the TextTheme.labelLarge.
+      Finder buttonMaterial = find
+          .descendant(of: find.byType(TextButton), matching: find.byType(Material))
+          .first;
+      Material material = tester.widget<Material>(buttonMaterial);
+      expect(material.textStyle?.fontSize, menuTextStyle.fontSize);
+      expect(material.textStyle?.fontStyle, menuTextStyle.fontStyle);
+      expect(material.textStyle?.wordSpacing, menuTextStyle.wordSpacing);
+      expect(material.textStyle?.decoration, menuTextStyle.decoration);
+
+      // Open the menu.
+      await tester.tap(find.text(TestMenu.mainMenu1.label));
+      await tester.pump();
+
+      // Test menu item text style uses the TextTheme.labelLarge.
+      buttonMaterial = find
+          .descendant(
+            of: find.widgetWithText(TextButton, TestMenu.subMenu10.label),
+            matching: find.byType(Material),
+          )
+          .first;
+      material = tester.widget<Material>(buttonMaterial);
+      expect(material.textStyle?.fontSize, menuTextStyle.fontSize);
+      expect(material.textStyle?.fontStyle, menuTextStyle.fontStyle);
+      expect(material.textStyle?.wordSpacing, menuTextStyle.wordSpacing);
+      expect(material.textStyle?.decoration, menuTextStyle.decoration);
+    });
+
+    testWidgets('SubmenuButton.onFocusChange is respected', (WidgetTester tester) async {
+      final focusNode = FocusNode();
+      addTearDown(focusNode.dispose);
+      var onFocusChangeCalled = 0;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Material(
+            child: StatefulBuilder(
+              builder: (BuildContext context, StateSetter setState) {
+                return SubmenuButton(
+                  focusNode: focusNode,
+                  onFocusChange: (bool value) {
+                    setState(() {
+                      onFocusChangeCalled += 1;
+                    });
+                  },
+                  menuChildren: const <Widget>[MenuItemButton(child: Text('item 0'))],
+                  child: const Text('Submenu 0'),
+                );
+              },
+            ),
+          ),
+        ),
+      );
+
+      focusNode.requestFocus();
+      await tester.pump();
+      expect(focusNode.hasFocus, true);
+      expect(onFocusChangeCalled, 1);
+
+      focusNode.unfocus();
+      await tester.pump();
+      expect(focusNode.hasFocus, false);
+      expect(onFocusChangeCalled, 2);
+    });
+
+    testWidgets('Horizontal _MenuPanel wraps children with IntrinsicWidth', (
+      WidgetTester tester,
+    ) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Material(
+            child: MenuBar(
+              children: <Widget>[MenuItemButton(onPressed: () {}, child: const Text('Menu Item'))],
+            ),
+          ),
+        ),
+      );
+
+      // Horizontal _MenuPanel wraps children with IntrinsicWidth to ensure MenuItemButton
+      // with vertical overflow axis is as wide as the widest child.
+      final Finder intrinsicWidthFinder = find.ancestor(
+        of: find.byType(MenuItemButton),
+        matching: find.byType(IntrinsicWidth),
+      );
+      expect(intrinsicWidthFinder, findsOneWidget);
+    });
+
+    testWidgets('SubmenuButton.styleFrom overlayColor overrides default overlay color', (
+      WidgetTester tester,
+    ) async {
+      const overlayColor = Color(0xffff00ff);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SubmenuButton(
+              style: SubmenuButton.styleFrom(overlayColor: overlayColor),
+              menuChildren: <Widget>[
+                MenuItemButton(onPressed: () {}, child: const Text('MenuItemButton')),
+              ],
+              child: const Text('Submenu'),
+            ),
+          ),
+        ),
+      );
+
+      // Hovered.
+      final Offset center = tester.getCenter(find.byType(SubmenuButton));
+      final TestGesture gesture = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await gesture.addPointer();
+      await gesture.moveTo(center);
+      await tester.pumpAndSettle();
+      expect(getOverlayColor(tester), paints..rect(color: overlayColor.withOpacity(0.08)));
+
+      // Highlighted (pressed).
+      await gesture.down(center);
+      await tester.pumpAndSettle();
+      expect(
+        getOverlayColor(tester),
+        paints
+          ..rect(color: overlayColor.withOpacity(0.08))
+          ..rect(color: overlayColor.withOpacity(0.08))
+          ..rect(color: overlayColor.withOpacity(0.1)),
+      );
+    });
+
+    testWidgets(
+      'Garbage collector destroys child _MenuAnchorState after parent is closed',
+      (WidgetTester tester) async {
+        // Regression test for https://github.com/flutter/flutter/issues/149584
+        await tester.pumpWidget(
+          MaterialApp(
+            home: MenuAnchor(
+              controller: controller,
+              menuChildren: const <Widget>[
+                SubmenuButton(menuChildren: <Widget>[], child: Text('')),
+              ],
+            ),
+          ),
+        );
+
+        controller.open();
+        await tester.pump();
+
+        final state = WeakReference<State>(
+          tester.firstState<State<SubmenuButton>>(find.byType(SubmenuButton)),
+        );
+        expect(state.target, isNotNull);
+
+        controller.close();
+        await tester.pump();
+
+        controller.open();
+        await tester.pump();
+
+        controller.close();
+        await tester.pump();
+
+        // Garbage collect. 1 should be enough, but 3 prevents flaky tests.
+        await tester.runAsync<void>(() async {
+          await forceGC(fullGcCycles: 3);
+        });
+
+        expect(state.target, isNull);
+      },
+      // Skipped on Web: [intended] ForceGC does not work in web and in release mode. See https://api.flutter.dev/flutter/package-leak_tracker_leak_tracker/forceGC.html
+      // Skipped for everyone else: forceGC is flaky, see https://github.com/flutter/flutter/issues/154858
+      skip: true,
+    );
+
+    // Regression test for https://github.com/flutter/flutter/issues/154798.
+    testWidgets('MenuItemButton.styleFrom can customize the button icon', (
+      WidgetTester tester,
+    ) async {
+      const iconColor = Color(0xFFF000FF);
+      const iconSize = 32.0;
+      const disabledIconColor = Color(0xFFFFF000);
+      Widget buildButton({bool enabled = true}) {
+        return MaterialApp(
+          home: Material(
+            child: Center(
+              child: MenuItemButton(
+                style: MenuItemButton.styleFrom(
+                  iconColor: iconColor,
+                  iconSize: iconSize,
+                  disabledIconColor: disabledIconColor,
+                ),
+                onPressed: enabled ? () {} : null,
+                trailingIcon: const Icon(Icons.add),
+                child: const Text('Button'),
+              ),
+            ),
+          ),
+        );
+      }
+
+      // Test enabled button.
+      await tester.pumpWidget(buildButton());
+      expect(tester.getSize(find.byIcon(Icons.add)), const Size(iconSize, iconSize));
+      expect(iconStyle(tester, Icons.add).color, iconColor);
+
+      // Test disabled button.
+      await tester.pumpWidget(buildButton(enabled: false));
+      expect(iconStyle(tester, Icons.add).color, disabledIconColor);
+    });
+
+    // Regression test for https://github.com/flutter/flutter/issues/154798.
+    testWidgets('SubmenuButton.styleFrom can customize the button icon', (
+      WidgetTester tester,
+    ) async {
+      const iconColor = Color(0xFFF000FF);
+      const iconSize = 32.0;
+      const disabledIconColor = Color(0xFFFFF000);
+      Widget buildButton({bool enabled = true}) {
+        return MaterialApp(
+          home: Material(
+            child: Center(
+              child: SubmenuButton(
+                style: SubmenuButton.styleFrom(
+                  iconColor: iconColor,
+                  iconSize: iconSize,
+                  disabledIconColor: disabledIconColor,
+                ),
+                trailingIcon: const Icon(Icons.add),
+                menuChildren: <Widget>[if (enabled) const Text('Item')],
+                child: const Text('SubmenuButton'),
+              ),
+            ),
+          ),
+        );
+      }
+
+      // Test enabled button.
+      await tester.pumpWidget(buildButton());
+      expect(tester.getSize(find.byIcon(Icons.add)), const Size(iconSize, iconSize));
+      expect(iconStyle(tester, Icons.add).color, iconColor);
+
+      // Test disabled button.
+      await tester.pumpWidget(buildButton(enabled: false));
+      expect(iconStyle(tester, Icons.add).color, disabledIconColor);
+    });
+
+    // Regression test for https://github.com/flutter/flutter/issues/155034.
+    testWidgets('Content is shown in the root overlay when useRootOverlay is true', (
+      WidgetTester tester,
+    ) async {
+      final controller = MenuController();
+      final overlayKey = UniqueKey();
+      final menuItemKey = UniqueKey();
+
+      late final OverlayEntry overlayEntry;
+      addTearDown(() {
+        overlayEntry.remove();
+        overlayEntry.dispose();
+      });
+
+      Widget boilerplate() {
+        return MaterialApp(
+          home: Overlay(
+            key: overlayKey,
+            initialEntries: <OverlayEntry>[
+              overlayEntry = OverlayEntry(
+                builder: (BuildContext context) {
+                  return Scaffold(
+                    body: Center(
+                      child: MenuAnchor(
+                        useRootOverlay: true,
+                        controller: controller,
+                        menuChildren: <Widget>[
+                          MenuItemButton(
+                            key: menuItemKey,
+                            onPressed: () {},
+                            child: const Text('Item 1'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ],
+          ),
+        );
+      }
+
+      await tester.pumpWidget(boilerplate());
+      expect(find.byKey(menuItemKey), findsNothing);
+
+      // Open the menu.
+      controller.open();
+      await tester.pump();
+      expect(find.byKey(menuItemKey), findsOne);
+
+      // Expect two overlays: the root overlay created by MaterialApp and the
+      // overlay created by the boilerplate code.
+      expect(find.byType(Overlay), findsNWidgets(2));
+
+      final Iterable<Overlay> overlays = tester.widgetList<Overlay>(find.byType(Overlay));
+      final Overlay nonRootOverlay = tester.widget(find.byKey(overlayKey));
+      final Overlay rootOverlay = overlays.firstWhere(
+        (Overlay overlay) => overlay != nonRootOverlay,
+      );
+
+      // Check that the ancestor _RenderTheater for the menu item is the one
+      // from the root overlay.
+      expect(
+        ancestorRenderTheaters(tester.renderObject(find.byKey(menuItemKey))).single,
+        tester.renderObject(find.byWidget(rootOverlay)),
+      );
+    });
+
+    testWidgets('Content is shown in the nearest ancestor overlay when useRootOverlay is false', (
+      WidgetTester tester,
+    ) async {
+      final controller = MenuController();
+      final overlayKey = UniqueKey();
+      final menuItemKey = UniqueKey();
+
+      late final OverlayEntry overlayEntry;
+      addTearDown(() {
+        overlayEntry.remove();
+        overlayEntry.dispose();
+      });
+
+      Widget boilerplate() {
+        return MaterialApp(
+          home: Overlay(
+            key: overlayKey,
+            initialEntries: <OverlayEntry>[
+              overlayEntry = OverlayEntry(
+                builder: (BuildContext context) {
+                  return Scaffold(
+                    body: Center(
+                      child: MenuAnchor(
+                        controller: controller,
+                        menuChildren: <Widget>[
+                          MenuItemButton(
+                            key: menuItemKey,
+                            onPressed: () {},
+                            child: const Text('Item 1'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ],
+          ),
+        );
+      }
+
+      await tester.pumpWidget(boilerplate());
+      expect(find.byKey(menuItemKey), findsNothing);
+
+      // Open the menu.
+      controller.open();
+      await tester.pump();
+      expect(find.byKey(menuItemKey), findsOne);
+
+      // Expect two overlays: the root overlay created by MaterialApp and the
+      // overlay created by the boilerplate code.
+      expect(find.byType(Overlay), findsNWidgets(2));
+
+      final Overlay nonRootOverlay = tester.widget(find.byKey(overlayKey));
+
+      // Check that the ancestor _RenderTheater for the menu item is the one
+      // from the root overlay.
+      expect(
+        ancestorRenderTheaters(tester.renderObject(find.byKey(menuItemKey))).first,
+        tester.renderObject(find.byWidget(nonRootOverlay)),
+      );
+    });
+
+    // Regression test for https://github.com/flutter/flutter/issues/156572.
+    testWidgets('Unattached MenuController does not throw when calling close', (
+      WidgetTester tester,
+    ) async {
+      final controller = MenuController();
+      controller.close();
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('Unattached MenuController returns false when calling isOpen', (
+      WidgetTester tester,
+    ) async {
+      final controller = MenuController();
+      expect(controller.isOpen, false);
+    });
+
+    // Regression test for https://github.com/flutter/flutter/issues/157606.
+    testWidgets('MenuAnchor updates isOpen state correctly', (WidgetTester tester) async {
+      var isOpen = false;
+      var openCount = 0;
+      var closeCount = 0;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: MenuAnchor(
+                menuChildren: const <Widget>[MenuItemButton(child: Text('menu item'))],
+                builder: (BuildContext context, MenuController controller, Widget? child) {
+                  isOpen = controller.isOpen;
+                  return FilledButton(
+                    onPressed: () {
+                      if (controller.isOpen) {
+                        controller.close();
+                      } else {
+                        controller.open();
+                      }
+                    },
+                    child: Text(isOpen ? 'close' : 'open'),
+                  );
+                },
+                onOpen: () => openCount++,
+                onClose: () => closeCount++,
+              ),
+            ),
+          ),
+        ),
+      );
+
+      expect(find.text('open'), findsOneWidget);
+      expect(isOpen, false);
+      expect(openCount, 0);
+      expect(closeCount, 0);
+
+      await tester.tap(find.byType(FilledButton));
+      await tester.pump();
+
+      expect(find.text('close'), findsOneWidget);
+      expect(isOpen, true);
+      expect(openCount, 1);
+      expect(closeCount, 0);
+
+      await tester.tap(find.byType(FilledButton));
+      await tester.pump();
+
+      expect(find.text('open'), findsOneWidget);
+      expect(isOpen, false);
+      expect(openCount, 1);
+      expect(closeCount, 1);
+    });
+
+    testWidgets('SubmenuButton.submenuIcon updates default arrow icon', (
+      WidgetTester tester,
+    ) async {
+      const IconData disabledIcon = Icons.close;
+      const IconData hoveredIcon = Icons.bolt;
+      const IconData focusedIcon = Icons.favorite;
+      const IconData defaultIcon = Icons.add;
+      final WidgetStateProperty<Widget?> submenuIcon = WidgetStateProperty.resolveWith<Widget?>((
+        Set<WidgetState> states,
+      ) {
+        if (states.contains(WidgetState.disabled)) {
+          return const Icon(disabledIcon);
+        }
+        if (states.contains(WidgetState.hovered)) {
+          return const Icon(hoveredIcon);
+        }
+        if (states.contains(WidgetState.focused)) {
+          return const Icon(focusedIcon);
+        }
+        return const Icon(defaultIcon);
+      });
+
+      Widget buildMenu({WidgetStateProperty<Widget?>? icon, bool enabled = true}) {
+        return MaterialApp(
           home: Material(
             child: MenuBar(
               controller: controller,
               children: <Widget>[
                 SubmenuButton(
                   menuChildren: <Widget>[
-                    MenuItemButton(shortcut: allModifiers, child: Text(TestMenu.subMenu10.label)),
-                    MenuItemButton(shortcut: charShortcuts, child: Text(TestMenu.subMenu11.label)),
+                    SubmenuButton(
+                      submenuIcon: icon,
+                      menuChildren: enabled
+                          ? <Widget>[MenuItemButton(child: Text(TestMenu.mainMenu0.label))]
+                          : <Widget>[],
+                      child: Text(TestMenu.subSubMenu110.label),
+                    ),
                   ],
-                  child: Text(TestMenu.mainMenu0.label),
+                  child: Text(TestMenu.subMenu00.label),
                 ),
               ],
             ),
           ),
-        ),
-      );
-      await tester.tap(find.text(TestMenu.mainMenu0.label));
+        );
+      }
+
+      await tester.pumpWidget(buildMenu());
+      await tester.tap(find.text(TestMenu.subMenu00.label));
       await tester.pump();
 
-      expect(find.text(allExpected), findsOneWidget);
-      expect(find.text(charExpected), findsOneWidget);
-    }, variant: TargetPlatformVariant.all());
-  });
+      expect(find.byIcon(Icons.arrow_right), findsOneWidget);
 
-  group('CheckboxMenuButton', () {
-    testWidgets('tapping toggles checkbox', (WidgetTester tester) async {
-      bool? checkBoxValue;
-      await tester.pumpWidget(
-        MaterialApp(
-          home: StatefulBuilder(
-            builder: (BuildContext context, StateSetter setState) {
-              return MenuBar(
-                children: <Widget>[
-                  SubmenuButton(
-                    menuChildren: <Widget>[
-                      CheckboxMenuButton(
-                        value: checkBoxValue,
-                        onChanged: (bool? value) {
-                          setState(() {
-                            checkBoxValue = value;
-                          });
-                        },
-                        tristate: true,
-                        child: const Text('checkbox'),
-                      ),
-                    ],
-                    child: const Text('submenu'),
-                  ),
-                ],
-              );
-            },
-          ),
-        ),
-      );
-
-      await tester.tap(find.byType(SubmenuButton));
+      controller.close();
       await tester.pump();
 
-      expect(tester.widget<CheckboxMenuButton>(find.byType(CheckboxMenuButton)).value, null);
-
-      await tester.tap(find.byType(CheckboxMenuButton));
-      await tester.pumpAndSettle();
-      expect(checkBoxValue, false);
-
-      await tester.tap(find.byType(SubmenuButton));
+      await tester.pumpWidget(buildMenu(icon: submenuIcon));
+      await tester.tap(find.text(TestMenu.subMenu00.label));
       await tester.pump();
-      await tester.tap(find.byType(CheckboxMenuButton));
-      await tester.pumpAndSettle();
-      expect(checkBoxValue, true);
+      expect(find.byIcon(defaultIcon), findsOneWidget);
 
-      await tester.tap(find.byType(SubmenuButton));
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
       await tester.pump();
-      await tester.tap(find.byType(CheckboxMenuButton));
-      await tester.pumpAndSettle();
-      expect(checkBoxValue, null);
+      expect(find.byIcon(focusedIcon), findsOneWidget);
+
+      controller.close();
+      await tester.pump();
+
+      await tester.tap(find.text(TestMenu.subMenu00.label));
+      await tester.pump();
+      await hoverOver(tester, find.text(TestMenu.subSubMenu110.label));
+      await tester.pump();
+      expect(find.byIcon(hoveredIcon), findsOneWidget);
+
+      controller.close();
+      await tester.pump();
+
+      await tester.pumpWidget(buildMenu(icon: submenuIcon, enabled: false));
+      await tester.tap(find.text(TestMenu.subMenu00.label));
+      await tester.pump();
+      expect(find.byIcon(disabledIcon), findsOneWidget);
     });
   });
 
-  group('RadioMenuButton', () {
-    testWidgets('tapping toggles radio button', (WidgetTester tester) async {
-      int? radioValue;
+  group('Mouse cursors', () {
+    testWidgets('SubmenuButton has expected default mouse cursor on hover', (
+      WidgetTester tester,
+    ) async {
       await tester.pumpWidget(
         MaterialApp(
-          home: StatefulBuilder(
-            builder: (BuildContext context, StateSetter setState) {
-              return MenuBar(
-                children: <Widget>[
-                  SubmenuButton(
-                    menuChildren: <Widget>[
-                      RadioMenuButton<int>(
-                        value: 0,
-                        groupValue: radioValue,
-                        onChanged: (int? value) {
-                          setState(() {
-                            radioValue = value;
-                          });
-                        },
-                        toggleable: true,
-                        child: const Text('radio 0'),
-                      ),
-                      RadioMenuButton<int>(
-                        value: 1,
-                        groupValue: radioValue,
-                        onChanged: (int? value) {
-                          setState(() {
-                            radioValue = value;
-                          });
-                        },
-                        toggleable: true,
-                        child: const Text('radio 1'),
-                      ),
-                    ],
-                    child: const Text('submenu'),
-                  ),
-                ],
-              );
-            },
-          ),
-        ),
-      );
-
-      await tester.tap(find.byType(SubmenuButton));
-      await tester.pump();
-
-      expect(
-        tester.widget<RadioMenuButton<int>>(find.byType(RadioMenuButton<int>).first).groupValue,
-        null,
-      );
-
-      await tester.tap(find.byType(RadioMenuButton<int>).first);
-      await tester.pumpAndSettle();
-      expect(radioValue, 0);
-
-      await tester.tap(find.byType(SubmenuButton));
-      await tester.pump();
-      await tester.tap(find.byType(RadioMenuButton<int>).first);
-      await tester.pumpAndSettle();
-      expect(radioValue, null);
-
-      await tester.tap(find.byType(SubmenuButton));
-      await tester.pump();
-      await tester.tap(find.byType(RadioMenuButton<int>).last);
-      await tester.pumpAndSettle();
-      expect(radioValue, 1);
-    });
-  });
-
-  group('Semantics', () {
-    testWidgets('MenuItemButton is not a semantic button', (WidgetTester tester) async {
-      final SemanticsTester semantics = SemanticsTester(tester);
-      await tester.pumpWidget(
-        Directionality(
-          textDirection: TextDirection.ltr,
-          child: Center(
-            child: MenuItemButton(
-              style: MenuItemButton.styleFrom(fixedSize: const Size(88.0, 36.0)),
-              onPressed: () {},
-              child: const Text('ABC'),
-            ),
-          ),
-        ),
-      );
-
-      // The flags should not have SemanticsFlag.isButton.
-      expect(
-        semantics,
-        hasSemantics(
-          TestSemantics.root(
-            children: <TestSemantics>[
-              TestSemantics.rootChild(
-                actions: <SemanticsAction>[SemanticsAction.tap, SemanticsAction.focus],
-                label: 'ABC',
-                rect: const Rect.fromLTRB(0.0, 0.0, 88.0, 48.0),
-                transform: Matrix4.translationValues(356.0, 276.0, 0.0),
-                flags: <SemanticsFlag>[
-                  SemanticsFlag.hasEnabledState,
-                  SemanticsFlag.isEnabled,
-                  SemanticsFlag.isFocusable,
-                ],
-                textDirection: TextDirection.ltr,
-              ),
-            ],
-          ),
-          ignoreId: true,
-        ),
-      );
-
-      semantics.dispose();
-    });
-
-    testWidgets('MenuItemButton semantics respects label', (WidgetTester tester) async {
-      final SemanticsTester semantics = SemanticsTester(tester);
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Center(
-            child: MenuItemButton(
-              semanticsLabel: 'TestWidget',
-              shortcut: const SingleActivator(LogicalKeyboardKey.comma),
-              style: MenuItemButton.styleFrom(fixedSize: const Size(88.0, 36.0)),
-              onPressed: () {},
-              child: const Text('ABC'),
-            ),
-          ),
-        ),
-      );
-
-      expect(find.bySemanticsLabel('TestWidget'), findsOneWidget);
-      semantics.dispose();
-    }, variant: TargetPlatformVariant.desktop());
-
-    testWidgets('SubMenuButton is not a semantic button', (WidgetTester tester) async {
-      final SemanticsTester semantics = SemanticsTester(tester);
-      await tester.pumpWidget(
-        Directionality(
-          textDirection: TextDirection.ltr,
-          child: Center(
+          home: Material(
             child: SubmenuButton(
-              onHover: (bool value) {},
-              style: SubmenuButton.styleFrom(fixedSize: const Size(88.0, 36.0)),
-              menuChildren: const <Widget>[],
-              child: const Text('ABC'),
-            ),
-          ),
-        ),
-      );
-
-      // The flags should not have SemanticsFlag.isButton.
-      expect(
-        semantics,
-        hasSemantics(
-          TestSemantics.root(
-            children: <TestSemantics>[
-              TestSemantics(
-                rect: const Rect.fromLTRB(0.0, 0.0, 88.0, 48.0),
-                flags: <SemanticsFlag>[
-                  SemanticsFlag.hasEnabledState,
-                  SemanticsFlag.hasExpandedState,
-                ],
-                label: 'ABC',
-                textDirection: TextDirection.ltr,
-              ),
-            ],
-          ),
-          ignoreTransform: true,
-          ignoreId: true,
-        ),
-      );
-
-      semantics.dispose();
-    });
-
-    testWidgets('SubmenuButton expanded/collapsed state', (WidgetTester tester) async {
-      final SemanticsTester semantics = SemanticsTester(tester);
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Center(
-            child: SubmenuButton(
-              style: SubmenuButton.styleFrom(fixedSize: const Size(88.0, 36.0)),
               menuChildren: <Widget>[
-                MenuItemButton(
-                  style: MenuItemButton.styleFrom(fixedSize: const Size(120.0, 36.0)),
-                  child: const Text('Item 0'),
-                  onPressed: () {},
-                ),
+                MenuItemButton(onPressed: () {}, child: const Text('Test menu button item')),
               ],
-              child: const Text('ABC'),
+              child: const Text('Main Menu'),
             ),
           ),
         ),
       );
 
-      // Test expanded state.
-      await tester.tap(find.text('ABC'));
-      await tester.pumpAndSettle();
+      final TestGesture gesture = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await gesture.addPointer(location: const Offset(1000, 1000));
+      addTearDown(gesture.removePointer);
+
       expect(
-        semantics,
-        hasSemantics(
-          TestSemantics.root(
-            children: <TestSemantics>[
-              TestSemantics(
-                id: 1,
-                rect: const Rect.fromLTRB(0.0, 0.0, 800.0, 600.0),
-                children: <TestSemantics>[
-                  TestSemantics(
-                    id: 2,
-                    rect: const Rect.fromLTRB(0.0, 0.0, 800.0, 600.0),
-                    children: <TestSemantics>[
-                      TestSemantics(
-                        id: 3,
-                        rect: const Rect.fromLTRB(0.0, 0.0, 800.0, 600.0),
-                        flags: <SemanticsFlag>[SemanticsFlag.scopesRoute],
-                        children: <TestSemantics>[
-                          TestSemantics(
-                            id: 4,
-                            flags: <SemanticsFlag>[
-                              SemanticsFlag.isFocused,
-                              SemanticsFlag.hasEnabledState,
-                              SemanticsFlag.isEnabled,
-                              SemanticsFlag.isFocusable,
-                              SemanticsFlag.hasExpandedState,
-                              SemanticsFlag.isExpanded,
-                            ],
-                            actions: <SemanticsAction>[SemanticsAction.tap, SemanticsAction.focus],
-                            label: 'ABC',
-                            rect: const Rect.fromLTRB(0.0, 0.0, 88.0, 48.0),
-                          ),
-                          TestSemantics(
-                            id: 6,
-                            rect: const Rect.fromLTRB(0.0, 0.0, 120.0, 64.0),
-                            children: <TestSemantics>[
-                              TestSemantics(
-                                id: 7,
-                                rect: const Rect.fromLTRB(0.0, 0.0, 120.0, 48.0),
-                                flags: <SemanticsFlag>[SemanticsFlag.hasImplicitScrolling],
-                                children: <TestSemantics>[
-                                  TestSemantics(
-                                    id: 8,
-                                    label: 'Item 0',
-                                    rect: const Rect.fromLTRB(0.0, 0.0, 120.0, 48.0),
-                                    flags: <SemanticsFlag>[
-                                      SemanticsFlag.hasEnabledState,
-                                      SemanticsFlag.isEnabled,
-                                      SemanticsFlag.isFocusable,
-                                    ],
-                                    actions: <SemanticsAction>[
-                                      SemanticsAction.tap,
-                                      SemanticsAction.focus,
-                                    ],
-                                  ),
-                                ],
-                              ),
-                            ],
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ],
+        RendererBinding.instance.mouseTracker.debugDeviceActiveCursor(1),
+        SystemMouseCursors.basic,
+      );
+
+      await gesture.moveTo(tester.getCenter(find.byType(SubmenuButton)));
+      await tester.pump();
+
+      expect(
+        RendererBinding.instance.mouseTracker.debugDeviceActiveCursor(1),
+        kIsWeb ? SystemMouseCursors.click : SystemMouseCursors.basic,
+      );
+    });
+
+    testWidgets('MenuItemButton has expected default mouse cursor on hover', (
+      WidgetTester tester,
+    ) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Material(
+            child: MenuBar(
+              children: <Widget>[
+                SubmenuButton(
+                  menuChildren: <Widget>[
+                    MenuItemButton(onPressed: () {}, child: const Text('Test menu item')),
+                  ],
+                  child: const Text('File'),
+                ),
+              ],
+            ),
           ),
-          ignoreTransform: true,
         ),
       );
 
-      // Test collapsed state.
-      await tester.tap(find.text('ABC'));
+      // Open SubmenuButton.
+      await tester.tap(find.text('File'));
       await tester.pumpAndSettle();
+
+      final Finder menuItemFinder = find.byType(MenuItemButton);
+      final TestGesture gesture = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await gesture.addPointer(location: const Offset(1000, 1000));
+      addTearDown(gesture.removePointer);
+
       expect(
-        semantics,
-        hasSemantics(
-          TestSemantics.root(
-            children: <TestSemantics>[
-              TestSemantics(
-                id: 1,
-                rect: const Rect.fromLTRB(0.0, 0.0, 800.0, 600.0),
-                children: <TestSemantics>[
-                  TestSemantics(
-                    id: 2,
-                    rect: const Rect.fromLTRB(0.0, 0.0, 800.0, 600.0),
-                    children: <TestSemantics>[
-                      TestSemantics(
-                        id: 3,
-                        rect: const Rect.fromLTRB(0.0, 0.0, 800.0, 600.0),
-                        flags: <SemanticsFlag>[SemanticsFlag.scopesRoute],
-                        children: <TestSemantics>[
-                          TestSemantics(
-                            id: 4,
-                            flags: <SemanticsFlag>[
-                              SemanticsFlag.hasExpandedState,
-                              SemanticsFlag.isFocused,
-                              SemanticsFlag.hasEnabledState,
-                              SemanticsFlag.isEnabled,
-                              SemanticsFlag.isFocusable,
-                            ],
-                            actions: <SemanticsAction>[SemanticsAction.tap, SemanticsAction.focus],
-                            label: 'ABC',
-                            rect: const Rect.fromLTRB(0.0, 0.0, 88.0, 48.0),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ],
+        RendererBinding.instance.mouseTracker.debugDeviceActiveCursor(1),
+        SystemMouseCursors.basic,
+      );
+
+      // Move to MenuItemButton.
+      await gesture.moveTo(tester.getCenter(menuItemFinder));
+      await tester.pump();
+
+      expect(
+        RendererBinding.instance.mouseTracker.debugDeviceActiveCursor(1),
+        kIsWeb ? SystemMouseCursors.click : SystemMouseCursors.basic,
+      );
+    });
+
+    testWidgets('CheckboxMenuButton has expected default mouse cursor on hover', (
+      WidgetTester tester,
+    ) async {
+      bool? value = false;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Material(
+            child: CheckboxMenuButton(
+              value: value,
+              onChanged: (bool? newValue) {
+                value = newValue;
+              },
+              child: const Text('Checkbox'),
+            ),
           ),
-          ignoreTransform: true,
         ),
       );
 
-      semantics.dispose();
+      final TestGesture gesture = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await gesture.addPointer(location: const Offset(1000, 1000));
+      addTearDown(gesture.removePointer);
+
+      expect(
+        RendererBinding.instance.mouseTracker.debugDeviceActiveCursor(1),
+        SystemMouseCursors.basic,
+      );
+
+      await gesture.moveTo(tester.getCenter(find.byType(CheckboxMenuButton)));
+      await tester.pump();
+
+      expect(
+        RendererBinding.instance.mouseTracker.debugDeviceActiveCursor(1),
+        kIsWeb ? SystemMouseCursors.click : SystemMouseCursors.basic,
+      );
+    });
+
+    testWidgets('RadioMenuButton has expected default mouse cursor on hover', (
+      WidgetTester tester,
+    ) async {
+      int? groupValue = 0;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Material(
+            child: RadioMenuButton<int>(
+              value: 1,
+              groupValue: groupValue,
+              onChanged: (int? newValue) {
+                groupValue = newValue;
+              },
+              child: const Text('Radio'),
+            ),
+          ),
+        ),
+      );
+
+      final TestGesture gesture = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await gesture.addPointer(location: const Offset(1000, 1000));
+      addTearDown(gesture.removePointer);
+
+      expect(
+        RendererBinding.instance.mouseTracker.debugDeviceActiveCursor(1),
+        SystemMouseCursors.basic,
+      );
+
+      await gesture.moveTo(tester.getCenter(find.byType(RadioMenuButton<int>)));
+      await tester.pump();
+
+      expect(
+        RendererBinding.instance.mouseTracker.debugDeviceActiveCursor(1),
+        kIsWeb ? SystemMouseCursors.click : SystemMouseCursors.basic,
+      );
+    });
+
+    testWidgets('MenuItemButton has expected mouse cursor when explicitly configured', (
+      WidgetTester tester,
+    ) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Material(
+            child: MenuItemButton(
+              onPressed: () {},
+              style: ButtonStyle(
+                mouseCursor: WidgetStateProperty.all<MouseCursor>(SystemMouseCursors.cell),
+              ),
+              child: const Text('Menu Item'),
+            ),
+          ),
+        ),
+      );
+
+      final TestGesture gesture = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await gesture.addPointer(location: tester.getCenter(find.byType(MenuItemButton)));
+      addTearDown(gesture.removePointer);
+
+      expect(
+        RendererBinding.instance.mouseTracker.debugDeviceActiveCursor(1),
+        SystemMouseCursors.cell,
+      );
+    });
+
+    testWidgets('CheckboxMenuButton has expected mouse cursor when explicitly configured', (
+      WidgetTester tester,
+    ) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Material(
+            child: CheckboxMenuButton(
+              style: ButtonStyle(
+                mouseCursor: WidgetStateProperty.all<MouseCursor>(SystemMouseCursors.cell),
+              ),
+              value: true,
+              onChanged: (bool? value) {},
+              child: const Text('Menu Item'),
+            ),
+          ),
+        ),
+      );
+
+      final TestGesture gesture = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await gesture.addPointer(location: tester.getCenter(find.byType(CheckboxMenuButton)));
+      addTearDown(gesture.removePointer);
+
+      expect(
+        RendererBinding.instance.mouseTracker.debugDeviceActiveCursor(1),
+        SystemMouseCursors.cell,
+      );
+    });
+
+    testWidgets('RadioMenuButton has expected mouse cursor when explicitly configured', (
+      WidgetTester tester,
+    ) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Material(
+            child: RadioMenuButton<bool>(
+              style: ButtonStyle(
+                mouseCursor: WidgetStateProperty.all<MouseCursor>(SystemMouseCursors.cell),
+              ),
+              value: false,
+              onChanged: (bool? value) {},
+              groupValue: null,
+              child: const Text('Menu Item'),
+            ),
+          ),
+        ),
+      );
+
+      final TestGesture gesture = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await gesture.addPointer(location: tester.getCenter(find.byType(RadioMenuButton<bool>)));
+      addTearDown(gesture.removePointer);
+
+      expect(
+        RendererBinding.instance.mouseTracker.debugDeviceActiveCursor(1),
+        SystemMouseCursors.cell,
+      );
+    });
+
+    testWidgets('SubmenuButton has expected mouse cursor when explicitly configured', (
+      WidgetTester tester,
+    ) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Material(
+            child: MenuBar(
+              children: <Widget>[
+                SubmenuButton(
+                  style: ButtonStyle(
+                    mouseCursor: WidgetStateProperty.all<MouseCursor>(SystemMouseCursors.cell),
+                  ),
+                  menuChildren: <Widget>[
+                    MenuItemButton(onPressed: () {}, child: const Text('Test menu item')),
+                  ],
+                  child: const Text('File'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+
+      final TestGesture gesture = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await gesture.addPointer(location: tester.getCenter(find.byType(SubmenuButton)));
+      addTearDown(gesture.removePointer);
+
+      expect(
+        RendererBinding.instance.mouseTracker.debugDeviceActiveCursor(1),
+        SystemMouseCursors.cell,
+      );
     });
   });
 
-  // This is a regression test for https://github.com/flutter/flutter/issues/131676.
-  testWidgets('Material3 - Menu uses correct text styles', (WidgetTester tester) async {
-    const TextStyle menuTextStyle = TextStyle(
-      fontSize: 18.5,
-      fontStyle: FontStyle.italic,
-      wordSpacing: 1.2,
-      decoration: TextDecoration.lineThrough,
-    );
-    final ThemeData themeData = ThemeData(textTheme: const TextTheme(labelLarge: menuTextStyle));
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: themeData,
-        home: Material(
-          child: MenuBar(
-            controller: controller,
-            children: createTestMenus(onPressed: onPressed, onOpen: onOpen, onClose: onClose),
-          ),
-        ),
-      ),
-    );
-
-    // Test menu button text style uses the TextTheme.labelLarge.
-    Finder buttonMaterial =
-        find.descendant(of: find.byType(TextButton), matching: find.byType(Material)).first;
-    Material material = tester.widget<Material>(buttonMaterial);
-    expect(material.textStyle?.fontSize, menuTextStyle.fontSize);
-    expect(material.textStyle?.fontStyle, menuTextStyle.fontStyle);
-    expect(material.textStyle?.wordSpacing, menuTextStyle.wordSpacing);
-    expect(material.textStyle?.decoration, menuTextStyle.decoration);
-
-    // Open the menu.
-    await tester.tap(find.text(TestMenu.mainMenu1.label));
-    await tester.pump();
-
-    // Test menu item text style uses the TextTheme.labelLarge.
-    buttonMaterial =
-        find
-            .descendant(
-              of: find.widgetWithText(TextButton, TestMenu.subMenu10.label),
-              matching: find.byType(Material),
-            )
-            .first;
-    material = tester.widget<Material>(buttonMaterial);
-    expect(material.textStyle?.fontSize, menuTextStyle.fontSize);
-    expect(material.textStyle?.fontStyle, menuTextStyle.fontStyle);
-    expect(material.textStyle?.wordSpacing, menuTextStyle.wordSpacing);
-    expect(material.textStyle?.decoration, menuTextStyle.decoration);
-  });
-
-  testWidgets('SubmenuButton.onFocusChange is respected', (WidgetTester tester) async {
-    final FocusNode focusNode = FocusNode();
-    addTearDown(focusNode.dispose);
-    int onFocusChangeCalled = 0;
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Material(
-          child: StatefulBuilder(
-            builder: (BuildContext context, StateSetter setState) {
-              return SubmenuButton(
-                focusNode: focusNode,
-                onFocusChange: (bool value) {
-                  setState(() {
-                    onFocusChangeCalled += 1;
-                  });
-                },
-                menuChildren: const <Widget>[MenuItemButton(child: Text('item 0'))],
-                child: const Text('Submenu 0'),
-              );
-            },
-          ),
-        ),
-      ),
-    );
-
-    focusNode.requestFocus();
-    await tester.pump();
-    expect(focusNode.hasFocus, true);
-    expect(onFocusChangeCalled, 1);
-
-    focusNode.unfocus();
-    await tester.pump();
-    expect(focusNode.hasFocus, false);
-    expect(onFocusChangeCalled, 2);
-  });
-
-  testWidgets('Horizontal _MenuPanel wraps children with IntrinsicWidth', (
-    WidgetTester tester,
-  ) async {
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Material(
-          child: MenuBar(
-            children: <Widget>[MenuItemButton(onPressed: () {}, child: const Text('Menu Item'))],
-          ),
-        ),
-      ),
-    );
-
-    // Horizontal _MenuPanel wraps children with IntrinsicWidth to ensure MenuItemButton
-    // with vertical overflow axis is as wide as the widest child.
-    final Finder intrinsicWidthFinder = find.ancestor(
-      of: find.byType(MenuItemButton),
-      matching: find.byType(IntrinsicWidth),
-    );
-    expect(intrinsicWidthFinder, findsOneWidget);
-  });
-
-  testWidgets('SubmenuButton.styleFrom overlayColor overrides default overlay color', (
-    WidgetTester tester,
-  ) async {
-    const Color overlayColor = Color(0xffff00ff);
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: SubmenuButton(
-            style: SubmenuButton.styleFrom(overlayColor: overlayColor),
-            menuChildren: <Widget>[
-              MenuItemButton(onPressed: () {}, child: const Text('MenuItemButton')),
-            ],
-            child: const Text('Submenu'),
-          ),
-        ),
-      ),
-    );
-
-    // Hovered.
-    final Offset center = tester.getCenter(find.byType(SubmenuButton));
-    final TestGesture gesture = await tester.createGesture(kind: PointerDeviceKind.mouse);
-    await gesture.addPointer();
-    await gesture.moveTo(center);
-    await tester.pumpAndSettle();
-    expect(getOverlayColor(tester), paints..rect(color: overlayColor.withOpacity(0.08)));
-
-    // Highlighted (pressed).
-    await gesture.down(center);
-    await tester.pumpAndSettle();
-    expect(
-      getOverlayColor(tester),
-      paints
-        ..rect(color: overlayColor.withOpacity(0.08))
-        ..rect(color: overlayColor.withOpacity(0.08))
-        ..rect(color: overlayColor.withOpacity(0.1)),
-    );
-  });
-
-  testWidgets(
-    'Garbage collector destroys child _MenuAnchorState after parent is closed',
-    (WidgetTester tester) async {
-      // Regression test for https://github.com/flutter/flutter/issues/149584
+  group('Animations', () {
+    testWidgets('Animations can be disabled', (WidgetTester tester) async {
       await tester.pumpWidget(
         MaterialApp(
-          home: MenuAnchor(
-            controller: controller,
-            menuChildren: const <Widget>[SubmenuButton(menuChildren: <Widget>[], child: Text(''))],
-          ),
-        ),
-      );
-
-      controller.open();
-      await tester.pump();
-
-      final WeakReference<State> state = WeakReference<State>(
-        tester.firstState<State<SubmenuButton>>(find.byType(SubmenuButton)),
-      );
-      expect(state.target, isNotNull);
-
-      controller.close();
-      await tester.pump();
-
-      controller.open();
-      await tester.pump();
-
-      controller.close();
-      await tester.pump();
-
-      // Garbage collect. 1 should be enough, but 3 prevents flaky tests.
-      await tester.runAsync<void>(() async {
-        await forceGC(fullGcCycles: 3);
-      });
-
-      expect(state.target, isNull);
-    },
-    // Skipped on Web: [intended] ForceGC does not work in web and in release mode. See https://api.flutter.dev/flutter/package-leak_tracker_leak_tracker/forceGC.html
-    // Skipped for everyone else: forceGC is flaky, see https://github.com/flutter/flutter/issues/154858
-    skip: true,
-  );
-
-  // Regression test for https://github.com/flutter/flutter/issues/154798.
-  testWidgets('MenuItemButton.styleFrom can customize the button icon', (
-    WidgetTester tester,
-  ) async {
-    const Color iconColor = Color(0xFFF000FF);
-    const double iconSize = 32.0;
-    const Color disabledIconColor = Color(0xFFFFF000);
-    Widget buildButton({bool enabled = true}) {
-      return MaterialApp(
-        home: Material(
-          child: Center(
-            child: MenuItemButton(
-              style: MenuItemButton.styleFrom(
-                iconColor: iconColor,
-                iconSize: iconSize,
-                disabledIconColor: disabledIconColor,
-              ),
-              onPressed: enabled ? () {} : null,
-              trailingIcon: const Icon(Icons.add),
-              child: const Text('Button'),
-            ),
-          ),
-        ),
-      );
-    }
-
-    // Test enabled button.
-    await tester.pumpWidget(buildButton());
-    expect(tester.getSize(find.byIcon(Icons.add)), const Size(iconSize, iconSize));
-    expect(iconStyle(tester, Icons.add).color, iconColor);
-
-    // Test disabled button.
-    await tester.pumpWidget(buildButton(enabled: false));
-    expect(iconStyle(tester, Icons.add).color, disabledIconColor);
-  });
-
-  // Regression test for https://github.com/flutter/flutter/issues/154798.
-  testWidgets('SubmenuButton.styleFrom can customize the button icon', (WidgetTester tester) async {
-    const Color iconColor = Color(0xFFF000FF);
-    const double iconSize = 32.0;
-    const Color disabledIconColor = Color(0xFFFFF000);
-    Widget buildButton({bool enabled = true}) {
-      return MaterialApp(
-        home: Material(
-          child: Center(
-            child: SubmenuButton(
-              style: SubmenuButton.styleFrom(
-                iconColor: iconColor,
-                iconSize: iconSize,
-                disabledIconColor: disabledIconColor,
-              ),
-              trailingIcon: const Icon(Icons.add),
-              menuChildren: <Widget>[if (enabled) const Text('Item')],
-              child: const Text('SubmenuButton'),
-            ),
-          ),
-        ),
-      );
-    }
-
-    // Test enabled button.
-    await tester.pumpWidget(buildButton());
-    expect(tester.getSize(find.byIcon(Icons.add)), const Size(iconSize, iconSize));
-    expect(iconStyle(tester, Icons.add).color, iconColor);
-
-    // Test disabled button.
-    await tester.pumpWidget(buildButton(enabled: false));
-    expect(iconStyle(tester, Icons.add).color, disabledIconColor);
-  });
-
-  // Regression test for https://github.com/flutter/flutter/issues/156572.
-  testWidgets('Unattached MenuController does not throw when calling close', (
-    WidgetTester tester,
-  ) async {
-    final MenuController controller = MenuController();
-    controller.close();
-    await tester.pump();
-    expect(tester.takeException(), isNull);
-  });
-
-  testWidgets('Unattached MenuController returns false when calling isOpen', (
-    WidgetTester tester,
-  ) async {
-    final MenuController controller = MenuController();
-    expect(controller.isOpen, false);
-  });
-
-  // Regression test for https://github.com/flutter/flutter/issues/157606.
-  testWidgets('MenuAnchor updates isOpen state correctly', (WidgetTester tester) async {
-    bool isOpen = false;
-    int openCount = 0;
-    int closeCount = 0;
-
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: Center(
+          home: Material(
             child: MenuAnchor(
-              menuChildren: const <Widget>[MenuItemButton(child: Text('menu item'))],
+              controller: controller,
+              animated: true,
+              menuChildren: <Widget>[MenuItemButton(onPressed: () {}, child: const Text('Item 0'))],
+            ),
+          ),
+        ),
+      );
+
+      // When animations are enabled, this will return the opacity of the
+      // FadeTransition wrapping the MenuItemButton.
+      //
+      // When animations are disabled, this will return the opacity of the
+      // FadeTransition wrapping the MenuAnchor's surface.
+      double getOpacity(String text) {
+        return tester
+            .firstWidget<FadeTransition>(
+              find.ancestor(
+                of: find.widgetWithText(MenuItemButton, text),
+                matching: find.byType(FadeTransition),
+              ),
+            )
+            .opacity
+            .value;
+      }
+
+      // Open the menu and verify animations are enabled.
+      controller.open();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+
+      expect(getOpacity('Item 0'), closeTo(0.2, 0.05));
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Material(
+            child: MenuAnchor(
+              controller: controller,
+              menuChildren: <Widget>[MenuItemButton(onPressed: () {}, child: const Text('Item 0'))],
+            ),
+          ),
+        ),
+      );
+
+      expect(getOpacity('Item 0'), equals(1.0));
+    });
+
+    testWidgets('MenuAnchor children can be changed', (WidgetTester tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Material(
+            child: MenuAnchor(
+              controller: controller,
+              animated: true,
+              menuChildren: <Widget>[MenuItemButton(onPressed: () {}, child: const Text('Item 0'))],
+            ),
+          ),
+        ),
+      );
+
+      // When animations are enabled, this will return the opacity of the
+      // FadeTransition wrapping the MenuItemButton.
+      //
+      // When animations are disabled, this will return the opacity of the
+      // FadeTransition wrapping the MenuAnchor's surface.
+      double getOpacity(String text) {
+        return tester
+            .firstWidget<FadeTransition>(
+              find.ancestor(
+                of: find.widgetWithText(MenuItemButton, text),
+                matching: find.byType(FadeTransition),
+              ),
+            )
+            .opacity
+            .value;
+      }
+
+      controller.open();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+
+      expect(getOpacity('Item 0'), closeTo(0.2, 0.05));
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Material(
+            child: MenuAnchor(
+              controller: controller,
+              animated: true,
+              menuChildren: <Widget>[MenuItemButton(onPressed: () {}, child: const Text('Item 1'))],
+            ),
+          ),
+        ),
+      );
+
+      expect(getOpacity('Item 1'), closeTo(0.2, 0.05));
+    });
+
+    testWidgets('Menu panel fades in', (WidgetTester tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Material(
+            child: MenuAnchor(
+              controller: controller,
+              animated: true,
+              menuChildren: <Widget>[
+                MenuItemButton(onPressed: () {}, child: const Text('Item 0')),
+                MenuItemButton(onPressed: () {}, child: const Text('Item 1')),
+                MenuItemButton(onPressed: () {}, child: const Text('Item 2')),
+              ],
+            ),
+          ),
+        ),
+      );
+
+      controller.open();
+      await tester.pump();
+
+      double getOpacity() {
+        return tester
+            .firstWidget<FadeTransition>(
+              find.ancestor(of: findMenuPanels(), matching: find.byType(FadeTransition)),
+            )
+            .opacity
+            .value;
+      }
+
+      // Opacity values at different millisecond offsets during the 50 ms fade-in animation.
+      const animationOpacities = <int, double>{0: 0.0, 10: 0.2, 20: 0.4, 30: 0.6, 40: 0.8, 50: 1.0};
+
+      for (final int ms in animationOpacities.keys) {
+        expect(getOpacity(), closeTo(animationOpacities[ms]!, 0.05), reason: 'at t=$ms');
+        await tester.pump(const Duration(milliseconds: 10));
+      }
+    });
+
+    testWidgets('Menu panel fades out', (WidgetTester tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Material(
+            child: MenuAnchor(
+              controller: controller,
+              animated: true,
+              menuChildren: <Widget>[
+                MenuItemButton(onPressed: () {}, child: const Text('Item 0')),
+                MenuItemButton(onPressed: () {}, child: const Text('Item 1')),
+                MenuItemButton(onPressed: () {}, child: const Text('Item 2')),
+              ],
+            ),
+          ),
+        ),
+      );
+
+      controller.open();
+      await tester.pump();
+      await tester.pumpAndSettle();
+      controller.close();
+      await tester.pump();
+
+      double getOpacity() {
+        return tester
+            .firstWidget<FadeTransition>(
+              find.ancestor(of: findMenuPanels(), matching: find.byType(FadeTransition)),
+            )
+            .opacity
+            .value;
+      }
+
+      // Opacity values at different millisecond offsets during the 50 ms fade-in animation.
+      const animationOpacities = <int, double>{110: 1.0, 120: 0.8, 130: 0.6, 140: 0.4, 150: 0.2};
+
+      expect(getOpacity(), closeTo(1.0, 0.05), reason: 'at t=0');
+
+      await tester.pump(const Duration(milliseconds: 100));
+
+      for (final int ms in animationOpacities.keys) {
+        expect(getOpacity(), closeTo(animationOpacities[ms]!, 0.05), reason: 'at t=$ms');
+        await tester.pump(const Duration(milliseconds: 10));
+      }
+    });
+
+    testWidgets('Menu panel height eases out while opening', (WidgetTester tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Material(
+            child: MenuAnchor(
+              style: const MenuStyle(
+                padding: WidgetStatePropertyAll<EdgeInsetsGeometry>(EdgeInsets.zero),
+              ),
+              controller: controller,
+              animated: true,
+              // Different platforms have different default menu item heights.
+              // To make the test consistent across platforms, use a fixed
+              // height.
+              menuChildren: const <Widget>[SizedBox(height: 160)],
+            ),
+          ),
+        ),
+      );
+
+      controller.open();
+      await tester.pump();
+
+      const animatedHeights = <int, double>{
+        0: 0.0,
+        100: 60.5,
+        200: 125.5,
+        300: 148,
+        400: 157.5,
+        500: 160,
+      };
+
+      final Finder panel = find.descendant(
+        of: find.byType(MenuAnchor),
+        matching: find.byType(FocusScope),
+      );
+      for (final int key in animatedHeights.keys) {
+        final double height = tester.getSize(panel).height;
+        expect(height, closeTo(animatedHeights[key]!, 1), reason: 'at t=$key');
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+    });
+
+    testWidgets('Menu panel height eases in while closing', (WidgetTester tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Material(
+            child: MenuAnchor(
+              style: const MenuStyle(
+                padding: WidgetStatePropertyAll<EdgeInsetsGeometry>(EdgeInsets.zero),
+              ),
+              controller: controller,
+              animated: true,
+              // Different platforms have different default menu item heights.
+              // To make the test consistent across platforms, use a fixed
+              // height.
+              menuChildren: const <Widget>[SizedBox(height: 160)],
+            ),
+          ),
+        ),
+      );
+
+      controller.open();
+      await tester.pump();
+      await tester.pumpAndSettle();
+      controller.close();
+      await tester.pump();
+
+      const animatedHeights = <int, double>{
+        100: 129,
+        110: 120,
+        120: 110,
+        130: 97,
+        140: 80,
+        150: 0.0,
+      };
+
+      double getHeight() {
+        final Finder panel = find.descendant(
+          of: find.byType(MenuAnchor),
+          matching: find.byType(FocusScope),
+        );
+        return tester.getSize(panel).height;
+      }
+
+      expect(getHeight(), 160, reason: 'at t=0');
+
+      await tester.pump(const Duration(milliseconds: 50));
+
+      expect(getHeight(), closeTo(153, 2.0), reason: 'at t=50');
+
+      await tester.pump(const Duration(milliseconds: 50));
+
+      for (final int ms in animatedHeights.keys) {
+        expect(getHeight(), closeTo(animatedHeights[ms]!, 2.0), reason: 'at t=$ms');
+        await tester.pump(const Duration(milliseconds: 10));
+      }
+    });
+
+    testWidgets('Item fade-in animation staggers over 500 ms', (WidgetTester tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Material(
+            child: MenuAnchor(
+              controller: controller,
+              animated: true,
+              menuChildren: <Widget>[
+                MenuItemButton(onPressed: () {}, child: const Text('Item 0')),
+                MenuItemButton(onPressed: () {}, child: const Text('Item 1')),
+                MenuItemButton(onPressed: () {}, child: const Text('Item 2')),
+                MenuItemButton(onPressed: () {}, child: const Text('Item 3')),
+              ],
+            ),
+          ),
+        ),
+      );
+
+      controller.open();
+      await tester.pump();
+
+      // Get opacity values at the start of animation
+      double getOpacity(String text) {
+        return tester
+            .firstWidget<FadeTransition>(
+              find.ancestor(
+                of: find.widgetWithText(MenuItemButton, text),
+                matching: find.byType(FadeTransition),
+              ),
+            )
+            .opacity
+            .value;
+      }
+
+      // Opacity values at different millisecond offsets during the 500ms opening animation.
+      const values = <int, List<double>>{
+        100: <double>[0.400, 0.0667, 0.00, 0.00],
+        200: <double>[0.800, 0.467, 0.133, 0.00],
+        300: <double>[1.00, 0.867, 0.533, 0.200],
+        400: <double>[1.00, 1.00, 0.933, 0.600],
+        500: <double>[1.00, 1.00, 1.00, 1.00],
+      };
+
+      for (final int time in values.keys) {
+        await tester.pump(const Duration(milliseconds: 100));
+        final List<double> expected = values[time]!;
+        expect(getOpacity('Item 0'), closeTo(expected[0], 0.05), reason: 'at t=$time');
+        expect(getOpacity('Item 1'), closeTo(expected[1], 0.05), reason: 'at t=$time');
+        expect(getOpacity('Item 2'), closeTo(expected[2], 0.05), reason: 'at t=$time');
+        expect(getOpacity('Item 3'), closeTo(expected[3], 0.05), reason: 'at t=$time');
+      }
+    });
+
+    testWidgets('Item fade-out animation staggers over 150 ms with 50 ms delay', (
+      WidgetTester tester,
+    ) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Material(
+            child: MenuAnchor(
               builder: (BuildContext context, MenuController controller, Widget? child) {
-                isOpen = controller.isOpen;
-                return FilledButton(
+                return TextButton(
                   onPressed: () {
                     if (controller.isOpen) {
                       controller.close();
@@ -4663,118 +6081,933 @@ void main() {
                       controller.open();
                     }
                   },
-                  child: Text(isOpen ? 'close' : 'open'),
+                  child: const Text('Open Menu'),
                 );
               },
-              onOpen: () => openCount++,
-              onClose: () => closeCount++,
+              controller: controller,
+              animated: true,
+              menuChildren: <Widget>[
+                MenuItemButton(onPressed: () {}, child: const Text('Item 0')),
+                MenuItemButton(onPressed: () {}, child: const Text('Item 1')),
+                MenuItemButton(onPressed: () {}, child: const Text('Item 2')),
+                MenuItemButton(onPressed: () {}, child: const Text('Item 3')),
+              ],
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('Open Menu'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 501));
+      controller.close();
+      await tester.pump();
+
+      // Get opacity values at the start of animation
+      double getOpacity(String text) {
+        final Finder fadeTransition = find.widgetWithText(FadeTransition, text);
+        return tester.firstWidget<FadeTransition>(fadeTransition).opacity.value;
+      }
+
+      // Opacity values at different millisecond offsets during the 150ms close animation.
+      const menuItemOpacities = <int, List<double>>{
+        0: <double>[1.00, 1.00, 1.00, 1.00],
+        25: <double>[1.00, 1.00, 1.00, 1.00],
+        50: <double>[1.00, 1.00, 1.00, 1.00],
+        75: <double>[1.00, 1.00, 0.833, 0.500],
+        100: <double>[1.00, 0.667, 0.333, 0.00],
+        125: <double>[0.500, 0.167, 0.00, 0.00],
+        150: <double>[0.00, 0.00, 0.00, 0.00],
+      };
+
+      for (final int time in menuItemOpacities.keys) {
+        final List<double> expected = menuItemOpacities[time]!;
+        expect(getOpacity('Item 0'), closeTo(expected[0], 0.05), reason: 'at t=$time');
+        expect(getOpacity('Item 1'), closeTo(expected[1], 0.05), reason: 'at t=$time');
+        expect(getOpacity('Item 2'), closeTo(expected[2], 0.05), reason: 'at t=$time');
+        expect(getOpacity('Item 3'), closeTo(expected[3], 0.05), reason: 'at t=$time');
+        await tester.pump(const Duration(milliseconds: 25));
+      }
+    });
+
+    testWidgets('MenuAnchor calls onAnimationStatusChanged with correct values', (
+      WidgetTester tester,
+    ) async {
+      AnimationStatus? animationStatus;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Material(
+            child: MenuAnchor(
+              controller: controller,
+              animated: true,
+              onAnimationStatusChanged: (AnimationStatus status) {
+                animationStatus = status;
+              },
+              menuChildren: <Widget>[MenuItemButton(onPressed: () {}, child: const Text('Item 0'))],
+            ),
+          ),
+        ),
+      );
+
+      // Open the menu
+      controller.open();
+      await tester.pump();
+
+      expect(animationStatus, equals(AnimationStatus.forward));
+
+      await tester.pump(const Duration(milliseconds: 200));
+
+      expect(animationStatus, equals(AnimationStatus.forward));
+
+      controller.close();
+      await tester.pump();
+
+      expect(animationStatus, equals(AnimationStatus.reverse));
+
+      await tester.pump(const Duration(milliseconds: 50));
+
+      expect(animationStatus, equals(AnimationStatus.reverse));
+
+      controller.open();
+      await tester.pump();
+
+      expect(animationStatus, equals(AnimationStatus.forward));
+
+      await tester.pumpAndSettle();
+
+      expect(animationStatus, equals(AnimationStatus.completed));
+
+      controller.close();
+
+      await tester.pumpAndSettle();
+
+      expect(animationStatus, equals(AnimationStatus.dismissed));
+    });
+
+    testWidgets(
+      'MenuAnchor without animations calls onAnimationStatusChanged with correct values',
+      (WidgetTester tester) async {
+        AnimationStatus? animationStatus;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Material(
+              child: MenuAnchor(
+                controller: controller,
+                onAnimationStatusChanged: (AnimationStatus status) {
+                  animationStatus = status;
+                },
+                menuChildren: <Widget>[
+                  MenuItemButton(onPressed: () {}, child: const Text('Item 0')),
+                ],
+              ),
+            ),
+          ),
+        );
+
+        // Open the menu
+        controller.open();
+        await tester.pump();
+
+        expect(animationStatus, equals(AnimationStatus.completed));
+
+        controller.close();
+        await tester.pump();
+
+        expect(animationStatus, equals(AnimationStatus.dismissed));
+
+        controller.open();
+        await tester.pump();
+
+        expect(animationStatus, equals(AnimationStatus.completed));
+      },
+    );
+
+    testWidgets('SubmenuButton onAnimationStatusChanged is invoked with correct values', (
+      WidgetTester tester,
+    ) async {
+      AnimationStatus? animationStatus;
+      final submenuController = MenuController();
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Material(
+            child: MenuAnchor(
+              controller: controller,
+              animated: true,
+              menuChildren: <Widget>[
+                SubmenuButton(
+                  controller: submenuController,
+                  animated: true,
+                  onAnimationStatusChanged: (AnimationStatus status) {
+                    animationStatus = status;
+                  },
+                  menuChildren: <Widget>[
+                    MenuItemButton(onPressed: () {}, child: const Text('Item 0')),
+                  ],
+                  child: const Text('Submenu'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+
+      // Open the menu
+      controller.open();
+      await tester.pump();
+      submenuController.open();
+      await tester.pump();
+
+      expect(animationStatus, equals(AnimationStatus.forward));
+
+      await tester.pump(const Duration(milliseconds: 200));
+
+      expect(animationStatus, equals(AnimationStatus.forward));
+
+      submenuController.close();
+      await tester.pump();
+
+      expect(animationStatus, equals(AnimationStatus.reverse));
+
+      await tester.pump(const Duration(milliseconds: 50));
+
+      expect(animationStatus, equals(AnimationStatus.reverse));
+
+      submenuController.open();
+      await tester.pump();
+
+      expect(animationStatus, equals(AnimationStatus.forward));
+
+      await tester.pumpAndSettle();
+
+      expect(animationStatus, equals(AnimationStatus.completed));
+
+      submenuController.close();
+
+      await tester.pumpAndSettle();
+
+      expect(animationStatus, equals(AnimationStatus.dismissed));
+
+      submenuController.open();
+      await tester.pumpAndSettle();
+
+      expect(animationStatus, equals(AnimationStatus.completed));
+
+      controller.close();
+      await tester.pump();
+
+      expect(animationStatus, equals(AnimationStatus.reverse));
+
+      await tester.pump(const Duration(milliseconds: 50));
+
+      submenuController.open();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 25));
+
+      // Reopen request should be ignored since the parent menu is closing.
+      expect(animationStatus, equals(AnimationStatus.reverse));
+
+      await tester.pump();
+      await tester.pumpAndSettle();
+
+      expect(animationStatus, equals(AnimationStatus.dismissed));
+    });
+
+    testWidgets('Menu items can be pressed during opening animation', (WidgetTester tester) async {
+      var pressCount = 0;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Material(
+            child: MenuAnchor(
+              controller: controller,
+              animated: true,
+              menuChildren: <Widget>[
+                MenuItemButton(
+                  onPressed: () {
+                    pressCount += 1;
+                  },
+                  child: const Text('Item 0'),
+                ),
+                MenuItemButton(
+                  onPressed: () {
+                    pressCount += 1;
+                  },
+                  child: const Text('Item 1'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+
+      controller.open();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+
+      await tester.tap(find.text('Item 0'));
+      await tester.pump();
+
+      expect(pressCount, 1);
+
+      controller.open();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+      await tester.tap(find.text('Item 1'));
+      await tester.pump();
+
+      expect(pressCount, 2);
+    });
+
+    testWidgets('Pointer is blocked while menu is closing', (WidgetTester tester) async {
+      var itemPressed = false;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Material(
+            child: MenuAnchor(
+              controller: controller,
+              animated: true,
+              menuChildren: <Widget>[
+                MenuItemButton(
+                  onPressed: () {
+                    itemPressed = true;
+                  },
+                  child: const Text('Item 0'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+
+      // Open and wait for animation to complete
+      controller.open();
+      await tester.pumpAndSettle();
+
+      expect(find.text('Item 0'), findsOneWidget);
+
+      // Start closing
+      controller.close();
+      await tester.pump();
+
+      // Try to tap the item while closing
+      await tester.tap(find.text('Item 0'), warnIfMissed: false);
+      await tester.pump();
+
+      // Item should not have been pressed
+      expect(itemPressed, false);
+    });
+
+    testWidgets('Menu items can be focused during opening animation', (WidgetTester tester) async {
+      final item0FocusNode = FocusNode();
+      final item1FocusNode = FocusNode();
+      addTearDown(item0FocusNode.dispose);
+      addTearDown(item1FocusNode.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Material(
+            child: MenuAnchor(
+              controller: controller,
+              animated: true,
+              menuChildren: <Widget>[
+                MenuItemButton(
+                  focusNode: item0FocusNode,
+                  onPressed: () {},
+                  child: const Text('Item 0'),
+                ),
+                MenuItemButton(
+                  focusNode: item1FocusNode,
+                  onPressed: () {},
+                  child: const Text('Item 1'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+
+      controller.open();
+      await tester.pump();
+
+      item0FocusNode.requestFocus();
+      await tester.pump();
+
+      expect(item0FocusNode.hasFocus, true);
+
+      item1FocusNode.requestFocus();
+      await tester.pump();
+
+      expect(item1FocusNode.hasFocus, true);
+    });
+
+    testWidgets('Focus returns to parent scope during closing animation', (
+      WidgetTester tester,
+    ) async {
+      final submenuFocusNode = FocusNode();
+      final outsideFocusNode = FocusNode();
+      addTearDown(submenuFocusNode.dispose);
+      addTearDown(outsideFocusNode.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Material(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minWidth: 400, minHeight: 400),
+              child: Column(
+                children: <Widget>[
+                  TextButton(
+                    onPressed: () {},
+                    focusNode: outsideFocusNode,
+                    child: const Text('Outside'),
+                  ),
+                  MenuAnchor(
+                    controller: controller,
+                    animated: true,
+                    builder: (BuildContext context, MenuController controller, Widget? child) {
+                      return TextButton(
+                        autofocus: true,
+                        onPressed: () {
+                          if (controller.isOpen) {
+                            controller.close();
+                          } else {
+                            controller.open();
+                          }
+                        },
+                        child: const Text('Open Menu'),
+                      );
+                    },
+                    menuChildren: <Widget>[
+                      MenuItemButton(
+                        autofocus: true,
+                        onPressed: () {},
+                        child: const Text('Item 0'),
+                      ),
+                      SubmenuButton(
+                        animated: true,
+                        menuChildren: <Widget>[
+                          MenuItemButton(
+                            focusNode: submenuFocusNode,
+                            onPressed: () {},
+                            child: const Text('Nested'),
+                          ),
+                        ],
+                        child: const Text('Submenu'),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+
+      outsideFocusNode.requestFocus();
+      await tester.pump();
+
+      expect(outsideFocusNode.hasPrimaryFocus, true);
+
+      await tester.tap(find.text('Open Menu'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+
+      await hoverOver(tester, find.text('Submenu'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+
+      expect(find.text('Nested'), findsOneWidget);
+
+      submenuFocusNode.requestFocus();
+      await tester.pump();
+
+      expect(submenuFocusNode.hasPrimaryFocus, true);
+
+      controller.close();
+      await tester.pump();
+
+      expect(outsideFocusNode.hasPrimaryFocus, true);
+
+      await tester.pump(const Duration(milliseconds: 50));
+
+      expect(outsideFocusNode.hasPrimaryFocus, true);
+
+      await tester.pumpAndSettle();
+
+      expect(outsideFocusNode.hasPrimaryFocus, true);
+    });
+
+    testWidgets('Submenu items can be traversed during opening animation', (
+      WidgetTester tester,
+    ) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Material(
+            child: MenuBar(
+              controller: controller,
+              children: <Widget>[
+                SubmenuButton(
+                  animated: true,
+                  menuChildren: <Widget>[
+                    MenuItemButton(onPressed: () {}, child: const Text('Item 0')),
+                    SubmenuButton(
+                      animated: true,
+                      menuChildren: <Widget>[
+                        MenuItemButton(onPressed: () {}, child: const Text('Sub Item 0')),
+                        MenuItemButton(onPressed: () {}, child: const Text('Sub Item 1')),
+                      ],
+                      child: const Text('Submenu'),
+                    ),
+                  ],
+                  child: const Text('Menu'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+
+      listenForFocusChanges();
+
+      await tester.tap(find.text('Menu'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+
+      expect(focusedMenu, equals('SubmenuButton(Text("Menu"))'));
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+
+      expect(focusedMenu, equals('MenuItemButton(Text("Item 0"))'));
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+
+      expect(focusedMenu, equals('SubmenuButton(Text("Submenu"))'));
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump();
+
+      expect(focusedMenu, equals('MenuItemButton(Text("Sub Item 0"))'));
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+
+      expect(focusedMenu, equals('MenuItemButton(Text("Sub Item 1"))'));
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await tester.pump();
+
+      expect(focusedMenu, equals('SubmenuButton(Text("Submenu"))'));
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump();
+
+      expect(focusedMenu, equals('MenuItemButton(Text("Sub Item 0"))'));
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await tester.pump();
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pump();
+
+      expect(focusedMenu, equals('MenuItemButton(Text("Item 0"))'));
+    });
+
+    testWidgets('Hover traversal works during opening animation', (WidgetTester tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Material(
+            child: MenuAnchor(
+              controller: controller,
+              animated: true,
+              menuChildren: <Widget>[
+                MenuItemButton(onPressed: () {}, child: const Text('Item 0')),
+                MenuItemButton(onPressed: () {}, child: const Text('Item 1')),
+                MenuItemButton(onPressed: () {}, child: const Text('Item 2')),
+              ],
+            ),
+          ),
+        ),
+      );
+
+      listenForFocusChanges();
+
+      controller.open();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+
+      await hoverOver(tester, find.text('Item 0'));
+      await tester.pump();
+
+      expect(focusedMenu, equals('MenuItemButton(Text("Item 0"))'));
+
+      await tester.pump(const Duration(milliseconds: 100));
+      await hoverOver(tester, find.text('Item 1'));
+      await tester.pump();
+
+      expect(focusedMenu, equals('MenuItemButton(Text("Item 1"))'));
+
+      await tester.pump(const Duration(milliseconds: 100));
+      await hoverOver(tester, find.text('Item 2'));
+      await tester.pump();
+
+      expect(focusedMenu, equals('MenuItemButton(Text("Item 2"))'));
+
+      await tester.pump(const Duration(milliseconds: 200));
+      await hoverOver(tester, find.text('Item 0'));
+      await tester.pump();
+
+      expect(focusedMenu, equals('MenuItemButton(Text("Item 0"))'));
+    });
+
+    testWidgets('MenuBar items can be traversed during submenu opening animation', (
+      WidgetTester tester,
+    ) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Material(
+            child: MenuBar(
+              controller: controller,
+              children: <Widget>[
+                SubmenuButton(
+                  animated: true,
+                  menuChildren: <Widget>[
+                    MenuItemButton(onPressed: () {}, child: const Text('Menu 0 Item')),
+                  ],
+                  child: const Text('Menu 0'),
+                ),
+                SubmenuButton(
+                  animated: true,
+                  menuChildren: <Widget>[
+                    MenuItemButton(onPressed: () {}, child: const Text('Menu 1 Item')),
+                  ],
+                  child: const Text('Menu 1'),
+                ),
+                SubmenuButton(
+                  animated: true,
+                  menuChildren: <Widget>[
+                    MenuItemButton(onPressed: () {}, child: const Text('Menu 2 Item')),
+                  ],
+                  child: const Text('Menu 2'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+
+      listenForFocusChanges();
+
+      await tester.tap(find.text('Menu 0'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 20));
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump();
+
+      expect(focusedMenu, equals('SubmenuButton(Text("Menu 1"))'));
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump();
+
+      expect(focusedMenu, equals('SubmenuButton(Text("Menu 2"))'));
+
+      await tester.pump(const Duration(milliseconds: 20));
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await tester.pump();
+
+      expect(focusedMenu, equals('SubmenuButton(Text("Menu 1"))'));
+    });
+
+    testWidgets('Focus state remains consistent throughout opening animation', (
+      WidgetTester tester,
+    ) async {
+      final itemFocusNode = FocusNode();
+      addTearDown(itemFocusNode.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Material(
+            child: Column(
+              children: <Widget>[
+                TextButton(onPressed: () {}, autofocus: true, child: const Text('Outside')),
+                MenuAnchor(
+                  controller: controller,
+                  animated: true,
+                  menuChildren: <Widget>[
+                    MenuItemButton(
+                      focusNode: itemFocusNode,
+                      onPressed: () {},
+                      child: const Text('Item 0'),
+                    ),
+                    MenuItemButton(autofocus: true, onPressed: () {}, child: const Text('Item 1')),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+
+      controller.open();
+      await tester.pump();
+
+      itemFocusNode.requestFocus();
+      await tester.pump();
+
+      expect(itemFocusNode.hasPrimaryFocus, true);
+
+      await tester.pump(const Duration(milliseconds: 200));
+
+      expect(itemFocusNode.hasPrimaryFocus, true);
+
+      await tester.pumpAndSettle();
+
+      expect(itemFocusNode.hasPrimaryFocus, true);
+    });
+
+    testWidgets('Scrollbar thumb is not shown while animated menu is opening', (
+      WidgetTester tester,
+    ) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Material(
+            child: MenuAnchor(
+              controller: controller,
+              animated: true,
+              menuChildren: <Widget>[
+                for (int i = 0; i < 20; i++)
+                  MenuItemButton(onPressed: () {}, child: Text('Item $i')),
+              ],
+            ),
+          ),
+        ),
+      );
+
+      controller.open();
+      await tester.pump();
+
+      expect(tester.widget<Scrollbar>(find.byType(Scrollbar)).thumbVisibility, isFalse);
+
+      // Progress the animation to the middle.
+      await tester.pump(const Duration(milliseconds: 250));
+
+      expect(tester.widget<Scrollbar>(find.byType(Scrollbar)).thumbVisibility, isFalse);
+
+      await tester.pumpAndSettle();
+
+      expect(tester.widget<Scrollbar>(find.byType(Scrollbar)).thumbVisibility, isTrue);
+    });
+
+    // Regression test for https://github.com/flutter/flutter/issues/182929.
+    testWidgets('Positioned menus always begin animating at the target position', (
+      WidgetTester tester,
+    ) async {
+      final controller = MenuController();
+      const targetPosition = Offset(400.0, 400.0);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Material(
+            child: MenuAnchor(
+              style: const MenuStyle(
+                padding: WidgetStatePropertyAll<EdgeInsetsGeometry>(EdgeInsets.zero),
+              ),
+              controller: controller,
+              animated: true,
+              menuChildren: const <Widget>[SizedBox(height: 160)],
+            ),
+          ),
+        ),
+      );
+
+      controller.open(position: targetPosition);
+
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 2));
+
+      final Finder panel = find.descendant(
+        of: find.byType(MenuAnchor),
+        matching: find.byType(FocusScope),
+      );
+      expect(tester.getTopLeft(panel), targetPosition);
+
+      await tester.pumpAndSettle();
+
+      expect(tester.getTopLeft(panel), targetPosition);
+    });
+  });
+
+  testWidgets('Menu panel default reserved padding', (WidgetTester tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Material(
+          child: Center(
+            child: MenuAnchor(
+              controller: controller,
+              menuChildren: const <Widget>[SizedBox(width: 800, height: 24)],
+              builder: (BuildContext context, MenuController controller, Widget? child) {
+                return const SizedBox(width: 800, height: 24);
+              },
             ),
           ),
         ),
       ),
     );
 
-    expect(find.text('open'), findsOneWidget);
-    expect(isOpen, false);
-    expect(openCount, 0);
-    expect(closeCount, 0);
-
-    await tester.tap(find.byType(FilledButton));
+    controller.open();
     await tester.pump();
 
-    expect(find.text('close'), findsOneWidget);
-    expect(isOpen, true);
-    expect(openCount, 1);
-    expect(closeCount, 0);
-
-    await tester.tap(find.byType(FilledButton));
-    await tester.pump();
-
-    expect(find.text('open'), findsOneWidget);
-    expect(isOpen, false);
-    expect(openCount, 1);
-    expect(closeCount, 1);
+    const defaultReservedPadding = 8.0; // See _kMenuViewPadding.
+    expect(tester.getRect(findMenuPanels()).width, 800.0 - defaultReservedPadding * 2);
   });
 
-  testWidgets('SubmenuButton.submenuIcon updates default arrow icon', (WidgetTester tester) async {
-    const IconData disabledIcon = Icons.close;
-    const IconData hoveredIcon = Icons.bolt;
-    const IconData focusedIcon = Icons.favorite;
-    const IconData defaultIcon = Icons.add;
-    final WidgetStateProperty<Widget?> submenuIcon = WidgetStateProperty.resolveWith<Widget?>((
-      Set<WidgetState> states,
-    ) {
-      if (states.contains(WidgetState.disabled)) {
-        return const Icon(disabledIcon);
-      }
-      if (states.contains(WidgetState.hovered)) {
-        return const Icon(hoveredIcon);
-      }
-      if (states.contains(WidgetState.focused)) {
-        return const Icon(focusedIcon);
-      }
-      return const Icon(defaultIcon);
-    });
-
-    Widget buildMenu({WidgetStateProperty<Widget?>? icon, bool enabled = true}) {
-      return MaterialApp(
+  testWidgets('Menu panel accepts custom reserved padding', (WidgetTester tester) async {
+    const EdgeInsetsGeometry reservedPadding = EdgeInsets.symmetric(horizontal: 13.0);
+    await tester.pumpWidget(
+      MaterialApp(
         home: Material(
-          child: MenuBar(
-            controller: controller,
-            children: <Widget>[
-              SubmenuButton(
-                menuChildren: <Widget>[
-                  SubmenuButton(
-                    submenuIcon: icon,
-                    menuChildren:
-                        enabled
-                            ? <Widget>[MenuItemButton(child: Text(TestMenu.mainMenu0.label))]
-                            : <Widget>[],
-                    child: Text(TestMenu.subSubMenu110.label),
-                  ),
-                ],
-                child: Text(TestMenu.subMenu00.label),
-              ),
-            ],
+          child: Center(
+            child: MenuAnchor(
+              controller: controller,
+              reservedPadding: reservedPadding,
+              menuChildren: const <Widget>[SizedBox(width: 800, height: 24)],
+              builder: (BuildContext context, MenuController controller, Widget? child) {
+                return const SizedBox(width: 800, height: 24);
+              },
+            ),
           ),
         ),
-      );
-    }
+      ),
+    );
 
-    await tester.pumpWidget(buildMenu());
-    await tester.tap(find.text(TestMenu.subMenu00.label));
+    controller.open();
     await tester.pump();
 
-    expect(find.byIcon(Icons.arrow_right), findsOneWidget);
+    expect(tester.getRect(findMenuPanels()).width, 800.0 - reservedPadding.horizontal);
+  });
 
-    controller.close();
+  testWidgets('MenuAcceleratorLabel does not crash at zero area', (WidgetTester tester) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Center(child: SizedBox.shrink(child: MenuAcceleratorLabel('X'))),
+      ),
+    );
+    expect(tester.getSize(find.byType(MenuAcceleratorLabel)), Size.zero);
+  });
+
+  testWidgets('Layout updates when reserved padding changes', (WidgetTester tester) async {
+    const EdgeInsetsGeometry reservedPadding = EdgeInsets.symmetric(horizontal: 13.0);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MenuAnchor(
+          controller: controller,
+          menuChildren: const <Widget>[SizedBox(width: 800, height: 24)],
+        ),
+      ),
+    );
+
+    controller.open(position: Offset.zero);
     await tester.pump();
 
-    await tester.pumpWidget(buildMenu(icon: submenuIcon));
-    await tester.tap(find.text(TestMenu.subMenu00.label));
-    await tester.pump();
-    expect(find.byIcon(defaultIcon), findsOneWidget);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MenuAnchor(
+          controller: controller,
+          reservedPadding: reservedPadding,
+          menuChildren: const <Widget>[SizedBox(width: 800, height: 24)],
+        ),
+      ),
+    );
 
-    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
-    await tester.pump();
-    expect(find.byIcon(focusedIcon), findsOneWidget);
+    expect(tester.getRect(findMenuPanels()).width, 800.0 - reservedPadding.horizontal);
+  });
 
-    controller.close();
-    await tester.pump();
+  testWidgets('SubmenuButton does not crash at zero area', (WidgetTester tester) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Center(
+          child: SizedBox.shrink(child: SubmenuButton(menuChildren: <Widget>[], child: null)),
+        ),
+      ),
+    );
+    expect(tester.getSize(find.byType(SubmenuButton)), Size.zero);
+  });
 
-    await tester.tap(find.text(TestMenu.subMenu00.label));
-    await tester.pump();
-    await hoverOver(tester, find.text(TestMenu.subSubMenu110.label));
-    await tester.pump();
-    expect(find.byIcon(hoveredIcon), findsOneWidget);
+  testWidgets('MenuBar does not crash at zero area', (WidgetTester tester) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Center(
+          child: SizedBox.shrink(child: MenuBar(children: <Widget>[Text('X')])),
+        ),
+      ),
+    );
+    expect(tester.getSize(find.byType(MenuBar)), Size.zero);
+  });
 
-    controller.close();
-    await tester.pump();
+  testWidgets('MenuItemButton does not crash at zero area', (WidgetTester tester) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Center(child: SizedBox.shrink(child: MenuItemButton())),
+      ),
+    );
+    expect(tester.getSize(find.byType(MenuItemButton)), Size.zero);
+  });
 
-    await tester.pumpWidget(buildMenu(icon: submenuIcon, enabled: false));
-    await tester.tap(find.text(TestMenu.subMenu00.label));
+  testWidgets('RadioMenuButton does not crash at zero area', (WidgetTester tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Center(
+          child: SizedBox.shrink(
+            child: RadioMenuButton<bool>(
+              value: true,
+              groupValue: true,
+              onChanged: (bool? value) {},
+              child: null,
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(tester.getSize(find.byType(RadioMenuButton<bool>)), Size.zero);
+  });
+
+  testWidgets('CheckboxMenuButton does not crash at zero area', (WidgetTester tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Center(
+          child: SizedBox.shrink(
+            child: CheckboxMenuButton(
+              value: true,
+              onChanged: (bool? value) {},
+              child: const Text('X'),
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(tester.getSize(find.byType(CheckboxMenuButton)), Size.zero);
+  });
+
+  testWidgets('MenuAnchor does not crash at zero area', (WidgetTester tester) async {
+    tester.view.physicalSize = Size.zero;
+    final menuController = MenuController();
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Center(
+            child: MenuAnchor(menuChildren: const <Widget>[Text('X')], controller: menuController),
+          ),
+        ),
+      ),
+    );
+    expect(tester.getSize(find.byType(MenuAnchor)), Size.zero);
+    menuController.open();
     await tester.pump();
-    expect(find.byIcon(disabledIcon), findsOneWidget);
+    expect(find.text('X'), findsOne);
   });
 }
 
@@ -4812,7 +7045,7 @@ List<Widget> createTestMenus({
     );
   }
 
-  final List<Widget> result = <Widget>[
+  final result = <Widget>[
     submenuButton(
       TestMenu.mainMenu0,
       menuChildren: <Widget>[

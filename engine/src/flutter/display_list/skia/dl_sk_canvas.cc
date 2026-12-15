@@ -5,8 +5,10 @@
 #if !SLIMPELLER
 
 #include "flutter/display_list/skia/dl_sk_canvas.h"
+#include "flutter/display_list/image/dl_image_skia.h"
 
 #include "flutter/display_list/effects/image_filters/dl_blur_image_filter.h"
+#include "flutter/display_list/geometry/dl_geometry_conversions.h"
 #include "flutter/display_list/skia/dl_sk_conversions.h"
 #include "flutter/display_list/skia/dl_sk_dispatcher.h"
 #include "flutter/fml/trace_event.h"
@@ -157,6 +159,13 @@ void DlSkCanvasAdapter::ClipRoundRect(const DlRoundRect& rrect,
   delegate_->clipRRect(ToSkRRect(rrect), ToSk(clip_op), is_aa);
 }
 
+void DlSkCanvasAdapter::ClipRoundSuperellipse(const DlRoundSuperellipse& rse,
+                                              DlClipOp clip_op,
+                                              bool is_aa) {
+  // Skia doesn't support round superellipse, thus fall back to round rectangle.
+  delegate_->clipRRect(ToApproximateSkRRect(rse), ToSk(clip_op), is_aa);
+}
+
 void DlSkCanvasAdapter::ClipPath(const DlPath& path,
                                  DlClipOp clip_op,
                                  bool is_aa) {
@@ -190,7 +199,7 @@ void DlSkCanvasAdapter::DrawPaint(const DlPaint& paint) {
 }
 
 void DlSkCanvasAdapter::DrawColor(DlColor color, DlBlendMode mode) {
-  delegate_->drawColor(ToSk(color), ToSk(mode));
+  delegate_->drawColor(ToSkColor4f(color), ToSk(mode));
 }
 
 void DlSkCanvasAdapter::DrawLine(const DlPoint& p0,
@@ -206,7 +215,7 @@ void DlSkCanvasAdapter::DrawDashedLine(const DlPoint& p0,
                                        const DlPaint& paint) {
   SkPaint dashed_paint = ToStrokedSk(paint);
   SkScalar intervals[2] = {on_length, off_length};
-  dashed_paint.setPathEffect(SkDashPathEffect::Make(intervals, 2, 0.0f));
+  dashed_paint.setPathEffect(SkDashPathEffect::Make({intervals, 2}, 0.0f));
   delegate_->drawLine(ToSkPoint(p0), ToSkPoint(p1), dashed_paint);
 }
 
@@ -235,6 +244,12 @@ void DlSkCanvasAdapter::DrawDiffRoundRect(const DlRoundRect& outer,
   delegate_->drawDRRect(ToSkRRect(outer), ToSkRRect(inner), ToSk(paint));
 }
 
+void DlSkCanvasAdapter::DrawRoundSuperellipse(const DlRoundSuperellipse& rse,
+                                              const DlPaint& paint) {
+  // Skia doesn't support round superellipse, thus fall back to round rectangle.
+  delegate_->drawRRect(ToApproximateSkRRect(rse), ToSk(paint));
+}
+
 void DlSkCanvasAdapter::DrawPath(const DlPath& path, const DlPaint& paint) {
   path.WillRenderSkPath();
   delegate_->drawPath(path.GetSkPath(), ToSk(paint));
@@ -252,7 +267,8 @@ void DlSkCanvasAdapter::DrawPoints(DlPointMode mode,
                                    uint32_t count,
                                    const DlPoint pts[],
                                    const DlPaint& paint) {
-  delegate_->drawPoints(ToSk(mode), count, ToSkPoints(pts), ToStrokedSk(paint));
+  delegate_->drawPoints(ToSk(mode), {ToSkPoints(pts), count},
+                        ToStrokedSk(paint));
 }
 
 void DlSkCanvasAdapter::DrawVertices(
@@ -267,9 +283,11 @@ void DlSkCanvasAdapter::DrawImage(const sk_sp<DlImage>& image,
                                   DlImageSampling sampling,
                                   const DlPaint* paint) {
   SkOptionalPaint sk_paint(paint);
-  sk_sp<SkImage> sk_image = image->skia_image();
-  delegate_->drawImage(sk_image.get(), point.x, point.y, ToSk(sampling),
-                       sk_paint());
+  FML_DCHECK(image);
+  auto skia_image = image->asSkiaImage();
+  FML_DCHECK(skia_image);
+  delegate_->drawImage(skia_image->skia_image().get(), point.x, point.y,
+                       ToSk(sampling), sk_paint());
 }
 
 void DlSkCanvasAdapter::DrawImageRect(const sk_sp<DlImage>& image,
@@ -279,9 +297,12 @@ void DlSkCanvasAdapter::DrawImageRect(const sk_sp<DlImage>& image,
                                       const DlPaint* paint,
                                       DlSrcRectConstraint constraint) {
   SkOptionalPaint sk_paint(paint);
-  sk_sp<SkImage> sk_image = image->skia_image();
-  delegate_->drawImageRect(sk_image.get(), ToSkRect(src), ToSkRect(dst),
-                           ToSk(sampling), sk_paint(), ToSk(constraint));
+  FML_DCHECK(image);
+  auto skia_image = image->asSkiaImage();
+  FML_DCHECK(skia_image);
+  delegate_->drawImageRect(skia_image->skia_image().get(), ToSkRect(src),
+                           ToSkRect(dst), ToSk(sampling), sk_paint(),
+                           ToSk(constraint));
 }
 
 void DlSkCanvasAdapter::DrawImageNine(const sk_sp<DlImage>& image,
@@ -290,9 +311,11 @@ void DlSkCanvasAdapter::DrawImageNine(const sk_sp<DlImage>& image,
                                       DlFilterMode filter,
                                       const DlPaint* paint) {
   SkOptionalPaint sk_paint(paint);
-  sk_sp<SkImage> sk_image = image->skia_image();
-  delegate_->drawImageNine(sk_image.get(), ToSkIRect(center), ToSkRect(dst),
-                           ToSk(filter), sk_paint());
+  FML_DCHECK(image);
+  auto skia_image = image->asSkiaImage();
+  FML_DCHECK(skia_image);
+  delegate_->drawImageNine(skia_image->skia_image().get(), ToSkIRect(center),
+                           ToSkRect(dst), ToSk(filter), sk_paint());
 }
 
 void DlSkCanvasAdapter::DrawAtlas(const sk_sp<DlImage>& atlas,
@@ -305,15 +328,18 @@ void DlSkCanvasAdapter::DrawAtlas(const sk_sp<DlImage>& atlas,
                                   const DlRect* cullRect,
                                   const DlPaint* paint) {
   SkOptionalPaint sk_paint(paint);
-  sk_sp<SkImage> sk_image = atlas->skia_image();
+  FML_DCHECK(atlas);
+  auto skia_atlas = atlas->asSkiaImage();
+  FML_DCHECK(skia_atlas);
   std::vector<SkColor> sk_colors;
   sk_colors.reserve(count);
   for (int i = 0; i < count; ++i) {
     sk_colors.push_back(colors[i].argb());
   }
-  delegate_->drawAtlas(sk_image.get(), ToSk(xform), ToSkRects(tex),
-                       sk_colors.data(), count, ToSk(mode), ToSk(sampling),
-                       ToSkRect(cullRect), sk_paint());
+  delegate_->drawAtlas(skia_atlas->skia_image().get(), {ToSk(xform), count},
+                       {ToSkRects(tex), count}, {sk_colors.data(), count},
+                       ToSk(mode), ToSk(sampling), ToSkRect(cullRect),
+                       sk_paint());
 }
 
 void DlSkCanvasAdapter::DrawDisplayList(const sk_sp<DisplayList> display_list,
@@ -324,7 +350,7 @@ void DlSkCanvasAdapter::DrawDisplayList(const sk_sp<DisplayList> display_list,
   // if we need a saveLayer.
   if (opacity < SK_Scalar1 && !display_list->can_apply_group_opacity()) {
     TRACE_EVENT0("flutter", "Canvas::saveLayer");
-    delegate_->saveLayerAlphaf(&display_list->bounds(), opacity);
+    delegate_->saveLayerAlphaf(ToSkRect(&display_list->GetBounds()), opacity);
     opacity = SK_Scalar1;
   } else {
     delegate_->save();
@@ -332,7 +358,8 @@ void DlSkCanvasAdapter::DrawDisplayList(const sk_sp<DisplayList> display_list,
 
   DlSkCanvasDispatcher dispatcher(delegate_, opacity);
   if (display_list->has_rtree()) {
-    display_list->Dispatch(dispatcher, delegate_->getLocalClipBounds());
+    display_list->Dispatch(dispatcher,
+                           ToDlRect(delegate_->getLocalClipBounds()));
   } else {
     display_list->Dispatch(dispatcher);
   }
@@ -340,19 +367,13 @@ void DlSkCanvasAdapter::DrawDisplayList(const sk_sp<DisplayList> display_list,
   delegate_->restoreToCount(restore_count);
 }
 
-void DlSkCanvasAdapter::DrawTextBlob(const sk_sp<SkTextBlob>& blob,
-                                     SkScalar x,
-                                     SkScalar y,
-                                     const DlPaint& paint) {
+void DlSkCanvasAdapter::DrawText(const std::shared_ptr<DlText>& text,
+                                 SkScalar x,
+                                 SkScalar y,
+                                 const DlPaint& paint) {
+  auto blob = text->GetTextBlob();
+  FML_CHECK(blob) << "Impeller DlText cannot be drawn to a Skia canvas.";
   delegate_->drawTextBlob(blob, x, y, ToSk(paint));
-}
-
-void DlSkCanvasAdapter::DrawTextFrame(
-    const std::shared_ptr<impeller::TextFrame>& text_frame,
-    SkScalar x,
-    SkScalar y,
-    const DlPaint& paint) {
-  FML_CHECK(false);
 }
 
 void DlSkCanvasAdapter::DrawShadow(const DlPath& path,

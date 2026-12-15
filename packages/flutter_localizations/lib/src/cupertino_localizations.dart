@@ -14,6 +14,7 @@ import 'utils/date_localizations.dart' as util;
 import 'widgets_localizations.dart';
 
 // Examples can assume:
+// // ignore_for_file: deprecated_member_use
 // import 'package:flutter_localizations/flutter_localizations.dart';
 // import 'package:flutter/cupertino.dart';
 
@@ -54,33 +55,32 @@ import 'widgets_localizations.dart';
 ///
 ///  * [DefaultCupertinoLocalizations], which provides US English localizations
 ///    for Cupertino widgets.
+@Deprecated(
+  'Use GlobalCupertinoLocalizations from package:cupertino_ui/cupertino_ui.dart instead. '
+  'This feature was deprecated after v3.47.0-0.0.pre.',
+)
 abstract class GlobalCupertinoLocalizations implements CupertinoLocalizations {
   /// Initializes an object that defines the Cupertino widgets' localized
   /// strings for the given `localeName`.
   ///
   /// The remaining '*Format' arguments uses the intl package to provide
   /// [DateFormat] configurations for the `localeName`.
+  @Deprecated(
+    'Use GlobalCupertinoLocalizations from package:cupertino_ui/cupertino_ui.dart instead. '
+    'This feature was deprecated after v3.47.0-0.0.pre.',
+  )
   const GlobalCupertinoLocalizations({
-    required String localeName,
-    required intl.DateFormat fullYearFormat,
-    required intl.DateFormat dayFormat,
-    required intl.DateFormat weekdayFormat,
-    required intl.DateFormat mediumDateFormat,
-    required intl.DateFormat singleDigitHourFormat,
-    required intl.DateFormat singleDigitMinuteFormat,
-    required intl.DateFormat doubleDigitMinuteFormat,
-    required intl.DateFormat singleDigitSecondFormat,
-    required intl.NumberFormat decimalFormat,
-  }) : _localeName = localeName,
-       _fullYearFormat = fullYearFormat,
-       _dayFormat = dayFormat,
-       _weekdayFormat = weekdayFormat,
-       _mediumDateFormat = mediumDateFormat,
-       _singleDigitHourFormat = singleDigitHourFormat,
-       _singleDigitMinuteFormat = singleDigitMinuteFormat,
-       _doubleDigitMinuteFormat = doubleDigitMinuteFormat,
-       _singleDigitSecondFormat = singleDigitSecondFormat,
-       _decimalFormat = decimalFormat;
+    required this._localeName,
+    required this._fullYearFormat,
+    required this._dayFormat,
+    required this._weekdayFormat,
+    required this._mediumDateFormat,
+    required this._singleDigitHourFormat,
+    required this._singleDigitMinuteFormat,
+    required this._doubleDigitMinuteFormat,
+    required this._singleDigitSecondFormat,
+    required this._decimalFormat,
+  });
 
   final String _localeName;
   final intl.DateFormat _fullYearFormat;
@@ -357,12 +357,12 @@ abstract class GlobalCupertinoLocalizations implements CupertinoLocalizations {
 
   @override
   List<String> get timerPickerHourLabels => <String>[
-    if (timerPickerHourLabelZero != null) timerPickerHourLabelZero!,
-    if (timerPickerHourLabelOne != null) timerPickerHourLabelOne!,
-    if (timerPickerHourLabelTwo != null) timerPickerHourLabelTwo!,
-    if (timerPickerHourLabelFew != null) timerPickerHourLabelFew!,
-    if (timerPickerHourLabelMany != null) timerPickerHourLabelMany!,
-    if (timerPickerHourLabelOther != null) timerPickerHourLabelOther!,
+    ?timerPickerHourLabelZero,
+    ?timerPickerHourLabelOne,
+    ?timerPickerHourLabelTwo,
+    ?timerPickerHourLabelFew,
+    ?timerPickerHourLabelMany,
+    ?timerPickerHourLabelOther,
   ];
 
   /// Subclasses should provide the optional zero pluralization of [timerPickerMinuteLabel] based on the ARB file.
@@ -405,12 +405,12 @@ abstract class GlobalCupertinoLocalizations implements CupertinoLocalizations {
 
   @override
   List<String> get timerPickerMinuteLabels => <String>[
-    if (timerPickerMinuteLabelZero != null) timerPickerMinuteLabelZero!,
-    if (timerPickerMinuteLabelOne != null) timerPickerMinuteLabelOne!,
-    if (timerPickerMinuteLabelTwo != null) timerPickerMinuteLabelTwo!,
-    if (timerPickerMinuteLabelFew != null) timerPickerMinuteLabelFew!,
-    if (timerPickerMinuteLabelMany != null) timerPickerMinuteLabelMany!,
-    if (timerPickerMinuteLabelOther != null) timerPickerMinuteLabelOther!,
+    ?timerPickerMinuteLabelZero,
+    ?timerPickerMinuteLabelOne,
+    ?timerPickerMinuteLabelTwo,
+    ?timerPickerMinuteLabelFew,
+    ?timerPickerMinuteLabelMany,
+    ?timerPickerMinuteLabelOther,
   ];
 
   /// Subclasses should provide the optional zero pluralization of [timerPickerSecondLabel] based on the ARB file.
@@ -453,12 +453,12 @@ abstract class GlobalCupertinoLocalizations implements CupertinoLocalizations {
 
   @override
   List<String> get timerPickerSecondLabels => <String>[
-    if (timerPickerSecondLabelZero != null) timerPickerSecondLabelZero!,
-    if (timerPickerSecondLabelOne != null) timerPickerSecondLabelOne!,
-    if (timerPickerSecondLabelTwo != null) timerPickerSecondLabelTwo!,
-    if (timerPickerSecondLabelFew != null) timerPickerSecondLabelFew!,
-    if (timerPickerSecondLabelMany != null) timerPickerSecondLabelMany!,
-    if (timerPickerSecondLabelOther != null) timerPickerSecondLabelOther!,
+    ?timerPickerSecondLabelZero,
+    ?timerPickerSecondLabelOne,
+    ?timerPickerSecondLabelTwo,
+    ?timerPickerSecondLabelFew,
+    ?timerPickerSecondLabelMany,
+    ?timerPickerSecondLabelOther,
   ];
 
   /// A [LocalizationsDelegate] for [CupertinoLocalizations].

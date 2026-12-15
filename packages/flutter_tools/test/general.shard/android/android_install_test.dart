@@ -6,6 +6,7 @@ import 'package:file/memory.dart';
 import 'package:flutter_tools/src/android/android_device.dart';
 import 'package:flutter_tools/src/android/android_sdk.dart';
 import 'package:flutter_tools/src/android/application_package.dart';
+import 'package:flutter_tools/src/android/gradle_utils.dart' as gradle_utils;
 import 'package:flutter_tools/src/base/file_system.dart';
 import 'package:flutter_tools/src/base/logger.dart';
 import 'package:flutter_tools/src/base/platform.dart';
@@ -14,15 +15,15 @@ import 'package:test/fake.dart';
 import '../../src/common.dart';
 import '../../src/fake_process_manager.dart';
 
-const FakeCommand kAdbVersionCommand = FakeCommand(
+const kAdbVersionCommand = FakeCommand(
   command: <String>['adb', 'version'],
   stdout: 'Android Debug Bridge version 1.0.39',
 );
-const FakeCommand kAdbStartServerCommand = FakeCommand(command: <String>['adb', 'start-server']);
-const FakeCommand kInstallCommand = FakeCommand(
+const kAdbStartServerCommand = FakeCommand(command: <String>['adb', 'start-server']);
+const kInstallCommand = FakeCommand(
   command: <String>['adb', '-s', '1234', 'install', '-t', '-r', '--user', '10', 'app-debug.apk'],
 );
-const FakeCommand kStoreShaCommand = FakeCommand(
+const kStoreShaCommand = FakeCommand(
   command: <String>[
     'adb',
     '-s',
@@ -58,8 +59,8 @@ void main() {
     );
   }
 
-  testWithoutContext('Cannot install app on API level below 16', () async {
-    final FakeProcessManager processManager = FakeProcessManager.list(<FakeCommand>[
+  test('Cannot install app on API level below 16', () async {
+    final processManager = FakeProcessManager.list(<FakeCommand>[
       kAdbVersionCommand,
       kAdbStartServerCommand,
       const FakeCommand(
@@ -68,7 +69,7 @@ void main() {
       ),
     ]);
     final File apk = fileSystem.file('app-debug.apk')..createSync();
-    final AndroidApk androidApk = AndroidApk(
+    final androidApk = AndroidApk(
       applicationPackage: apk,
       id: 'app',
       versionCode: 22,
@@ -80,9 +81,9 @@ void main() {
     expect(processManager, hasNoRemainingExpectations);
   });
 
-  testWithoutContext('Cannot install app if APK file is missing', () async {
+  test('Cannot install app if APK file is missing', () async {
     final File apk = fileSystem.file('app-debug.apk');
-    final AndroidApk androidApk = AndroidApk(
+    final androidApk = AndroidApk(
       applicationPackage: apk,
       id: 'app',
       versionCode: 22,
@@ -93,19 +94,19 @@ void main() {
     expect(await androidDevice.installApp(androidApk), false);
   });
 
-  testWithoutContext('Can install app on API level 16 or greater', () async {
-    final FakeProcessManager processManager = FakeProcessManager.list(<FakeCommand>[
+  test('Can install app on API level minSdk ${gradle_utils.minSdkVersion} or greater', () async {
+    final processManager = FakeProcessManager.list(<FakeCommand>[
       kAdbVersionCommand,
       kAdbStartServerCommand,
       const FakeCommand(
         command: <String>['adb', '-s', '1234', 'shell', 'getprop'],
-        stdout: '[ro.build.version.sdk]: [16]',
+        stdout: '[ro.build.version.sdk]: [${gradle_utils.minSdkVersion}]',
       ),
       kInstallCommand,
       kStoreShaCommand,
     ]);
     final File apk = fileSystem.file('app-debug.apk')..createSync();
-    final AndroidApk androidApk = AndroidApk(
+    final androidApk = AndroidApk(
       applicationPackage: apk,
       id: 'app',
       versionCode: 22,
@@ -117,8 +118,8 @@ void main() {
     expect(processManager, hasNoRemainingExpectations);
   });
 
-  testWithoutContext('Defaults to API level 16 if adb returns a null response', () async {
-    final FakeProcessManager processManager = FakeProcessManager.list(<FakeCommand>[
+  test('Defaults to API level 16 if adb returns a null response', () async {
+    final processManager = FakeProcessManager.list(<FakeCommand>[
       kAdbVersionCommand,
       kAdbStartServerCommand,
       const FakeCommand(command: <String>['adb', '-s', '1234', 'shell', 'getprop']),
@@ -126,7 +127,7 @@ void main() {
       kStoreShaCommand,
     ]);
     final File apk = fileSystem.file('app-debug.apk')..createSync();
-    final AndroidApk androidApk = AndroidApk(
+    final androidApk = AndroidApk(
       applicationPackage: apk,
       id: 'app',
       versionCode: 22,
@@ -138,8 +139,8 @@ void main() {
     expect(processManager, hasNoRemainingExpectations);
   });
 
-  testWithoutContext('displays error if user not found', () async {
-    final FakeProcessManager processManager = FakeProcessManager.list(<FakeCommand>[
+  test('displays error if user not found', () async {
+    final processManager = FakeProcessManager.list(<FakeCommand>[
       kAdbVersionCommand,
       kAdbStartServerCommand,
       const FakeCommand(command: <String>['adb', '-s', '1234', 'shell', 'getprop']),
@@ -164,7 +165,7 @@ void main() {
       ),
     ]);
     final File apk = fileSystem.file('app-debug.apk')..createSync();
-    final AndroidApk androidApk = AndroidApk(
+    final androidApk = AndroidApk(
       applicationPackage: apk,
       id: 'app',
       versionCode: 22,
@@ -183,13 +184,13 @@ void main() {
     expect(processManager, hasNoRemainingExpectations);
   });
 
-  testWithoutContext('Will continue install if the correct version is up to date', () async {
-    final FakeProcessManager processManager = FakeProcessManager.list(<FakeCommand>[
+  test('Will continue install if the correct version is up to date', () async {
+    final processManager = FakeProcessManager.list(<FakeCommand>[
       kAdbVersionCommand,
       kAdbStartServerCommand,
       const FakeCommand(
         command: <String>['adb', '-s', '1234', 'shell', 'getprop'],
-        stdout: '[ro.build.version.sdk]: [16]',
+        stdout: '[ro.build.version.sdk]: [${gradle_utils.targetSdkVersion}]',
       ),
       kInstallCommand,
       const FakeCommand(
@@ -209,7 +210,7 @@ void main() {
     ]);
     final File apk = fileSystem.file('app-debug.apk')..createSync();
     fileSystem.file('app-debug.apk.sha1').writeAsStringSync('example_sha');
-    final AndroidApk androidApk = AndroidApk(
+    final androidApk = AndroidApk(
       applicationPackage: apk,
       id: 'app',
       versionCode: 22,
@@ -221,118 +222,110 @@ void main() {
     expect(processManager, hasNoRemainingExpectations);
   });
 
-  testWithoutContext(
-    'Will uninstall if the correct version is not up to date and install fails',
-    () async {
-      final FakeProcessManager processManager = FakeProcessManager.list(<FakeCommand>[
-        kAdbVersionCommand,
-        kAdbStartServerCommand,
-        const FakeCommand(
-          command: <String>['adb', '-s', '1234', 'shell', 'getprop'],
-          stdout: '[ro.build.version.sdk]: [16]',
-        ),
-        const FakeCommand(
-          command: <String>[
-            'adb',
-            '-s',
-            '1234',
-            'install',
-            '-t',
-            '-r',
-            '--user',
-            '10',
-            'app-debug.apk',
-          ],
-          exitCode: 1,
-          stderr: '[INSTALL_FAILED_INSUFFICIENT_STORAGE]',
-        ),
-        const FakeCommand(
-          command: <String>[
-            'adb',
-            '-s',
-            '1234',
-            'shell',
-            'pm',
-            'list',
-            'packages',
-            '--user',
-            '10',
-            'app',
-          ],
-          stdout: 'package:app\n',
-        ),
-        const FakeCommand(
-          command: <String>['adb', '-s', '1234', 'uninstall', '--user', '10', 'app'],
-        ),
-        kInstallCommand,
-        const FakeCommand(
-          command: <String>[
-            'adb',
-            '-s',
-            '1234',
-            'shell',
-            'echo',
-            '-n',
-            'example_sha',
-            '>',
-            '/data/local/tmp/sky.app.sha1',
-          ],
-        ),
-      ]);
-      final File apk = fileSystem.file('app-debug.apk')..createSync();
-      fileSystem.file('app-debug.apk.sha1').writeAsStringSync('example_sha');
-      final AndroidApk androidApk = AndroidApk(
-        applicationPackage: apk,
-        id: 'app',
-        versionCode: 22,
-        launchActivity: 'Main',
-      );
-      final AndroidDevice androidDevice = setUpAndroidDevice(processManager: processManager);
+  test('Will uninstall if the correct version is not up to date and install fails', () async {
+    final processManager = FakeProcessManager.list(<FakeCommand>[
+      kAdbVersionCommand,
+      kAdbStartServerCommand,
+      const FakeCommand(
+        command: <String>['adb', '-s', '1234', 'shell', 'getprop'],
+        stdout: '[ro.build.version.sdk]: [${gradle_utils.targetSdkVersion}]',
+      ),
+      const FakeCommand(
+        command: <String>[
+          'adb',
+          '-s',
+          '1234',
+          'install',
+          '-t',
+          '-r',
+          '--user',
+          '10',
+          'app-debug.apk',
+        ],
+        exitCode: 1,
+        stderr: '[INSTALL_FAILED_INSUFFICIENT_STORAGE]',
+      ),
+      const FakeCommand(
+        command: <String>[
+          'adb',
+          '-s',
+          '1234',
+          'shell',
+          'pm',
+          'list',
+          'packages',
+          '--user',
+          '10',
+          'app',
+        ],
+        stdout: 'package:app\n',
+      ),
+      const FakeCommand(command: <String>['adb', '-s', '1234', 'uninstall', '--user', '10', 'app']),
+      kInstallCommand,
+      const FakeCommand(
+        command: <String>[
+          'adb',
+          '-s',
+          '1234',
+          'shell',
+          'echo',
+          '-n',
+          'example_sha',
+          '>',
+          '/data/local/tmp/sky.app.sha1',
+        ],
+      ),
+    ]);
+    final File apk = fileSystem.file('app-debug.apk')..createSync();
+    fileSystem.file('app-debug.apk.sha1').writeAsStringSync('example_sha');
+    final androidApk = AndroidApk(
+      applicationPackage: apk,
+      id: 'app',
+      versionCode: 22,
+      launchActivity: 'Main',
+    );
+    final AndroidDevice androidDevice = setUpAndroidDevice(processManager: processManager);
 
-      expect(await androidDevice.installApp(androidApk, userIdentifier: '10'), true);
-      expect(processManager, hasNoRemainingExpectations);
-    },
-  );
+    expect(await androidDevice.installApp(androidApk, userIdentifier: '10'), true);
+    expect(processManager, hasNoRemainingExpectations);
+  });
 
-  testWithoutContext(
-    'Will fail to install if the apk was never installed and it fails the first time',
-    () async {
-      final FakeProcessManager processManager = FakeProcessManager.list(<FakeCommand>[
-        kAdbVersionCommand,
-        kAdbStartServerCommand,
-        const FakeCommand(
-          command: <String>['adb', '-s', '1234', 'shell', 'getprop'],
-          stdout: '[ro.build.version.sdk]: [16]',
-        ),
-        const FakeCommand(
-          command: <String>[
-            'adb',
-            '-s',
-            '1234',
-            'install',
-            '-t',
-            '-r',
-            '--user',
-            '10',
-            'app-debug.apk',
-          ],
-          exitCode: 1,
-          stderr: '[INSTALL_FAILED_INSUFFICIENT_STORAGE]',
-        ),
-      ]);
-      final File apk = fileSystem.file('app-debug.apk')..createSync();
-      final AndroidApk androidApk = AndroidApk(
-        applicationPackage: apk,
-        id: 'app',
-        versionCode: 22,
-        launchActivity: 'Main',
-      );
-      final AndroidDevice androidDevice = setUpAndroidDevice(processManager: processManager);
+  test('Will fail to install if the apk was never installed and it fails the first time', () async {
+    final processManager = FakeProcessManager.list(<FakeCommand>[
+      kAdbVersionCommand,
+      kAdbStartServerCommand,
+      const FakeCommand(
+        command: <String>['adb', '-s', '1234', 'shell', 'getprop'],
+        stdout: '[ro.build.version.sdk]: [${gradle_utils.targetSdkVersion}]',
+      ),
+      const FakeCommand(
+        command: <String>[
+          'adb',
+          '-s',
+          '1234',
+          'install',
+          '-t',
+          '-r',
+          '--user',
+          '10',
+          'app-debug.apk',
+        ],
+        exitCode: 1,
+        stderr: '[INSTALL_FAILED_INSUFFICIENT_STORAGE]',
+      ),
+    ]);
+    final File apk = fileSystem.file('app-debug.apk')..createSync();
+    final androidApk = AndroidApk(
+      applicationPackage: apk,
+      id: 'app',
+      versionCode: 22,
+      launchActivity: 'Main',
+    );
+    final AndroidDevice androidDevice = setUpAndroidDevice(processManager: processManager);
 
-      expect(await androidDevice.installApp(androidApk, userIdentifier: '10'), false);
-      expect(processManager, hasNoRemainingExpectations);
-    },
-  );
+    expect(await androidDevice.installApp(androidApk, userIdentifier: '10'), false);
+    expect(processManager, hasNoRemainingExpectations);
+  });
 }
 
 class FakeAndroidSdk extends Fake implements AndroidSdk {

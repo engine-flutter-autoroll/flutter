@@ -20,6 +20,7 @@
 #include "fml/closure.h"
 #include "fml/make_copyable.h"
 #include "fml/synchronization/waitable_event.h"
+#include "impeller/renderer/context.h"
 #include "third_party/skia/include/core/SkColorSpace.h"
 #include "third_party/skia/include/core/SkData.h"
 #include "third_party/skia/include/core/SkImage.h"
@@ -73,7 +74,7 @@ fml::TaskRunnerAffineWeakPtr<SnapshotDelegate> Rasterizer::GetSnapshotDelegate()
 }
 
 void Rasterizer::SetImpellerContext(
-    std::weak_ptr<impeller::Context> impeller_context) {
+    std::shared_ptr<impeller::ImpellerContextFuture> impeller_context) {
   impeller_context_ = std::move(impeller_context);
 }
 
@@ -97,8 +98,17 @@ void Rasterizer::Setup(std::unique_ptr<Surface> surface) {
         delegate_.GetTaskRunners().GetPlatformTaskRunner()->GetTaskQueueId();
     const auto gpu_id =
         delegate_.GetTaskRunners().GetRasterTaskRunner()->GetTaskQueueId();
-    raster_thread_merger_ = fml::RasterThreadMerger::CreateOrShareThreadMerger(
-        delegate_.GetParentRasterThreadMerger(), platform_id, gpu_id);
+    fml::RefPtr<fml::RasterThreadMerger> parent_merger =
+        delegate_.GetParentRasterThreadMerger();
+    {
+      std::scoped_lock lock(raster_thread_merger_mutex_);
+      raster_thread_merger_ =
+          fml::RasterThreadMerger::CreateOrShareThreadMerger(
+              parent_merger, platform_id, gpu_id);
+      if (thread_merger_disabled_) {
+        raster_thread_merger_->Disable();
+      }
+    }
   }
   if (raster_thread_merger_) {
     raster_thread_merger_->SetMergeUnmergeCallback([this]() {
@@ -128,6 +138,8 @@ void Rasterizer::Teardown() {
       }
 #endif  //  !SLIMPELLER
     }
+    context_switch.reset();
+    surface_->ClearRenderContext();
     surface_.reset();
   }
 
@@ -156,28 +168,46 @@ std::optional<DrawSurfaceStatus> Rasterizer::GetLastDrawStatus(
 }
 
 void Rasterizer::EnableThreadMergerIfNeeded() {
+  std::scoped_lock lock(raster_thread_merger_mutex_);
+  thread_merger_disabled_ = false;
   if (raster_thread_merger_) {
     raster_thread_merger_->Enable();
   }
 }
 
 void Rasterizer::DisableThreadMergerIfNeeded() {
+  std::scoped_lock lock(raster_thread_merger_mutex_);
+  thread_merger_disabled_ = true;
   if (raster_thread_merger_) {
     raster_thread_merger_->Disable();
   }
 }
 
 void Rasterizer::NotifyLowMemoryWarning() const {
-#if !SLIMPELLER
+  ClearRenderTargetCache();
+}
+
+void Rasterizer::ClearRenderTargetCache() const {
   if (!surface_) {
     FML_DLOG(INFO)
-        << "Rasterizer::NotifyLowMemoryWarning called with no surface.";
+        << "Rasterizer::ClearRenderTargetCache called with no surface.";
     return;
   }
+#if IMPELLER_SUPPORTS_RENDERING
+  if (auto aiks_context = surface_->GetAiksContext()) {
+    auto context_switch = surface_->MakeRenderContextCurrent();
+    if (context_switch->GetResult()) {
+      aiks_context->ClearRenderTargetCache();
+      aiks_context->ClearCachedTextures();
+    }
+    return;
+  }
+#endif  // IMPELLER_SUPPORTS_RENDERING
+#if !SLIMPELLER
   auto context = surface_->GetContext();
   if (!context) {
     FML_DLOG(INFO)
-        << "Rasterizer::NotifyLowMemoryWarning called with no GrContext.";
+        << "Rasterizer::ClearRenderTargetCache called with no GrContext.";
     return;
   }
   auto context_switch = surface_->MakeRenderContextCurrent();
@@ -185,7 +215,7 @@ void Rasterizer::NotifyLowMemoryWarning() const {
     return;
   }
   context->performDeferredCleanup(std::chrono::milliseconds(0));
-#endif  //  !SLIMPELLER
+#endif  // !SLIMPELLER
 }
 
 void Rasterizer::CollectView(int64_t view_id) {
@@ -434,19 +464,37 @@ std::unique_ptr<Rasterizer::GpuImageResult> Rasterizer::MakeSkiaGpuImage(
 #endif  //  !SLIMPELLER
 }
 
-void Rasterizer::MakeRasterSnapshot(
-    sk_sp<DisplayList> display_list,
-    SkISize picture_size,
-    std::function<void(sk_sp<DlImage>)> callback) {
-  return snapshot_controller_->MakeRasterSnapshot(display_list, picture_size,
-                                                  callback);
+void Rasterizer::MakeSkiaSnapshot(sk_sp<DisplayList> display_list,
+                                  DlISize picture_size,
+                                  std::function<void(sk_sp<SkImage>)> callback,
+                                  SnapshotPixelFormat pixel_format) {
+  return snapshot_controller_->MakeSkiaSnapshot(
+      display_list, picture_size, std::move(callback), pixel_format);
 }
 
-sk_sp<DlImage> Rasterizer::MakeRasterSnapshotSync(
+sk_sp<SkImage> Rasterizer::MakeSkiaSnapshotSync(
     sk_sp<DisplayList> display_list,
-    SkISize picture_size) {
-  return snapshot_controller_->MakeRasterSnapshotSync(display_list,
-                                                      picture_size);
+    DlISize picture_size,
+    SnapshotPixelFormat pixel_format) {
+  return snapshot_controller_->MakeSkiaSnapshotSync(std::move(display_list),
+                                                    picture_size, pixel_format);
+}
+
+void Rasterizer::MakeImpellerSnapshot(
+    SnapshotDisplayListProvider provider,
+    DlISize picture_size,
+    std::function<void(std::shared_ptr<impeller::Texture>)> callback,
+    SnapshotPixelFormat pixel_format) {
+  return snapshot_controller_->MakeImpellerSnapshot(
+      std::move(provider), picture_size, std::move(callback), pixel_format);
+}
+
+std::shared_ptr<impeller::Texture> Rasterizer::MakeImpellerSnapshotSync(
+    SnapshotDisplayListProvider provider,
+    DlISize picture_size,
+    SnapshotPixelFormat pixel_format) {
+  return snapshot_controller_->MakeImpellerSnapshotSync(
+      std::move(provider), picture_size, pixel_format);
 }
 
 sk_sp<SkImage> Rasterizer::ConvertToRasterImage(sk_sp<SkImage> image) {
@@ -454,10 +502,31 @@ sk_sp<SkImage> Rasterizer::ConvertToRasterImage(sk_sp<SkImage> image) {
   return snapshot_controller_->ConvertToRasterImage(image);
 }
 
+sk_sp<SkImage> Rasterizer::MakeSkiaTextureImage(
+    sk_sp<SkImage> image,
+    SnapshotPixelFormat pixel_format) {
+  TRACE_EVENT0("flutter", __FUNCTION__);
+  return snapshot_controller_->MakeSkiaTextureImage(image, pixel_format);
+}
+
+std::shared_ptr<impeller::Texture> Rasterizer::MakeImpellerTextureImage(
+    sk_sp<SkImage> image,
+    SnapshotPixelFormat pixel_format) {
+  TRACE_EVENT0("flutter", __FUNCTION__);
+  return snapshot_controller_->MakeImpellerTextureImage(image, pixel_format);
+}
+
 // |SnapshotDelegate|
 void Rasterizer::CacheRuntimeStage(
     const std::shared_ptr<impeller::RuntimeStage>& runtime_stage) {
-  snapshot_controller_->CacheRuntimeStage(runtime_stage);
+  if (snapshot_controller_) {
+    snapshot_controller_->CacheRuntimeStage(runtime_stage);
+  }
+}
+
+// |SnapshotDelegate|
+bool Rasterizer::MakeRenderContextCurrent() {
+  return snapshot_controller_->MakeRenderContextCurrent();
 }
 
 fml::Milliseconds Rasterizer::GetFrameBudget() const {
@@ -702,8 +771,8 @@ DrawSurfaceStatus Rasterizer::DrawToSurfaceUnsafe(
 
   DlCanvas* embedder_root_canvas = nullptr;
   if (external_view_embedder_) {
-    external_view_embedder_->PrepareFlutterView(
-        ToSkISize(layer_tree.frame_size()), device_pixel_ratio);
+    external_view_embedder_->PrepareFlutterView(layer_tree.frame_size(),
+                                                device_pixel_ratio);
     // TODO(dkwingsmt): Add view ID here.
     embedder_root_canvas = external_view_embedder_->GetRootCanvas();
   }
@@ -712,7 +781,7 @@ DrawSurfaceStatus Rasterizer::DrawToSurfaceUnsafe(
   //
   // Deleting a surface also clears the GL context. Therefore, acquire the
   // frame after calling `BeginFrame` as this operation resets the GL context.
-  auto frame = surface_->AcquireFrame(ToSkISize(layer_tree.frame_size()));
+  auto frame = surface_->AcquireFrame(layer_tree.frame_size());
   if (frame == nullptr) {
     return DrawSurfaceStatus::kFailed;
   }
@@ -720,8 +789,8 @@ DrawSurfaceStatus Rasterizer::DrawToSurfaceUnsafe(
   // If the external view embedder has specified an optional root surface, the
   // root surface transformation is set by the embedder instead of
   // having to apply it here.
-  SkMatrix root_surface_transformation =
-      embedder_root_canvas ? SkMatrix{} : surface_->GetRootTransformation();
+  DlMatrix root_surface_transformation =
+      embedder_root_canvas ? DlMatrix() : surface_->GetRootTransformation();
 
   auto root_surface_canvas =
       embedder_root_canvas ? embedder_root_canvas : frame->Canvas();
@@ -755,7 +824,7 @@ DrawSurfaceStatus Rasterizer::DrawToSurfaceUnsafe(
       auto existing_damage = frame->framebuffer_info().existing_damage;
       if (existing_damage.has_value() && !force_full_repaint) {
         damage->SetPreviousLayerTree(GetLastLayerTree(view_id));
-        damage->AddAdditionalDamage(ToDlIRect(existing_damage.value()));
+        damage->AddAdditionalDamage(existing_damage.value());
         damage->SetClipAlignment(
             frame->framebuffer_info().horizontal_clip_alignment,
             frame->framebuffer_info().vertical_clip_alignment);
@@ -779,8 +848,8 @@ DrawSurfaceStatus Rasterizer::DrawToSurfaceUnsafe(
     SurfaceFrame::SubmitInfo submit_info;
     submit_info.presentation_time = presentation_time;
     if (damage) {
-      submit_info.frame_damage = ToOptSkIRect(damage->GetFrameDamage());
-      submit_info.buffer_damage = ToOptSkIRect(damage->GetBufferDamage());
+      submit_info.frame_damage = damage->GetFrameDamage();
+      submit_info.buffer_damage = damage->GetBufferDamage();
     }
 
     frame->set_submit_info(submit_info);
@@ -829,8 +898,7 @@ static sk_sp<SkData> ScreenshotLayerTreeAsPicture(
   recorder.beginRecording(
       SkRect::MakeWH(tree->frame_size().width, tree->frame_size().height));
 
-  SkMatrix root_surface_transformation;
-  root_surface_transformation.reset();
+  DlMatrix root_surface_transformation;
   DlSkCanvasAdapter canvas(recorder.getRecordingCanvas());
 
   // TODO(amirh): figure out how to take a screenshot with embedded UIView.
@@ -847,7 +915,7 @@ static sk_sp<SkData> ScreenshotLayerTreeAsPicture(
 #else
   SkSerialProcs procs = {0};
   procs.fTypefaceProc = SerializeTypefaceWithData;
-  procs.fImageProc = [](SkImage* img, void*) -> sk_sp<SkData> {
+  procs.fImageProc = [](SkImage* img, void*) -> SkSerialReturnType {
     return SkPngEncoder::Encode(nullptr, img, SkPngEncoder::Options{});
   };
 #endif
@@ -864,8 +932,7 @@ static void RenderFrameForScreenshot(
     const std::shared_ptr<impeller::AiksContext>& aiks_context) {
   // There is no root surface transformation for the screenshot layer. Reset
   // the matrix to identity.
-  SkMatrix root_surface_transformation;
-  root_surface_transformation.reset();
+  DlMatrix root_surface_transformation;
 
   auto frame = compositor_context.AcquireFrame(
       /*gr_context=*/surface_context,
@@ -897,6 +964,26 @@ Rasterizer::ScreenshotFormat ToScreenshotFormat(impeller::PixelFormat format) {
     case impeller::PixelFormat::kR32G32B32A32Float:
     case impeller::PixelFormat::kB10G10R10XR:
     case impeller::PixelFormat::kB10G10R10A10XR:
+    case impeller::PixelFormat::kR32Float:
+    case impeller::PixelFormat::kR16Float:
+    case impeller::PixelFormat::kR16G16Float:
+    case impeller::PixelFormat::kBC1RGBAUNormInt:
+    case impeller::PixelFormat::kBC1RGBAUNormIntSRGB:
+    case impeller::PixelFormat::kBC3RGBAUNormInt:
+    case impeller::PixelFormat::kBC3RGBAUNormIntSRGB:
+    case impeller::PixelFormat::kBC5RGUNormInt:
+    case impeller::PixelFormat::kBC7RGBAUNormInt:
+    case impeller::PixelFormat::kBC7RGBAUNormIntSRGB:
+    case impeller::PixelFormat::kETC2RGB8UNormInt:
+    case impeller::PixelFormat::kETC2RGB8UNormIntSRGB:
+    case impeller::PixelFormat::kETC2RGBA8UNormInt:
+    case impeller::PixelFormat::kETC2RGBA8UNormIntSRGB:
+    case impeller::PixelFormat::kASTC4x4LDR:
+    case impeller::PixelFormat::kASTC4x4LDRSRGB:
+    case impeller::PixelFormat::kASTC8x8LDR:
+    case impeller::PixelFormat::kASTC8x8LDRSRGB:
+    case impeller::PixelFormat::kASTC4x4HDR:
+    case impeller::PixelFormat::kASTC8x8HDR:
       FML_DCHECK(false);
       return Rasterizer::ScreenshotFormat::kUnknown;
     case impeller::PixelFormat::kR8G8B8A8UNormInt:
@@ -1071,12 +1158,12 @@ Rasterizer::Screenshot Rasterizer::ScreenshotLastLayerTree(
     auto b64_data = SkData::MakeUninitialized(b64_size);
     Base64::Encode(data.first->data(), data.first->size(),
                    b64_data->writable_data());
-    return Rasterizer::Screenshot{b64_data, ToSkISize(layer_tree->frame_size()),
-                                  format, data.second};
+    return Rasterizer::Screenshot{b64_data, layer_tree->frame_size(), format,
+                                  data.second};
   }
 
-  return Rasterizer::Screenshot{data.first, ToSkISize(layer_tree->frame_size()),
-                                format, data.second};
+  return Rasterizer::Screenshot{data.first, layer_tree->frame_size(), format,
+                                data.second};
 }
 
 void Rasterizer::SetNextFrameCallback(const fml::closure& callback) {
@@ -1094,6 +1181,7 @@ void Rasterizer::SetSnapshotSurfaceProducer(
 }
 
 fml::RefPtr<fml::RasterThreadMerger> Rasterizer::GetRasterThreadMerger() {
+  std::scoped_lock lock(raster_thread_merger_mutex_);
   return raster_thread_merger_;
 }
 
@@ -1152,7 +1240,7 @@ std::optional<size_t> Rasterizer::GetResourceCacheMaxBytes() const {
 Rasterizer::Screenshot::Screenshot() {}
 
 Rasterizer::Screenshot::Screenshot(sk_sp<SkData> p_data,
-                                   SkISize p_size,
+                                   DlISize p_size,
                                    const std::string& p_format,
                                    ScreenshotFormat p_pixel_format)
     : data(std::move(p_data)),

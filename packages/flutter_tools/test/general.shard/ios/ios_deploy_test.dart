@@ -33,7 +33,7 @@ void main() {
     fileSystem = MemoryFileSystem.test();
   });
 
-  testWithoutContext('IOSDeploy.iosDeployEnv returns path with /usr/bin first', () {
+  test('IOSDeploy.iosDeployEnv returns path with /usr/bin first', () {
     final IOSDeploy iosDeploy = setUpIOSDeploy(FakeProcessManager.any());
     final Map<String, String> environment = iosDeploy.iosDeployEnv;
 
@@ -41,53 +41,50 @@ void main() {
   });
 
   group('IOSDeploy.prepareDebuggerForLaunch', () {
-    testWithoutContext(
-      'calls ios-deploy with correct arguments and returns when debugger attaches',
-      () async {
-        final FakeProcessManager processManager = FakeProcessManager.list(<FakeCommand>[
-          FakeCommand(
-            command: <String>[
-              'script',
-              '-t',
-              '0',
-              '/dev/null',
-              iosDeployPath,
-              '--id',
-              '123',
-              '--bundle',
-              '/',
-              '--app_deltas',
-              'app-delta',
-              '--uninstall',
-              '--debug',
-              '--args',
-              <String>['--enable-dart-profiling'].join(' '),
-            ],
-            environment: const <String, String>{
-              'PATH': '/usr/bin:/usr/local/bin:/usr/bin',
-              'DYLD_LIBRARY_PATH': '/path/to/libraries',
-            },
-            stdout: '(lldb)     run\nsuccess\nDid finish launching.',
-          ),
-        ]);
-        final Directory appDeltaDirectory = fileSystem.directory('app-delta');
-        final IOSDeploy iosDeploy = setUpIOSDeploy(processManager, artifacts: artifacts);
-        final IOSDeployDebugger iosDeployDebugger = iosDeploy.prepareDebuggerForLaunch(
-          deviceId: '123',
-          bundlePath: '/',
-          appDeltaDirectory: appDeltaDirectory,
-          launchArguments: <String>['--enable-dart-profiling'],
-          interfaceType: DeviceConnectionInterface.wireless,
-          uninstallFirst: true,
-        );
+    test('calls ios-deploy with correct arguments and returns when debugger attaches', () async {
+      final processManager = FakeProcessManager.list(<FakeCommand>[
+        FakeCommand(
+          command: <String>[
+            'script',
+            '-t',
+            '0',
+            '/dev/null',
+            iosDeployPath,
+            '--id',
+            '123',
+            '--bundle',
+            '/',
+            '--app_deltas',
+            'app-delta',
+            '--uninstall',
+            '--debug',
+            '--args',
+            <String>['--enable-dart-profiling'].join(' '),
+          ],
+          environment: const <String, String>{
+            'PATH': '/usr/bin:/usr/local/bin:/usr/bin',
+            'DYLD_LIBRARY_PATH': '/path/to/libraries',
+          },
+          stdout: '(lldb)     run\nsuccess\nDid finish launching.',
+        ),
+      ]);
+      final Directory appDeltaDirectory = fileSystem.directory('app-delta');
+      final IOSDeploy iosDeploy = setUpIOSDeploy(processManager, artifacts: artifacts);
+      final IOSDeployDebugger iosDeployDebugger = iosDeploy.prepareDebuggerForLaunch(
+        deviceId: '123',
+        bundlePath: '/',
+        appDeltaDirectory: appDeltaDirectory,
+        launchArguments: <String>['--enable-dart-profiling'],
+        interfaceType: DeviceConnectionInterface.wireless,
+        uninstallFirst: true,
+      );
 
-        expect(iosDeployDebugger.logLines, emits('Did finish launching.'));
-        expect(await iosDeployDebugger.launchAndAttach(), isTrue);
-        await iosDeployDebugger.logLines.drain<Object?>();
-        expect(processManager, hasNoRemainingExpectations);
-        expect(appDeltaDirectory, exists);
-      },
-    );
+      expect(iosDeployDebugger.logLines, emits('Did finish launching.'));
+      expect(await iosDeployDebugger.launchAndAttach(), isTrue);
+      await iosDeployDebugger.logLines.drain<Object?>();
+      expect(processManager, hasNoRemainingExpectations);
+      expect(appDeltaDirectory, exists);
+    });
   });
 
   group('IOSDeployDebugger', () {
@@ -98,38 +95,36 @@ void main() {
         logger = BufferLogger.test();
       });
 
-      testWithoutContext('custom lldb prompt', () async {
-        final StreamController<List<int>> stdin = StreamController<List<int>>();
-        final FakeProcessManager processManager = FakeProcessManager.list(<FakeCommand>[
+      test('custom lldb prompt', () async {
+        final stdin = StreamController<List<int>>();
+        final processManager = FakeProcessManager.list(<FakeCommand>[
           FakeCommand(
             command: const <String>['ios-deploy'],
-            stdout:
-                "(mylldb)    platform select remote-'ios' --sysroot\r\n(mylldb)     run\r\nsuccess\r\n",
+            stdout: "(mylldb)    platform select remote-'ios' --sysroot\r\n(mylldb)     run\r\nsuccess\r\n",
             stdin: IOSink(stdin.sink),
           ),
         ]);
-        final IOSDeployDebugger iosDeployDebugger = IOSDeployDebugger.test(
+        final iosDeployDebugger = IOSDeployDebugger.test(
           processManager: processManager,
           logger: logger,
         );
         expect(await iosDeployDebugger.launchAndAttach(), isTrue);
       });
 
-      testWithoutContext('debugger attached and stopped', () async {
-        final StreamController<List<int>> stdin = StreamController<List<int>>();
-        final FakeProcessManager processManager = FakeProcessManager.list(<FakeCommand>[
+      test('debugger attached and stopped', () async {
+        final stdin = StreamController<List<int>>();
+        final processManager = FakeProcessManager.list(<FakeCommand>[
           FakeCommand(
             command: const <String>['ios-deploy'],
-            stdout:
-                "(lldb)     run\r\nsuccess\r\nsuccess\r\nLog on attach1\r\n\r\nLog on attach2\r\n\r\n\r\n\r\nPROCESS_STOPPED\r\nLog after process stop\r\nthread backtrace all\r\n* thread #1, queue = 'com.apple.main-thread', stop reason = signal SIGSTOP",
+            stdout: "(lldb)     run\r\nsuccess\r\nsuccess\r\nLog on attach1\r\n\r\nLog on attach2\r\n\r\n\r\n\r\nPROCESS_STOPPED\r\nLog after process stop\r\nthread backtrace all\r\n* thread #1, queue = 'com.apple.main-thread', stop reason = signal SIGSTOP",
             stdin: IOSink(stdin.sink),
           ),
         ]);
-        final IOSDeployDebugger iosDeployDebugger = IOSDeployDebugger.test(
+        final iosDeployDebugger = IOSDeployDebugger.test(
           processManager: processManager,
           logger: logger,
         );
-        final List<String> receivedLogLines = <String>[];
+        final receivedLogLines = <String>[];
         final Stream<String> logLines = iosDeployDebugger.logLines..listen(receivedLogLines.add);
 
         expect(
@@ -155,17 +150,16 @@ void main() {
         expect(logger.traceText, contains('* thread #1'));
       });
 
-      testWithoutContext('debugger attached and stop failed', () async {
-        final StreamController<List<int>> stdin = StreamController<List<int>>();
-        final FakeProcessManager processManager = FakeProcessManager.list(<FakeCommand>[
+      test('debugger attached and stop failed', () async {
+        final stdin = StreamController<List<int>>();
+        final processManager = FakeProcessManager.list(<FakeCommand>[
           FakeCommand(
             command: const <String>['ios-deploy'],
-            stdout:
-                '(lldb)     run\r\nsuccess\r\nsuccess\r\nprocess signal SIGSTOP\r\n\r\nerror: Failed to send signal 17: failed to send signal 17',
+            stdout: '(lldb)     run\r\nsuccess\r\nsuccess\r\nprocess signal SIGSTOP\r\n\r\nerror: Failed to send signal 17: failed to send signal 17',
             stdin: IOSink(stdin.sink),
           ),
         ]);
-        final IOSDeployDebuggerWaitForExit iosDeployDebugger = IOSDeployDebuggerWaitForExit.test(
+        final iosDeployDebugger = IOSDeployDebuggerWaitForExit.test(
           processManager: processManager,
           logger: logger,
         );
@@ -176,11 +170,11 @@ void main() {
         await iosDeployDebugger.exitCompleter.future;
       });
 
-      testWithoutContext('handle processing logging after process exit', () async {
-        final StreamController<List<int>> stdin = StreamController<List<int>>();
+      test('handle processing logging after process exit', () async {
+        final stdin = StreamController<List<int>>();
         // Make sure we don't hit a race where logging processed after the process exits
         // causes listeners to receive logging on the closed logLines stream.
-        final FakeProcessManager processManager = FakeProcessManager.list(<FakeCommand>[
+        final processManager = FakeProcessManager.list(<FakeCommand>[
           FakeCommand(
             command: const <String>['ios-deploy'],
             stdout: 'stdout: "(lldb)     run\r\nsuccess\r\n',
@@ -188,7 +182,7 @@ void main() {
             outputFollowsExit: true,
           ),
         ]);
-        final IOSDeployDebugger iosDeployDebugger = IOSDeployDebugger.test(
+        final iosDeployDebugger = IOSDeployDebugger.test(
           processManager: processManager,
           logger: logger,
         );
@@ -198,15 +192,14 @@ void main() {
         await iosDeployDebugger.logLines.drain<Object?>();
       });
 
-      testWithoutContext('app exit', () async {
-        final FakeProcessManager processManager = FakeProcessManager.list(<FakeCommand>[
+      test('app exit', () async {
+        final processManager = FakeProcessManager.list(<FakeCommand>[
           const FakeCommand(
             command: <String>['ios-deploy'],
-            stdout:
-                '(lldb)     run\r\nsuccess\r\nLog on attach\r\nProcess 100 exited with status = 0\r\nLog after process exit',
+            stdout: '(lldb)     run\r\nsuccess\r\nLog on attach\r\nProcess 100 exited with status = 0\r\nLog after process exit',
           ),
         ]);
-        final IOSDeployDebugger iosDeployDebugger = IOSDeployDebugger.test(
+        final iosDeployDebugger = IOSDeployDebugger.test(
           processManager: processManager,
           logger: logger,
         );
@@ -219,17 +212,16 @@ void main() {
         await iosDeployDebugger.logLines.drain<Object?>();
       });
 
-      testWithoutContext('app crash', () async {
-        final StreamController<List<int>> stdin = StreamController<List<int>>();
-        final FakeProcessManager processManager = FakeProcessManager.list(<FakeCommand>[
+      test('app crash', () async {
+        final stdin = StreamController<List<int>>();
+        final processManager = FakeProcessManager.list(<FakeCommand>[
           FakeCommand(
             command: const <String>['ios-deploy'],
-            stdout:
-                '(lldb)     run\r\nsuccess\r\nLog on attach\r\n(lldb) Process 6156 stopped\r\n* thread #1, stop reason = Assertion failed:\r\nthread backtrace all\r\n* thread #1, stop reason = Assertion failed:',
+            stdout: '(lldb)     run\r\nsuccess\r\nLog on attach\r\n(lldb) Process 6156 stopped\r\n* thread #1, stop reason = Assertion failed:\r\nthread backtrace all\r\n* thread #1, stop reason = Assertion failed:',
             stdin: IOSink(stdin.sink),
           ),
         ]);
-        final IOSDeployDebugger iosDeployDebugger = IOSDeployDebugger.test(
+        final iosDeployDebugger = IOSDeployDebugger.test(
           processManager: processManager,
           logger: logger,
         );
@@ -252,15 +244,15 @@ void main() {
         expect(logger.traceText, contains('* thread #1'));
       });
 
-      testWithoutContext('attach failed', () async {
-        final FakeProcessManager processManager = FakeProcessManager.list(<FakeCommand>[
+      test('attach failed', () async {
+        final processManager = FakeProcessManager.list(<FakeCommand>[
           const FakeCommand(
             command: <String>['ios-deploy'],
             // A success after an error should never happen, but test that we're handling random "successes" anyway.
             stdout: '(lldb)     run\r\nerror: process launch failed\r\nsuccess\r\nLog on attach1',
           ),
         ]);
-        final IOSDeployDebugger iosDeployDebugger = IOSDeployDebugger.test(
+        final iosDeployDebugger = IOSDeployDebugger.test(
           processManager: processManager,
           logger: logger,
         );
@@ -272,11 +264,11 @@ void main() {
         await iosDeployDebugger.logLines.drain<Object?>();
       });
 
-      testWithoutContext('no provisioning profile 1, stdout', () async {
-        final FakeProcessManager processManager = FakeProcessManager.list(<FakeCommand>[
+      test('no provisioning profile 1, stdout', () async {
+        final processManager = FakeProcessManager.list(<FakeCommand>[
           const FakeCommand(command: <String>['ios-deploy'], stdout: 'Error 0xe8008015'),
         ]);
-        final IOSDeployDebugger iosDeployDebugger = IOSDeployDebugger.test(
+        final iosDeployDebugger = IOSDeployDebugger.test(
           processManager: processManager,
           logger: logger,
         );
@@ -285,11 +277,11 @@ void main() {
         expect(logger.errorText, contains('No Provisioning Profile was found'));
       });
 
-      testWithoutContext('no provisioning profile 2, stderr', () async {
-        final FakeProcessManager processManager = FakeProcessManager.list(<FakeCommand>[
+      test('no provisioning profile 2, stderr', () async {
+        final processManager = FakeProcessManager.list(<FakeCommand>[
           const FakeCommand(command: <String>['ios-deploy'], stderr: 'Error 0xe8000067'),
         ]);
-        final IOSDeployDebugger iosDeployDebugger = IOSDeployDebugger.test(
+        final iosDeployDebugger = IOSDeployDebugger.test(
           processManager: processManager,
           logger: logger,
         );
@@ -297,11 +289,11 @@ void main() {
         expect(logger.errorText, contains('No Provisioning Profile was found'));
       });
 
-      testWithoutContext('device locked code', () async {
-        final FakeProcessManager processManager = FakeProcessManager.list(<FakeCommand>[
+      test('device locked code', () async {
+        final processManager = FakeProcessManager.list(<FakeCommand>[
           const FakeCommand(command: <String>['ios-deploy'], stdout: 'e80000e2'),
         ]);
-        final IOSDeployDebugger iosDeployDebugger = IOSDeployDebugger.test(
+        final iosDeployDebugger = IOSDeployDebugger.test(
           processManager: processManager,
           logger: logger,
         );
@@ -309,15 +301,14 @@ void main() {
         expect(logger.errorText, contains('Your device is locked.'));
       });
 
-      testWithoutContext('device locked message', () async {
-        final FakeProcessManager processManager = FakeProcessManager.list(<FakeCommand>[
+      test('device locked message', () async {
+        final processManager = FakeProcessManager.list(<FakeCommand>[
           const FakeCommand(
             command: <String>['ios-deploy'],
-            stdout:
-                '[  +95 ms] error: The operation couldn’t be completed. Unable to launch io.flutter.examples.gallery because the device was not, or could not be, unlocked.',
+            stdout: '[  +95 ms] error: The operation couldn’t be completed. Unable to launch io.flutter.examples.gallery because the device was not, or could not be, unlocked.',
           ),
         ]);
-        final IOSDeployDebugger iosDeployDebugger = IOSDeployDebugger.test(
+        final iosDeployDebugger = IOSDeployDebugger.test(
           processManager: processManager,
           logger: logger,
         );
@@ -325,11 +316,11 @@ void main() {
         expect(logger.errorText, contains('Your device is locked.'));
       });
 
-      testWithoutContext('unknown app launch error', () async {
-        final FakeProcessManager processManager = FakeProcessManager.list(<FakeCommand>[
+      test('unknown app launch error', () async {
+        final processManager = FakeProcessManager.list(<FakeCommand>[
           const FakeCommand(command: <String>['ios-deploy'], stdout: 'Error 0xe8000022'),
         ]);
-        final IOSDeployDebugger iosDeployDebugger = IOSDeployDebugger.test(
+        final iosDeployDebugger = IOSDeployDebugger.test(
           processManager: processManager,
           logger: logger,
         );
@@ -337,20 +328,20 @@ void main() {
         expect(logger.errorText, contains('Try launching from within Xcode'));
       });
 
-      testWithoutContext('debugger attached and received logs', () async {
-        final StreamController<List<int>> stdin = StreamController<List<int>>();
-        final FakeProcessManager processManager = FakeProcessManager.list(<FakeCommand>[
+      test('debugger attached and received logs', () async {
+        final stdin = StreamController<List<int>>();
+        final processManager = FakeProcessManager.list(<FakeCommand>[
           FakeCommand(
             command: const <String>['ios-deploy'],
             stdout: '(lldb)     run\r\nsuccess\r\nLog on attach1\r\n\r\nLog on attach2\r\n',
             stdin: IOSink(stdin.sink),
           ),
         ]);
-        final IOSDeployDebugger iosDeployDebugger = IOSDeployDebugger.test(
+        final iosDeployDebugger = IOSDeployDebugger.test(
           processManager: processManager,
           logger: logger,
         );
-        final List<String> receivedLogLines = <String>[];
+        final receivedLogLines = <String>[];
         final Stream<String> logLines = iosDeployDebugger.logLines..listen(receivedLogLines.add);
 
         expect(
@@ -367,34 +358,32 @@ void main() {
       });
     });
 
-    testWithoutContext('detach', () async {
-      final StreamController<List<int>> stdin = StreamController<List<int>>();
-      final FakeProcessManager processManager = FakeProcessManager.list(<FakeCommand>[
+    test('detach', () async {
+      final stdin = StreamController<List<int>>();
+      final processManager = FakeProcessManager.list(<FakeCommand>[
         FakeCommand(
           command: const <String>['ios-deploy'],
           stdout: '(lldb)     run\nsuccess',
           stdin: IOSink(stdin.sink),
         ),
       ]);
-      final IOSDeployDebugger iosDeployDebugger = IOSDeployDebugger.test(
-        processManager: processManager,
-      );
+      final iosDeployDebugger = IOSDeployDebugger.test(processManager: processManager);
       expect(_decodeLines(stdin.stream), emits('process detach'));
       await iosDeployDebugger.launchAndAttach();
       await iosDeployDebugger.detach();
     });
 
-    testWithoutContext('detach handles broken pipe', () async {
+    test('detach handles broken pipe', () async {
       final StreamSink<List<int>> stdinSink = _ClosedStdinController();
-      final FakeProcessManager processManager = FakeProcessManager.list(<FakeCommand>[
+      final processManager = FakeProcessManager.list(<FakeCommand>[
         FakeCommand(
           command: const <String>['ios-deploy'],
           stdout: '(lldb)     run\nsuccess',
           stdin: IOSink(stdinSink),
         ),
       ]);
-      final BufferLogger logger = BufferLogger.test();
-      final IOSDeployDebugger iosDeployDebugger = IOSDeployDebugger.test(
+      final logger = BufferLogger.test();
+      final iosDeployDebugger = IOSDeployDebugger.test(
         processManager: processManager,
         logger: logger,
       );
@@ -403,20 +392,17 @@ void main() {
       expect(logger.traceText, contains('Could not detach from debugger'));
     });
 
-    testWithoutContext('stop with backtrace', () async {
-      final StreamController<List<int>> stdin = StreamController<List<int>>();
+    test('stop with backtrace', () async {
+      final stdin = StreamController<List<int>>();
       final Stream<String> stdinStream = _decodeLines(stdin.stream);
-      final FakeProcessManager processManager = FakeProcessManager.list(<FakeCommand>[
+      final processManager = FakeProcessManager.list(<FakeCommand>[
         FakeCommand(
           command: const <String>['ios-deploy'],
-          stdout:
-              '(lldb)     run\nsuccess\nLog on attach\n(lldb) Process 6156 stopped\n* thread #1, stop reason = Assertion failed:\n(lldb) Process 6156 detached',
+          stdout: '(lldb)     run\nsuccess\nLog on attach\n(lldb) Process 6156 stopped\n* thread #1, stop reason = Assertion failed:\n(lldb) Process 6156 detached',
           stdin: IOSink(stdin),
         ),
       ]);
-      final IOSDeployDebugger iosDeployDebugger = IOSDeployDebugger.test(
-        processManager: processManager,
-      );
+      final iosDeployDebugger = IOSDeployDebugger.test(processManager: processManager);
       await iosDeployDebugger.launchAndAttach();
       List<String>? stdinLines;
 
@@ -432,10 +418,10 @@ void main() {
       ]);
     });
 
-    testWithoutContext('pause with backtrace', () async {
-      final StreamController<List<int>> stdin = StreamController<List<int>>();
+    test('pause with backtrace', () async {
+      final stdin = StreamController<List<int>>();
       final Stream<String> stdinStream = _decodeLines(stdin.stream);
-      const String stdout = '''
+      const stdout = '''
 (lldb)     run
 success
 Log on attach
@@ -467,15 +453,15 @@ process continue
     frame #19: 0x0000000102e8922c dyld`dyldbootstrap::start(dyld3::MachOLoaded const*, int, char const**, dyld3::MachOLoaded const*, unsigned long*) + 432
     frame #20: 0x0000000102e89038 dyld`_dyld_start + 56
 ''';
-      final BufferLogger logger = BufferLogger.test();
-      final FakeProcessManager processManager = FakeProcessManager.list(<FakeCommand>[
+      final logger = BufferLogger.test();
+      final processManager = FakeProcessManager.list(<FakeCommand>[
         FakeCommand(
           command: const <String>['ios-deploy'],
           stdout: stdout,
           stdin: IOSink(stdin.sink),
         ),
       ]);
-      final IOSDeployDebugger iosDeployDebugger = IOSDeployDebugger.test(
+      final iosDeployDebugger = IOSDeployDebugger.test(
         processManager: processManager,
         logger: logger,
       );
@@ -503,12 +489,12 @@ process continue
             '/Users/swarming/Library/Developer/Xcode/iOS DeviceSupport/16.2 (20C65) arm64e/Symbols';
       });
 
-      testWithoutContext('and no path provided', () async {
-        final FakeProcessManager processManager = FakeProcessManager.list(<FakeCommand>[
+      test('and no path provided', () async {
+        final processManager = FakeProcessManager.list(<FakeCommand>[
           const FakeCommand(command: <String>['ios-deploy'], stdout: '(lldb) Process 6156 stopped'),
         ]);
-        final BufferLogger logger = BufferLogger.test();
-        final IOSDeployDebugger iosDeployDebugger = IOSDeployDebugger.test(
+        final logger = BufferLogger.test();
+        final iosDeployDebugger = IOSDeployDebugger.test(
           processManager: processManager,
           logger: logger,
         );
@@ -518,8 +504,8 @@ process continue
         expect(logger.traceText, contains('No path provided for Symbols directory.'));
       });
 
-      testWithoutContext('and unable to find directory', () async {
-        final FakeProcessManager processManager = FakeProcessManager.list(<FakeCommand>[
+      test('and unable to find directory', () async {
+        final processManager = FakeProcessManager.list(<FakeCommand>[
           FakeCommand(
             command: const <String>['ios-deploy'],
             stdout:
@@ -528,8 +514,8 @@ process continue
                 '[100%] Connecting to remote debug server',
           ),
         ]);
-        final BufferLogger logger = BufferLogger.test();
-        final IOSDeployDebugger iosDeployDebugger = IOSDeployDebugger.test(
+        final logger = BufferLogger.test();
+        final iosDeployDebugger = IOSDeployDebugger.test(
           processManager: processManager,
           logger: logger,
         );
@@ -539,8 +525,8 @@ process continue
         expect(logger.traceText, contains('Unable to find Symbols directory'));
       });
 
-      testWithoutContext('and find status', () async {
-        final FakeProcessManager processManager = FakeProcessManager.list(<FakeCommand>[
+      test('and find status', () async {
+        final processManager = FakeProcessManager.list(<FakeCommand>[
           FakeCommand(
             command: const <String>['ios-deploy'],
             stdout:
@@ -549,8 +535,8 @@ process continue
                 '[100%] Connecting to remote debug server',
           ),
         ]);
-        final BufferLogger logger = BufferLogger.test();
-        final IOSDeployDebugger iosDeployDebugger = IOSDeployDebugger.test(
+        final logger = BufferLogger.test();
+        final iosDeployDebugger = IOSDeployDebugger.test(
           processManager: processManager,
           logger: logger,
         );
@@ -574,35 +560,32 @@ process continue
   });
 
   group('IOSDeploy.uninstallApp', () {
-    testWithoutContext(
-      'calls ios-deploy with correct arguments and returns 0 on success',
-      () async {
-        const String deviceId = '123';
-        const String bundleId = 'com.example.app';
-        final FakeProcessManager processManager = FakeProcessManager.list(<FakeCommand>[
-          FakeCommand(
-            command: <String>[
-              iosDeployPath,
-              '--id',
-              deviceId,
-              '--uninstall_only',
-              '--bundle_id',
-              bundleId,
-            ],
-          ),
-        ]);
-        final IOSDeploy iosDeploy = setUpIOSDeploy(processManager, artifacts: artifacts);
-        final int exitCode = await iosDeploy.uninstallApp(deviceId: deviceId, bundleId: bundleId);
+    test('calls ios-deploy with correct arguments and returns 0 on success', () async {
+      const deviceId = '123';
+      const bundleId = 'com.example.app';
+      final processManager = FakeProcessManager.list(<FakeCommand>[
+        FakeCommand(
+          command: <String>[
+            iosDeployPath,
+            '--id',
+            deviceId,
+            '--uninstall_only',
+            '--bundle_id',
+            bundleId,
+          ],
+        ),
+      ]);
+      final IOSDeploy iosDeploy = setUpIOSDeploy(processManager, artifacts: artifacts);
+      final int exitCode = await iosDeploy.uninstallApp(deviceId: deviceId, bundleId: bundleId);
 
-        expect(exitCode, 0);
-        expect(processManager, hasNoRemainingExpectations);
-      },
-    );
+      expect(exitCode, 0);
+      expect(processManager, hasNoRemainingExpectations);
+    });
 
-    testWithoutContext('returns non-zero exit code when ios-deploy does the same', () async {
-      const String deviceId = '123';
-      const String bundleId = 'com.example.app';
-      final FakeProcessManager processManager = FakeProcessManager.list(<FakeCommand>[
+    test('returns non-zero exit code when ios-deploy does the same', () async {
+      const deviceId = '123';
+      const bundleId = 'com.example.app';
+      final processManager = FakeProcessManager.list(<FakeCommand>[
         FakeCommand(
           command: <String>[
             iosDeployPath,
@@ -628,25 +611,30 @@ class _ClosedStdinController extends Fake implements StreamSink<List<int>> {
   @override
   Future<Object?> addStream(Stream<List<int>> stream) async =>
       throw const SocketException('Bad pipe');
+
+  @override
+  Future<void> close() async {}
 }
 
 IOSDeploy setUpIOSDeploy(ProcessManager processManager, {Artifacts? artifacts}) {
-  final FakePlatform macPlatform = FakePlatform(
+  final macPlatform = FakePlatform(
     operatingSystem: 'macos',
     environment: <String, String>{'PATH': '/usr/local/bin:/usr/bin'},
   );
-  final Cache cache = Cache.test(
+  final cache = Cache.test(
     platform: macPlatform,
     artifacts: <ArtifactSet>[FakeDyldEnvironmentArtifact()],
     processManager: FakeProcessManager.any(),
   );
 
   return IOSDeploy(
-    logger: BufferLogger.test(),
-    platform: macPlatform,
-    processManager: processManager,
-    artifacts: artifacts ?? Artifacts.test(),
-    cache: cache,
+    toolContext: FakeToolContext(
+      artifacts: artifacts ?? Artifacts.test(),
+      cache: cache,
+      logger: BufferLogger.test(),
+      platform: macPlatform,
+      processManager: processManager,
+    ),
   );
 }
 
@@ -674,7 +662,7 @@ class IOSDeployDebuggerWaitForExit extends IOSDeployDebugger {
     );
   }
 
-  final Completer<void> exitCompleter = Completer<void>();
+  final exitCompleter = Completer<void>();
 
   @override
   bool exit() {

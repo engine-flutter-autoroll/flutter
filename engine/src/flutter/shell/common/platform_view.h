@@ -21,8 +21,9 @@
 #include "flutter/lib/ui/window/platform_message.h"
 #include "flutter/lib/ui/window/pointer_data_packet.h"
 #include "flutter/lib/ui/window/viewport_metrics.h"
+#include "flutter/runtime/runtime_controller.h"
+#include "flutter/shell/common/animator.h"
 #include "flutter/shell/common/platform_message_handler.h"
-#include "flutter/shell/common/pointer_data_dispatcher.h"
 #include "flutter/shell/common/vsync_waiter.h"
 #include "third_party/skia/include/gpu/ganesh/GrDirectContext.h"
 
@@ -52,6 +53,7 @@ class PlatformView {
  public:
   using AddViewCallback = std::function<void(bool added)>;
   using RemoveViewCallback = std::function<void(bool removed)>;
+  using SurfaceFactory = std::function<std::unique_ptr<Surface>()>;
   //----------------------------------------------------------------------------
   /// @brief      Used to forward events from the platform view to interested
   ///             subsystems. This forwarding is done by the shell which sets
@@ -61,6 +63,7 @@ class PlatformView {
    public:
     using AddViewCallback = PlatformView::AddViewCallback;
     using RemoveViewCallback = PlatformView::RemoveViewCallback;
+    using SurfaceFactory = PlatformView::SurfaceFactory;
     using KeyDataResponse = std::function<void(bool)>;
     //--------------------------------------------------------------------------
     /// @brief      Notifies the delegate that the platform view was created
@@ -72,6 +75,20 @@ class PlatformView {
     /// @param[in]  surface           The surface
     ///
     virtual void OnPlatformViewCreated(std::unique_ptr<Surface> surface) = 0;
+
+    //--------------------------------------------------------------------------
+    /// @brief      Notifies the delegate that the platform view was created.
+    ///             The delegate invokes `surface_factory` asynchronously on
+    ///             the raster task runner, so the platform thread does not
+    ///             block waiting on GPU context or swapchain initialization.
+    ///
+    /// @param[in]  surface_factory   Callable invoked on the raster task
+    ///                               runner that constructs and returns the
+    ///                               rendering surface, or nullptr / an
+    ///                               invalid surface if cancelled/failed.
+    ///
+    virtual void OnPlatformViewCreatedDeferred(
+        SurfaceFactory surface_factory) = 0;
 
     //--------------------------------------------------------------------------
     /// @brief      Notifies the delegate that the platform view was destroyed.
@@ -120,6 +137,12 @@ class PlatformView {
     ///
     virtual void OnPlatformViewRemoveView(int64_t view_id,
                                           RemoveViewCallback callback) = 0;
+
+    /// @brief Notify the delegate that platform view focus state has changed.
+    ///
+    /// @param[in]  event  The focus event describing the change.
+    virtual void OnPlatformViewSendViewFocusEvent(
+        const ViewFocusEvent& event) = 0;
 
     //--------------------------------------------------------------------------
     /// @brief      Notifies the delegate that the specified callback needs to
@@ -177,11 +200,29 @@ class PlatformView {
         std::unique_ptr<PointerDataPacket> packet) = 0;
 
     //--------------------------------------------------------------------------
+    /// @brief      Requests the delegate to perform framework hit test from the
+    ///             engine.
+    ///             This API must be called from the UI thread.
+    ///             Calling this from the platform thread causes
+    ///             undefined behavior if the UI and platform threads
+    ///             are not merged.
+    /// @param[in]  view_id The identifier of the flutter view that
+    ///                     should be hit tested.
+    /// @param[in]  offset  The position in the view that should be hit tested.
+    ///
+    /// @return     The hit test response.
+    ///
+    virtual HitTestResponse OnPlatformViewHitTest(
+        int64_t view_id,
+        const flutter::PointData offset) = 0;
+
+    //--------------------------------------------------------------------------
     /// @brief      Notifies the delegate that the platform view has encountered
     ///             an accessibility related action on the specified node. This
     ///             event must be forwarded to the running root isolate hosted
     ///             by the engine on the UI thread.
     ///
+    /// @param[in]  view_id The identifier of the view that contains this node.
     /// @param[in]  node_id The identifier of the accessibility node.
     /// @param[in]  action  The accessibility related action performed on the
     ///                     node of the specified ID.
@@ -189,6 +230,7 @@ class PlatformView {
     ///                     specified action.
     ///
     virtual void OnPlatformViewDispatchSemanticsAction(
+        int64_t view_id,
         int32_t node_id,
         SemanticsAction action,
         fml::MallocMapping args) = 0;
@@ -361,6 +403,16 @@ class PlatformView {
     /// @return     The settings.
     ///
     virtual const Settings& OnPlatformViewGetSettings() const = 0;
+
+    //--------------------------------------------------------------------------
+    /// @brief      Returns a task runner that executes tasks on the IO thread
+    ///             and stops running tasks after the shell shuts down the IO
+    ///             thread.
+    ///
+    /// @return     The task runner.
+    ///
+    virtual std::shared_ptr<fml::BasicTaskRunner>
+    OnPlatformViewGetShutdownSafeIOTaskRunner() const = 0;
   };
 
   //----------------------------------------------------------------------------
@@ -444,12 +496,14 @@ class PlatformView {
   /// @brief      Used by embedders to dispatch an accessibility action to a
   ///             running isolate hosted by the engine.
   ///
+  /// @param[in]  view_id The identifier of the view.
   /// @param[in]  node_id The identifier of the accessibility node on which to
   ///                     perform the action.
   /// @param[in]  action  The action
   /// @param[in]  args    The arguments
   ///
-  void DispatchSemanticsAction(int32_t node_id,
+  void DispatchSemanticsAction(int64_t view_id,
+                               int32_t node_id,
                                SemanticsAction action,
                                fml::MallocMapping args);
 
@@ -494,13 +548,32 @@ class PlatformView {
   /// @see        SemanticsNode, SemticsNodeUpdates,
   ///             CustomAccessibilityActionUpdates
   ///
+  /// @param[in]  view_id  The ID of the view that this update is for
   /// @param[in]  updates  A map with the stable semantics node identifier as
   ///                      key and the node properties as the value.
   /// @param[in]  actions  A map with the stable semantics node identifier as
   ///                      key and the custom node action as the value.
   ///
-  virtual void UpdateSemantics(SemanticsNodeUpdates updates,
+  virtual void UpdateSemantics(int64_t view_id,
+                               SemanticsNodeUpdates updates,
                                CustomAccessibilityActionUpdates actions);
+
+  //----------------------------------------------------------------------------
+  /// @brief      Used by the framework to set application locale in the
+  ///             embedding
+  ///
+  /// @param[in]  locale The application locale in BCP 47 format.
+  ///
+  virtual void SetApplicationLocale(std::string locale);
+
+  //----------------------------------------------------------------------------
+  /// @brief      Used by the framework to tell the embedder to prepare or clear
+  ///             resoruce for accepting semantics tree.
+  ///
+  /// @param[in]  enabled  whether framework starts or stops sending semantics
+  ///                      updates
+  ///
+  virtual void SetSemanticsTreeEnabled(bool enabled);
 
   //----------------------------------------------------------------------------
   /// @brief      Used by the framework to tell the embedder that it has
@@ -605,6 +678,8 @@ class PlatformView {
   ///
   void RemoveView(int64_t view_id, RemoveViewCallback callback);
 
+  void SendViewFocusEvent(const ViewFocusEvent& event);
+
   //----------------------------------------------------------------------------
   /// @brief      Used by the shell to obtain a Skia GPU context that is capable
   ///             of operating on the IO thread. The context must be in the same
@@ -644,12 +719,6 @@ class PlatformView {
   ///             called on IO task runner.
   ///
   virtual void ReleaseResourceContext() const;
-
-  //--------------------------------------------------------------------------
-  /// @brief      Returns a platform-specific PointerDataDispatcherMaker so the
-  ///             `Engine` can construct the PointerDataPacketDispatcher based
-  ///             on platforms.
-  virtual PointerDataDispatcherMaker GetDispatcherMaker();
 
   //----------------------------------------------------------------------------
   /// @brief      Returns a weak pointer to the platform view. Since the
@@ -705,6 +774,17 @@ class PlatformView {
   /// @param[in]  packet  The pointer data packet to dispatch to the framework.
   ///
   void DispatchPointerDataPacket(std::unique_ptr<PointerDataPacket> packet);
+
+  //----------------------------------------------------------------------------
+  /// @brief      Requests to perform framework hit test from the engine.
+  ///
+  /// @param[in]  view_id The identifier of the flutter view that
+  ///                     should be hit tested.
+  /// @param[in]  offset  The position in the view that should be hit tested.
+  ///
+  /// @return     The hit test response.
+  ///
+  HitTestResponse HitTest(int64_t view_id, const flutter::PointData offset);
 
   //--------------------------------------------------------------------------
   /// @brief      Used by the embedder to specify a texture that it wants the
@@ -954,8 +1034,32 @@ class PlatformView {
   virtual double GetScaledFontSize(double unscaled_font_size,
                                    int configuration_id) const;
 
+  //--------------------------------------------------------------------------
+  /// @brief      Notifies the client that the Flutter view focus state has
+  ///             changed and the platform view should be updated.
+  ///
+  ///             Called on platform thread.
+  ///
+  /// @param[in]  request  The request to change the focus state of the view.
+  virtual void RequestViewFocusChange(const ViewFocusChangeRequest& request);
+
+  //--------------------------------------------------------------------------
+  /// @brief      Performs any deferred setup of the Impeller context
+  ///
+  ///             This is intended to be called from the raster thread so that
+  ///             Impeller context creation can be moved off the startup path.
+  virtual void SetupImpellerContext() {}
+
  protected:
-  // This is the only method called on the raster task runner.
+  //----------------------------------------------------------------------------
+  /// @brief      Notifies the shell that a platform view has been created
+  ///             without blocking the platform thread. The shell runs
+  ///             `surface_factory` asynchronously on the raster task runner.
+  ///
+  void NotifyCreatedDeferred(SurfaceFactory surface_factory);
+
+  // Called on the raster task runner, as is the `surface_factory` passed to
+  // `NotifyCreatedDeferred`.
   virtual std::unique_ptr<Surface> CreateRenderingSurface();
 
   PlatformView::Delegate& delegate_;

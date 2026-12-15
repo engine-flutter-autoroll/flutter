@@ -20,6 +20,10 @@ class MockDelegate : public PlatformView::Delegate {
               OnPlatformViewCreated,
               (std::unique_ptr<Surface>),
               (override));
+  MOCK_METHOD(void,
+              OnPlatformViewCreatedDeferred,
+              (PlatformView::SurfaceFactory),
+              (override));
   MOCK_METHOD(void, OnPlatformViewDestroyed, (), (override));
   MOCK_METHOD(void, OnPlatformViewScheduleFrame, (), (override));
   MOCK_METHOD(void,
@@ -31,6 +35,10 @@ class MockDelegate : public PlatformView::Delegate {
   MOCK_METHOD(void,
               OnPlatformViewRemoveView,
               (int64_t view_id, RemoveViewCallback callback),
+              (override));
+  MOCK_METHOD(void,
+              OnPlatformViewSendViewFocusEvent,
+              (const ViewFocusEvent& event),
               (override));
   MOCK_METHOD(void,
               OnPlatformViewSetNextFrameCallback,
@@ -48,9 +56,16 @@ class MockDelegate : public PlatformView::Delegate {
               OnPlatformViewDispatchPointerDataPacket,
               (std::unique_ptr<PointerDataPacket> packet),
               (override));
+  MOCK_METHOD(HitTestResponse,
+              OnPlatformViewHitTest,
+              (int64_t view_id, const flutter::PointData offset),
+              (override));
   MOCK_METHOD(void,
               OnPlatformViewDispatchSemanticsAction,
-              (int32_t id, SemanticsAction action, fml::MallocMapping args),
+              (int64_t view_id,
+               int32_t node_id,
+               SemanticsAction action,
+               fml::MallocMapping args),
               (override));
   MOCK_METHOD(void,
               OnPlatformViewSetSemanticsEnabled,
@@ -91,6 +106,10 @@ class MockDelegate : public PlatformView::Delegate {
               (override));
   MOCK_METHOD(const Settings&,
               OnPlatformViewGetSettings,
+              (),
+              (const, override));
+  MOCK_METHOD(std::shared_ptr<fml::BasicTaskRunner>,
+              OnPlatformViewGetShutdownSafeIOTaskRunner,
               (),
               (const, override));
 };

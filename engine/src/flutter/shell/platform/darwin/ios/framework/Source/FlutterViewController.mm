@@ -15,14 +15,20 @@
 #include "flutter/fml/platform/darwin/platform_version.h"
 #include "flutter/runtime/ptrace_check.h"
 #include "flutter/shell/common/thread_host.h"
+#import "flutter/shell/platform/darwin/common/InternalFlutterSwiftCommon/InternalFlutterSwiftCommon.h"
 #import "flutter/shell/platform/darwin/common/framework/Source/FlutterBinaryMessengerRelay.h"
+#import "flutter/shell/platform/darwin/ios/InternalFlutterSwift/InternalFlutterSwift.h"
+#import "flutter/shell/platform/darwin/ios/framework/Source/FlutterAppDelegate_Internal.h"
 #import "flutter/shell/platform/darwin/ios/framework/Source/FlutterChannelKeyResponder.h"
 #import "flutter/shell/platform/darwin/ios/framework/Source/FlutterEmbedderKeyResponder.h"
+#import "flutter/shell/platform/darwin/ios/framework/Source/FlutterEngine+TaskRunners.h"
 #import "flutter/shell/platform/darwin/ios/framework/Source/FlutterEngine_Internal.h"
 #import "flutter/shell/platform/darwin/ios/framework/Source/FlutterKeyPrimaryResponder.h"
 #import "flutter/shell/platform/darwin/ios/framework/Source/FlutterKeyboardManager.h"
 #import "flutter/shell/platform/darwin/ios/framework/Source/FlutterPlatformPlugin.h"
 #import "flutter/shell/platform/darwin/ios/framework/Source/FlutterPlatformViews_Internal.h"
+#import "flutter/shell/platform/darwin/ios/framework/Source/FlutterPluginAppLifeCycleDelegate_internal.h"
+#import "flutter/shell/platform/darwin/ios/framework/Source/FlutterSharedApplication.h"
 #import "flutter/shell/platform/darwin/ios/framework/Source/FlutterTextInputDelegate.h"
 #import "flutter/shell/platform/darwin/ios/framework/Source/FlutterTextInputPlugin.h"
 #import "flutter/shell/platform/darwin/ios/framework/Source/FlutterView.h"
@@ -59,7 +65,9 @@ typedef struct MouseState {
 // This is left a FlutterBinaryMessenger privately for now to give people a chance to notice the
 // change. Unfortunately unless you have Werror turned on, incompatible pointers as arguments are
 // just a warning.
-@interface FlutterViewController () <FlutterBinaryMessenger, UIScrollViewDelegate>
+@interface FlutterViewController () <FlutterBinaryMessenger,
+                                     UIScrollViewDelegate,
+                                     FlutterKeyboardInsetManagerDelegate>
 // TODO(dkwingsmt): Make the view ID property public once the iOS shell
 // supports multiple views.
 // https://github.com/flutter/flutter/issues/138168
@@ -70,10 +78,13 @@ typedef struct MouseState {
 @property(nonatomic, strong) FlutterView* flutterView;
 @property(nonatomic, strong) void (^flutterViewRenderedCallback)(void);
 
+@property(nonatomic, strong) FlutterSplashScreenManager* splashScreenManager;
+
 @property(nonatomic, assign) UIInterfaceOrientationMask orientationPreferences;
 @property(nonatomic, assign) UIStatusBarStyle statusBarStyle;
 @property(nonatomic, assign) BOOL initialized;
 @property(nonatomic, assign) BOOL engineNeedsLaunch;
+@property(nonatomic, assign) BOOL awokenFromNib;
 
 @property(nonatomic, readwrite, getter=isDisplayingFlutterUI) BOOL displayingFlutterUI;
 @property(nonatomic, assign) BOOL isHomeIndicatorHidden;
@@ -88,23 +99,14 @@ typedef struct MouseState {
 // UIScrollView with height zero and a content offset so we can get those events. See also:
 // https://github.com/flutter/flutter/issues/35050
 @property(nonatomic, strong) UIScrollView* scrollView;
-@property(nonatomic, strong) UIView* keyboardAnimationView;
-@property(nonatomic, strong) SpringAnimation* keyboardSpringAnimation;
 
 /**
  * Whether we should ignore viewport metrics updates during rotation transition.
  */
 @property(nonatomic, assign) BOOL shouldIgnoreViewportMetricsUpdatesDuringRotation;
-
 /**
  * Keyboard animation properties
  */
-@property(nonatomic, assign) CGFloat targetViewInsetBottom;
-@property(nonatomic, assign) CGFloat originalViewInsetBottom;
-@property(nonatomic, strong) VSyncClient* keyboardAnimationVSyncClient;
-@property(nonatomic, assign) BOOL keyboardAnimationIsShowing;
-@property(nonatomic, assign) fml::TimePoint keyboardAnimationStartTime;
-@property(nonatomic, assign) BOOL isKeyboardInOrTransitioningFromBackground;
 
 /// Timestamp after which a scroll inertia cancel event should be inferred.
 @property(nonatomic, assign) NSTimeInterval scrollInertiaEventStartline;
@@ -117,13 +119,9 @@ typedef struct MouseState {
 /// cancellation.
 @property(nonatomic, assign) NSTimeInterval scrollInertiaEventAppKitDeadline;
 
-/// VSyncClient for touch events delivery frame rate correction.
-///
-/// On promotion devices(eg: iPhone13 Pro), the delivery frame rate of touch events is 60HZ
-/// but the frame rate of rendering is 120HZ, which is different and will leads jitter and laggy.
-/// With this VSyncClient, it can correct the delivery frame rate of touch events to let it keep
-/// the same with frame rate of rendering.
-@property(nonatomic, strong) VSyncClient* touchRateCorrectionVSyncClient;
+/// The size of the FlutterView's frame, as determined by auto-layout,
+/// before Flutter's custom auto-resizing constraints are applied.
+@property(nonatomic, assign) CGSize sizeBeforeAutoResized;
 
 /*
  * Mouse and trackpad gesture recognizers
@@ -152,17 +150,25 @@ typedef struct MouseState {
 - (void)onFirstFrameRendered;
 
 /// Handles updating viewport metrics on keyboard animation.
-- (void)handleKeyboardAnimationCallbackWithTargetTime:(fml::TimePoint)targetTime;
+
 @end
 
 @implementation FlutterViewController {
   flutter::ViewportMetrics _viewportMetrics;
   MouseState _mouseState;
+  FlutterSplashScreenManager* _splashScreenManager;
 }
 
 // Synthesize properties with an overridden getter/setter.
 @synthesize viewOpaque = _viewOpaque;
 @synthesize displayingFlutterUI = _displayingFlutterUI;
+
+- (FlutterSplashScreenManager*)splashScreenManager {
+  if (!_splashScreenManager) {
+    _splashScreenManager = [[FlutterSplashScreenManager alloc] init];
+  }
+  return _splashScreenManager;
+}
 
 // TODO(dkwingsmt): https://github.com/flutter/flutter/issues/138168
 // No backing ivar is currently required; when multiple views are supported, we'll need to
@@ -174,17 +180,19 @@ typedef struct MouseState {
 - (instancetype)initWithEngine:(FlutterEngine*)engine
                        nibName:(nullable NSString*)nibName
                         bundle:(nullable NSBundle*)nibBundle {
-  NSAssert(engine != nil, @"Engine is required");
+  FML_CHECK(engine) << "initWithEngine:nibName:bundle: must be called with non-nil engine";
   self = [super initWithNibName:nibName bundle:nibBundle];
   if (self) {
     _viewOpaque = YES;
     if (engine.viewController) {
-      FML_LOG(ERROR) << "The supplied FlutterEngine " << [[engine description] UTF8String]
-                     << " is already used with FlutterViewController instance "
-                     << [[engine.viewController description] UTF8String]
-                     << ". One instance of the FlutterEngine can only be attached to one "
-                        "FlutterViewController at a time. Set FlutterEngine.viewController "
-                        "to nil before attaching it to another FlutterViewController.";
+      NSString* errorMessage =
+          [NSString stringWithFormat:
+                        @"The supplied FlutterEngine %@ is already used with FlutterViewController "
+                         "instance %@. One instance of the FlutterEngine can only be attached to "
+                         "one FlutterViewController at a time. Set FlutterEngine.viewController to "
+                         "nil before attaching it to another FlutterViewController.",
+                        engine.description, engine.viewController.description];
+      [FlutterLogger logError:errorMessage];
     }
     _engine = engine;
     _engineNeedsLaunch = NO;
@@ -240,6 +248,7 @@ typedef struct MouseState {
 
 - (void)awakeFromNib {
   [super awakeFromNib];
+  self.awokenFromNib = YES;
   if (!self.engine) {
     [self sharedSetupWithProject:nil initialRoute:nil];
   }
@@ -251,16 +260,33 @@ typedef struct MouseState {
 
 - (void)sharedSetupWithProject:(nullable FlutterDartProject*)project
                   initialRoute:(nullable NSString*)initialRoute {
-  // Need the project to get settings for the view. Initializing it here means
-  // the Engine class won't initialize it later.
-  if (!project) {
-    project = [[FlutterDartProject alloc] init];
+  id appDelegate = FlutterSharedApplication.application.delegate;
+  FlutterEngine* engine;
+  if ([appDelegate respondsToSelector:@selector(takeLaunchEngine)]) {
+    if (self.nibName) {
+      // Only grab the launch engine if it was created with a nib.
+      // FlutterViewControllers created from nibs can't specify their initial
+      // routes so it's safe to take it.
+      engine = [appDelegate takeLaunchEngine];
+    } else {
+      // If we registered plugins with a FlutterAppDelegate without a xib, throw
+      // away the engine that was registered through the FlutterAppDelegate.
+      // That's not a valid usage of the API.
+      [appDelegate takeLaunchEngine];
+    }
   }
-  FlutterView.forceSoftwareRendering = project.settings.enable_software_rendering;
-  FlutterEngine* engine = [[FlutterEngine alloc] initWithName:@"io.flutter"
-                                                      project:project
-                                       allowHeadlessExecution:self.engineAllowHeadlessExecution
-                                           restorationEnabled:self.restorationIdentifier != nil];
+  if (!engine) {
+    // Need the project to get settings for the view. Initializing it here means
+    // the Engine class won't initialize it later.
+    if (!project) {
+      project = [[FlutterDartProject alloc] init];
+    }
+
+    engine = [[FlutterEngine alloc] initWithName:@"io.flutter"
+                                         project:project
+                          allowHeadlessExecution:self.engineAllowHeadlessExecution
+                              restorationEnabled:self.restorationIdentifier != nil];
+  }
   if (!engine) {
     return;
   }
@@ -269,14 +295,42 @@ typedef struct MouseState {
   _engine = engine;
   _flutterView = [[FlutterView alloc] initWithDelegate:_engine
                                                 opaque:_viewOpaque
-                                       enableWideGamut:project.isWideGamutEnabled];
+                                       enableWideGamut:engine.project.isWideGamutEnabled];
   [_engine createShell:nil libraryURI:nil initialRoute:initialRoute];
+
+  // We call this from the FlutterViewController instead of the FlutterEngine directly because this
+  // is only needed when the FlutterEngine is implicit. If it's not implicit there's no need for
+  // them to have a callback to expose the engine since they created the FlutterEngine directly.
+  // This is the earliest this can be called because it depends on the shell being created.
+  BOOL performedCallback = [_engine performImplicitEngineCallback];
+
+  // TODO(vashworth): Deprecate, see https://github.com/flutter/flutter/issues/176424
+  if ([FlutterSharedApplication.application.delegate
+          respondsToSelector:@selector(pluginRegistrant)]) {
+    NSObject<FlutterPluginRegistrant>* pluginRegistrant =
+        [FlutterSharedApplication.application.delegate performSelector:@selector(pluginRegistrant)];
+    [pluginRegistrant registerWithRegistry:self];
+    performedCallback = YES;
+  }
+  // When migrated to scenes, the FlutterViewController from the storyboard is initialized after the
+  // application launch events. Therefore, plugins may not be registered yet since they're expected
+  // to be registered during the implicit engine callbacks. As a workaround, send the app launch
+  // events after the application callbacks.
+  if (self.awokenFromNib && performedCallback && FlutterSharedApplication.hasSceneDelegate &&
+      [appDelegate isKindOfClass:[FlutterAppDelegate class]]) {
+    id applicationLifeCycleDelegate = ((FlutterAppDelegate*)appDelegate).lifeCycleDelegate;
+    [applicationLifeCycleDelegate
+        sceneFallbackWillFinishLaunchingApplication:FlutterSharedApplication.application];
+    [applicationLifeCycleDelegate
+        sceneFallbackDidFinishLaunchingApplication:FlutterSharedApplication.application];
+  }
+
   _engineNeedsLaunch = YES;
   _ongoingTouches = [[NSMutableSet alloc] init];
 
   // TODO(cbracken): https://github.com/flutter/flutter/issues/157140
   // Eliminate method calls in initializers and dealloc.
-  [self loadDefaultSplashScreenView];
+  [self.splashScreenManager loadDefaultSplashScreenView];
   [self performCommonViewControllerInitialization];
 }
 
@@ -303,6 +357,12 @@ typedef struct MouseState {
   _orientationPreferences = UIInterfaceOrientationMaskAll;
   _statusBarStyle = UIStatusBarStyleDefault;
 
+  _accessibilityFeatures = [[FlutterAccessibilityFeatures alloc] init];
+  _displayLinkManager = FlutterDisplayLinkManager.shared;
+  _keyboardInsetManager =
+      [[FlutterKeyboardInsetManager alloc] initWithDelegate:self
+                                         displayLinkManager:_displayLinkManager];
+
   // TODO(cbracken): https://github.com/flutter/flutter/issues/157140
   // Eliminate method calls in initializers and dealloc.
   [self setUpNotificationCenterObservers];
@@ -320,15 +380,11 @@ typedef struct MouseState {
                  name:@(flutter::kOverlayStyleUpdateNotificationName)
                object:nil];
 
-#if APPLICATION_EXTENSION_API_ONLY
-  if (@available(iOS 13.0, *)) {
-    [self setUpSceneLifecycleNotifications:center];
-  } else {
+  if (FlutterSharedApplication.isAvailable) {
     [self setUpApplicationLifecycleNotifications:center];
+  } else {
+    [self setUpSceneLifecycleNotifications:center];
   }
-#else
-  [self setUpApplicationLifecycleNotifications:center];
-#endif
 
   [center addObserver:self
              selector:@selector(keyboardWillChangeFrame:)
@@ -345,45 +401,10 @@ typedef struct MouseState {
                  name:UIKeyboardWillHideNotification
                object:nil];
 
-  [center addObserver:self
-             selector:@selector(onAccessibilityStatusChanged:)
-                 name:UIAccessibilityVoiceOverStatusDidChangeNotification
-               object:nil];
-
-  [center addObserver:self
-             selector:@selector(onAccessibilityStatusChanged:)
-                 name:UIAccessibilitySwitchControlStatusDidChangeNotification
-               object:nil];
-
-  [center addObserver:self
-             selector:@selector(onAccessibilityStatusChanged:)
-                 name:UIAccessibilitySpeakScreenStatusDidChangeNotification
-               object:nil];
-
-  [center addObserver:self
-             selector:@selector(onAccessibilityStatusChanged:)
-                 name:UIAccessibilityInvertColorsStatusDidChangeNotification
-               object:nil];
-
-  [center addObserver:self
-             selector:@selector(onAccessibilityStatusChanged:)
-                 name:UIAccessibilityReduceMotionStatusDidChangeNotification
-               object:nil];
-
-  [center addObserver:self
-             selector:@selector(onAccessibilityStatusChanged:)
-                 name:UIAccessibilityBoldTextStatusDidChangeNotification
-               object:nil];
-
-  [center addObserver:self
-             selector:@selector(onAccessibilityStatusChanged:)
-                 name:UIAccessibilityDarkerSystemColorsStatusDidChangeNotification
-               object:nil];
-
-  if (@available(iOS 13.0, *)) {
+  for (NSString* notification in [self.accessibilityFeatures observedNotificationNames]) {
     [center addObserver:self
                selector:@selector(onAccessibilityStatusChanged:)
-                   name:UIAccessibilityOnOffSwitchLabelsDidChangeNotification
+                   name:notification
                  object:nil];
   }
 
@@ -479,11 +500,7 @@ static UIView* GetViewOrPlaceholder(UIView* existing_view) {
   auto placeholder = [[UIView alloc] init];
 
   placeholder.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-  if (@available(iOS 13.0, *)) {
-    placeholder.backgroundColor = UIColor.systemBackgroundColor;
-  } else {
-    placeholder.backgroundColor = UIColor.whiteColor;
-  }
+  placeholder.backgroundColor = UIColor.systemBackgroundColor;
   placeholder.autoresizesSubviews = YES;
 
   // Only add the label when we know we have failed to enable tracing (and it was necessary).
@@ -522,13 +539,22 @@ static UIView* GetViewOrPlaceholder(UIView* existing_view) {
   scrollView.contentSize = CGSizeMake(kScrollViewContentSize, kScrollViewContentSize);
   // This is an arbitrary offset that is not CGPointZero.
   scrollView.contentOffset = CGPointMake(kScrollViewContentSize, kScrollViewContentSize);
+  // This scroll-to-top helper UIScrollView has a non-zero contentOffset and draws nothing itself.
+  // On iOS 26+, UIScrollView automatically applies a scroll edge effect (blur/tint) when its
+  // contentOffset is non-zero, which would otherwise render over the Flutter canvas.
+  if (@available(iOS 26.0, *)) {
+    scrollView.topEdgeEffect.hidden = YES;
+    scrollView.bottomEdgeEffect.hidden = YES;
+    scrollView.leftEdgeEffect.hidden = YES;
+    scrollView.rightEdgeEffect.hidden = YES;
+  }
 
   [self.view addSubview:scrollView];
   self.scrollView = scrollView;
 }
 
 - (flutter::PointerData)generatePointerDataForFake {
-  flutter::PointerData pointer_data;
+  flutter::PointerData pointer_data{};
   pointer_data.Clear();
   pointer_data.kind = flutter::PointerData::DeviceKind::kTouch;
   // `UITouch.timestamp` is defined as seconds since system startup. Synthesized events can get this
@@ -538,29 +564,13 @@ static UIView* GetViewOrPlaceholder(UIView* existing_view) {
   return pointer_data;
 }
 
-static void SendFakeTouchEvent(UIScreen* screen,
-                               FlutterEngine* engine,
-                               CGPoint location,
-                               flutter::PointerData::Change change) {
-  const CGFloat scale = screen.scale;
-  flutter::PointerData pointer_data = [[engine viewController] generatePointerDataForFake];
-  pointer_data.physical_x = location.x * scale;
-  pointer_data.physical_y = location.y * scale;
-  auto packet = std::make_unique<flutter::PointerDataPacket>(/*count=*/1);
-  pointer_data.change = change;
-  packet->SetPointerData(0, pointer_data);
-  [engine dispatchPointerDataPacket:std::move(packet)];
-}
-
 - (BOOL)scrollViewShouldScrollToTop:(UIScrollView*)scrollView {
   if (!self.engine) {
     return NO;
   }
-  CGPoint statusBarPoint = CGPointZero;
-  UIScreen* screen = self.flutterScreenIfViewLoaded;
-  if (screen) {
-    SendFakeTouchEvent(screen, self.engine, statusBarPoint, flutter::PointerData::Change::kDown);
-    SendFakeTouchEvent(screen, self.engine, statusBarPoint, flutter::PointerData::Change::kUp);
+  if (self.isViewLoaded) {
+    // Status bar taps before the UI is visible should be ignored.
+    [self.engine onStatusBarTap];
   }
   return NO;
 }
@@ -568,21 +578,20 @@ static void SendFakeTouchEvent(UIScreen* screen,
 #pragma mark - Managing launch views
 
 - (void)installSplashScreenViewIfNecessary {
-  // Show the launch screen view again on top of the FlutterView if available.
-  // This launch screen view will be removed once the first Flutter frame is rendered.
+  // The splash screen is automatically loaded during initialization (if configured), but should
+  // only be shown during the cold start of the application when we're the root view controller.
+  //
+  // If we are being presented modally or pushed onto a navigation controller later,
+  // remove the splash screen immediately to avoid a jarring visual transition.
   if (self.splashScreenView && (self.isBeingPresented || self.isMovingToParentViewController)) {
+    // Explicitly remove from superview to bypass the fade-out animation.
     [self.splashScreenView removeFromSuperview];
     self.splashScreenView = nil;
     return;
   }
 
-  // Use the property getter to initialize the default value.
-  UIView* splashScreenView = self.splashScreenView;
-  if (splashScreenView == nil) {
-    return;
-  }
-  splashScreenView.frame = self.view.bounds;
-  [self.view addSubview:splashScreenView];
+  // Cold start. Install the splash screen. It will removed in onFirstFrameRendered.
+  [self.splashScreenManager installSplashScreenViewAsSubviewOf:self.view];
 }
 
 + (BOOL)automaticallyNotifiesObserversOfDisplayingFlutterUI {
@@ -610,27 +619,10 @@ static void SendFakeTouchEvent(UIScreen* screen,
   }
 }
 
-- (void)removeSplashScreenWithCompletion:(dispatch_block_t _Nullable)onComplete {
-  NSAssert(self.splashScreenView, @"The splash screen view must not be nil");
-  UIView* splashScreen = self.splashScreenView;
-  // setSplashScreenView calls this method. Assign directly to ivar to avoid an infinite loop.
-  _splashScreenView = nil;
-  [UIView animateWithDuration:0.2
-      animations:^{
-        splashScreen.alpha = 0;
-      }
-      completion:^(BOOL finished) {
-        [splashScreen removeFromSuperview];
-        if (onComplete) {
-          onComplete();
-        }
-      }];
-}
-
 - (void)onFirstFrameRendered {
   if (self.splashScreenView) {
     __weak FlutterViewController* weakSelf = self;
-    [self removeSplashScreenWithCompletion:^{
+    [self.splashScreenManager removeSplashScreenWithCompletion:^{
       [weakSelf callViewRenderedCallback];
     }];
   } else {
@@ -657,70 +649,90 @@ static void SendFakeTouchEvent(UIScreen* screen,
 }
 
 - (BOOL)loadDefaultSplashScreenView {
-  NSString* launchscreenName =
-      [[[NSBundle mainBundle] infoDictionary] objectForKey:@"UILaunchStoryboardName"];
-  if (launchscreenName == nil) {
-    return NO;
-  }
-  UIView* splashView = [self splashScreenFromStoryboard:launchscreenName];
-  if (!splashView) {
-    splashView = [self splashScreenFromXib:launchscreenName];
-  }
-  if (!splashView) {
-    return NO;
-  }
-  self.splashScreenView = splashView;
-  return YES;
+  return [self.splashScreenManager loadDefaultSplashScreenView];
 }
 
-- (UIView*)splashScreenFromStoryboard:(NSString*)name {
-  UIStoryboard* storyboard = nil;
-  @try {
-    storyboard = [UIStoryboard storyboardWithName:name bundle:nil];
-  } @catch (NSException* exception) {
-    return nil;
-  }
-  if (storyboard) {
-    UIViewController* splashScreenViewController = [storyboard instantiateInitialViewController];
-    return splashScreenViewController.view;
-  }
-  return nil;
-}
-
-- (UIView*)splashScreenFromXib:(NSString*)name {
-  NSArray* objects = nil;
-  @try {
-    objects = [[NSBundle mainBundle] loadNibNamed:name owner:self options:nil];
-  } @catch (NSException* exception) {
-    return nil;
-  }
-  if ([objects count] != 0) {
-    UIView* view = [objects objectAtIndex:0];
-    return view;
-  }
-  return nil;
+- (UIView*)splashScreenView {
+  return self.splashScreenManager.splashScreenView;
 }
 
 - (void)setSplashScreenView:(UIView*)view {
-  if (view == _splashScreenView) {
-    return;
-  }
-
-  // Special case: user wants to remove the splash screen view.
-  if (!view) {
-    if (_splashScreenView) {
-      [self removeSplashScreenWithCompletion:nil];
-    }
-    return;
-  }
-
-  _splashScreenView = view;
-  _splashScreenView.autoresizingMask =
-      UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+  self.splashScreenManager.splashScreenView = view;
 }
 
 - (void)setFlutterViewDidRenderCallback:(void (^)(void))callback {
   _flutterViewRenderedCallback = callback;
+}
+
+- (UISceneActivationState)activationState {
+  return self.flutterWindowSceneIfViewLoaded.activationState;
+}
+
+- (BOOL)stateIsActive {
+  // [UIApplication sharedApplication API is not available for app extension.
+  UIApplication* flutterApplication = FlutterSharedApplication.application;
+
+  if (flutterApplication) {
+    return [self isApplicationStateMatching:UIApplicationStateActive
+                            withApplication:flutterApplication];
+  }
+  return [self isSceneStateMatching:UISceneActivationStateForegroundActive];
+}
+
+- (BOOL)stateIsForeground {
+  // [UIApplication sharedApplication API is not available for app extension.
+  UIApplication* flutterApplication = FlutterSharedApplication.application;
+
+  if (flutterApplication) {
+    return [self isApplicationStateMatching:UIApplicationStateActive
+                            withApplication:flutterApplication] ||
+           [self isApplicationStateMatching:UIApplicationStateInactive
+                            withApplication:flutterApplication];
+  }
+  return [self isSceneStateMatching:UISceneActivationStateForegroundActive] ||
+         [self isSceneStateMatching:UISceneActivationStateForegroundInactive];
+}
+
+- (BOOL)stateIsBackground {
+  // [UIApplication sharedApplication API is not available for app extension.
+  UIApplication* flutterApplication = FlutterSharedApplication.application;
+
+  if (flutterApplication) {
+    return [self isApplicationStateMatching:UIApplicationStateBackground
+                            withApplication:flutterApplication];
+  }
+  return [self isSceneStateMatching:UISceneActivationStateBackground];
+}
+
+- (BOOL)shouldHandleSceneNotification:(NSNotification*)notification API_AVAILABLE(ios(13.0)) {
+  if (notification.object == nil) {
+    return YES;
+  }
+  UIWindowScene* scene = self.flutterWindowSceneIfViewLoaded;
+  if (scene == nil) {
+    return YES;
+  }
+  return notification.object == scene;
+}
+
+- (BOOL)isApplicationStateMatching:(UIApplicationState)match
+                   withApplication:(UIApplication*)application {
+  switch (application.applicationState) {
+    case UIApplicationStateActive:
+    case UIApplicationStateInactive:
+    case UIApplicationStateBackground:
+      return application.applicationState == match;
+  }
+}
+
+- (BOOL)isSceneStateMatching:(UISceneActivationState)match API_AVAILABLE(ios(13.0)) {
+  switch (self.activationState) {
+    case UISceneActivationStateForegroundActive:
+    case UISceneActivationStateUnattached:
+    case UISceneActivationStateForegroundInactive:
+    case UISceneActivationStateBackground:
+      return self.activationState == match;
+  }
 }
 
 #pragma mark - Surface creation and teardown updates
@@ -745,6 +757,18 @@ static void SendFakeTouchEvent(UIScreen* screen,
   }
 }
 
+// Creates the surface if the viewport is sized.
+//
+// Callers must guarantee GPU access is permitted since UIApplication reports
+// UIApplicationStateBackground while willEnterForeground is delivered, so the application state
+// can't be enforced here.
+- (void)createSurfaceIfReady {
+  if (!self.engine || !_viewportMetrics.physical_width) {
+    return;
+  }
+  [self surfaceUpdated:YES];
+}
+
 #pragma mark - UIViewController lifecycle notifications
 
 - (void)viewDidLoad {
@@ -760,9 +784,6 @@ static void SendFakeTouchEvent(UIScreen* screen,
 
   // Register internal plugins.
   [self addInternalPlugins];
-
-  // Create a vsync client to correct delivery frame rate of touch events if needed.
-  [self createTouchRateCorrectionVSyncClientIfNeeded];
 
   if (@available(iOS 13.4, *)) {
     _hoverGestureRecognizer =
@@ -834,9 +855,7 @@ static void SendFakeTouchEvent(UIScreen* screen,
 
     // Only recreate surface on subsequent appearances when viewport metrics are known.
     // First time surface creation is done on viewDidLayoutSubviews.
-    if (_viewportMetrics.physical_width) {
-      [self surfaceUpdated:YES];
-    }
+    [self createSurfaceIfReady];
     [self.engine.lifecycleChannel sendMessage:@"AppLifecycleState.inactive"];
     [self.engine.restorationPlugin markRestorationComplete];
   }
@@ -849,16 +868,8 @@ static void SendFakeTouchEvent(UIScreen* screen,
   if (self.engine.viewController == self) {
     [self onUserSettingsChanged:nil];
     [self onAccessibilityStatusChanged:nil];
-    BOOL stateIsActive = YES;
-#if APPLICATION_EXTENSION_API_ONLY
-    if (@available(iOS 13.0, *)) {
-      stateIsActive = self.flutterWindowSceneIfViewLoaded.activationState ==
-                      UISceneActivationStateForegroundActive;
-    }
-#else
-    stateIsActive = UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
-#endif
-    if (stateIsActive) {
+
+    if (self.stateIsActive) {
       [self.engine.lifecycleChannel sendMessage:@"AppLifecycleState.resumed"];
     }
   }
@@ -876,8 +887,7 @@ static void SendFakeTouchEvent(UIScreen* screen,
 - (void)viewDidDisappear:(BOOL)animated {
   TRACE_EVENT0("flutter", "viewDidDisappear");
   if (self.engine.viewController == self) {
-    [self invalidateKeyboardAnimationVSyncClient];
-    [self ensureViewportMetricsIsCorrect];
+    [self.keyboardInsetManager hideKeyboardImmediately];
     [self surfaceUpdated:NO];
     [self.engine.lifecycleChannel sendMessage:@"AppLifecycleState.paused"];
     [self flushOngoingTouches];
@@ -966,8 +976,7 @@ static void SendFakeTouchEvent(UIScreen* screen,
   [self removeInternalPlugins];
   [self deregisterNotifications];
 
-  [self invalidateKeyboardAnimationVSyncClient];
-  [self invalidateTouchRateCorrectionVSyncClient];
+  [self.keyboardInsetManager invalidate];
 
   // TODO(cbracken): https://github.com/flutter/flutter/issues/156222
   // Ensure all delegates are weak and remove this.
@@ -1008,25 +1017,40 @@ static void SendFakeTouchEvent(UIScreen* screen,
 #pragma mark - Scene lifecycle notifications
 
 - (void)sceneBecameActive:(NSNotification*)notification API_AVAILABLE(ios(13.0)) {
+  if (![self shouldHandleSceneNotification:notification]) {
+    return;
+  }
   TRACE_EVENT0("flutter", "sceneBecameActive");
   [self appOrSceneBecameActive];
 }
 
 - (void)sceneWillResignActive:(NSNotification*)notification API_AVAILABLE(ios(13.0)) {
+  if (![self shouldHandleSceneNotification:notification]) {
+    return;
+  }
   TRACE_EVENT0("flutter", "sceneWillResignActive");
   [self appOrSceneWillResignActive];
 }
 
 - (void)sceneWillDisconnect:(NSNotification*)notification API_AVAILABLE(ios(13.0)) {
+  if (![self shouldHandleSceneNotification:notification]) {
+    return;
+  }
   [self appOrSceneWillTerminate];
 }
 
 - (void)sceneDidEnterBackground:(NSNotification*)notification API_AVAILABLE(ios(13.0)) {
+  if (![self shouldHandleSceneNotification:notification]) {
+    return;
+  }
   TRACE_EVENT0("flutter", "sceneDidEnterBackground");
   [self appOrSceneDidEnterBackground];
 }
 
 - (void)sceneWillEnterForeground:(NSNotification*)notification API_AVAILABLE(ios(13.0)) {
+  if (![self shouldHandleSceneNotification:notification]) {
+    return;
+  }
   TRACE_EVENT0("flutter", "sceneWillEnterForeground");
   [self appOrSceneWillEnterForeground];
 }
@@ -1034,10 +1058,7 @@ static void SendFakeTouchEvent(UIScreen* screen,
 #pragma mark - Lifecycle shared
 
 - (void)appOrSceneBecameActive {
-  self.isKeyboardInOrTransitioningFromBackground = NO;
-  if (_viewportMetrics.physical_width) {
-    [self surfaceUpdated:YES];
-  }
+  self.keyboardInsetManager.isKeyboardInOrTransitioningFromBackground = NO;
   [self performSelector:@selector(goToApplicationLifecycle:)
              withObject:@"AppLifecycleState.resumed"
              afterDelay:0.0f];
@@ -1056,12 +1077,13 @@ static void SendFakeTouchEvent(UIScreen* screen,
 }
 
 - (void)appOrSceneDidEnterBackground {
-  self.isKeyboardInOrTransitioningFromBackground = YES;
+  self.keyboardInsetManager.isKeyboardInOrTransitioningFromBackground = YES;
   [self surfaceUpdated:NO];
   [self goToApplicationLifecycle:@"AppLifecycleState.paused"];
 }
 
 - (void)appOrSceneWillEnterForeground {
+  [self createSurfaceIfReady];
   [self goToApplicationLifecycle:@"AppLifecycleState.inactive"];
 }
 
@@ -1153,9 +1175,6 @@ static flutter::PointerData::DeviceKind DeviceKindFromTouchType(UITouch* touch) 
     }
   }
 
-  // Activate or pause the correction of delivery frame rate of touch events.
-  [self triggerTouchRateCorrectionIfNeeded:touches];
-
   const CGFloat scale = self.flutterScreenIfViewLoaded.scale;
   auto packet =
       std::make_unique<flutter::PointerDataPacket>(touches.count + touches_to_remove_count);
@@ -1165,7 +1184,7 @@ static flutter::PointerData::DeviceKind DeviceKindFromTouchType(UITouch* touch) 
   for (UITouch* touch in touches) {
     CGPoint windowCoordinates = [touch locationInView:self.view];
 
-    flutter::PointerData pointer_data;
+    flutter::PointerData pointer_data{};
     pointer_data.Clear();
 
     constexpr int kMicrosecondsPerSecond = 1000 * 1000;
@@ -1303,58 +1322,10 @@ static flutter::PointerData::DeviceKind DeviceKindFromTouchType(UITouch* touch) 
   [self dispatchTouches:touches pointerDataChangeOverride:&cancel event:nullptr];
 }
 
-#pragma mark - Touch events rate correction
-
-- (void)createTouchRateCorrectionVSyncClientIfNeeded {
-  if (_touchRateCorrectionVSyncClient != nil) {
-    return;
-  }
-
-  double displayRefreshRate = DisplayLinkManager.displayRefreshRate;
-  const double epsilon = 0.1;
-  if (displayRefreshRate < 60.0 + epsilon) {  // displayRefreshRate <= 60.0
-
-    // If current device's max frame rate is not larger than 60HZ, the delivery rate of touch events
-    // is the same with render vsync rate. So it is unnecessary to create
-    // _touchRateCorrectionVSyncClient to correct touch callback's rate.
-    return;
-  }
-
-  auto callback = [](std::unique_ptr<flutter::FrameTimingsRecorder> recorder) {
-    // Do nothing in this block. Just trigger system to callback touch events with correct rate.
-  };
-  _touchRateCorrectionVSyncClient =
-      [[VSyncClient alloc] initWithTaskRunner:self.engine.platformTaskRunner callback:callback];
-  _touchRateCorrectionVSyncClient.allowPauseAfterVsync = NO;
-}
-
-- (void)triggerTouchRateCorrectionIfNeeded:(NSSet*)touches {
-  if (_touchRateCorrectionVSyncClient == nil) {
-    // If the _touchRateCorrectionVSyncClient is not created, means current devices doesn't
-    // need to correct the touch rate. So just return.
-    return;
-  }
-
-  // As long as there is a touch's phase is UITouchPhaseBegan or UITouchPhaseMoved,
-  // activate the correction. Otherwise pause the correction.
-  BOOL isUserInteracting = NO;
-  for (UITouch* touch in touches) {
-    if (touch.phase == UITouchPhaseBegan || touch.phase == UITouchPhaseMoved) {
-      isUserInteracting = YES;
-      break;
-    }
-  }
-
-  if (isUserInteracting && self.engine.viewController == self) {
-    [_touchRateCorrectionVSyncClient await];
-  } else {
-    [_touchRateCorrectionVSyncClient pause];
-  }
-}
-
-- (void)invalidateTouchRateCorrectionVSyncClient {
-  [_touchRateCorrectionVSyncClient invalidate];
-  _touchRateCorrectionVSyncClient = nil;
+- (BOOL)platformViewShouldAcceptTouchAtTouchBeganLocation:(CGPoint)location {
+  flutter::PointData point{location.x, location.y};
+  return [self.engine platformViewShouldAcceptTouchAtTouchBeganLocation:point
+                                                                 viewId:self.viewIdentifier];
 }
 
 #pragma mark - Handle view resizing
@@ -1380,43 +1351,115 @@ static flutter::PointerData::DeviceKind DeviceKindFromTouchType(UITouch* touch) 
   bool firstViewBoundsUpdate = !_viewportMetrics.physical_width;
   _viewportMetrics.device_pixel_ratio = scale;
   [self setViewportMetricsSize];
+  [self checkAndUpdateAutoResizeConstraints];
   [self setViewportMetricsPaddings];
   [self updateViewportMetricsIfNeeded];
+  [self updateEngineDisplays];
 
-  // There is no guarantee that UIKit will layout subviews when the application/scene is active.
-  // Creating the surface when inactive will cause GPU accesses from the background. Only wait for
-  // the first frame to render when the application/scene is actually active.
-  bool applicationOrSceneIsActive = YES;
-#if APPLICATION_EXTENSION_API_ONLY
-  if (@available(iOS 13.0, *)) {
-    applicationOrSceneIsActive = self.flutterWindowSceneIfViewLoaded.activationState ==
-                                 UISceneActivationStateForegroundActive;
-  }
-#else
-  applicationOrSceneIsActive =
-      [UIApplication sharedApplication].applicationState == UIApplicationStateActive;
-#endif
-
+  // There is no guarantee that UIKit will layout subviews when the application/scene is in the
+  // foreground. Creating the surface when backgrounded will cause app termination, so in that
+  // scenario, skip it here, and leave surface creation to appOrSceneWillEnterForeground.
   // This must run after updateViewportMetrics so that the surface creation tasks are queued after
   // the viewport metrics update tasks.
-  if (firstViewBoundsUpdate && applicationOrSceneIsActive && self.engine) {
-    [self surfaceUpdated:YES];
-#if FLUTTER_RUNTIME_MODE == FLUTTER_RUNTIME_MODE_DEBUG
-    NSTimeInterval timeout = 0.2;
-#else
-    NSTimeInterval timeout = 0.1;
-#endif
-    [self.engine
-        waitForFirstFrameSync:timeout
-                     callback:^(BOOL didTimeout) {
-                       if (didTimeout) {
-                         FML_LOG(INFO)
-                             << "Timeout waiting for the first frame to render. This may happen in "
-                                "unoptimized builds. If this is a release build, you should load a "
-                                "less complex frame to avoid the timeout.";
-                       }
-                     }];
+  if (firstViewBoundsUpdate && self.stateIsForeground) {
+    [self createSurfaceIfReady];
   }
+}
+
+// Asks the engine to send updated display information to the framework, e.g. when the view is first
+// placed in a window, or is resized because it moved between the inner and outer displays of a
+// device with multiple built-in displays. If the view moves between displays without changing size
+// (e.g. a fixed-size view in an add-to-app host), it may not be laid out again, so
+// `-[FlutterPluginSceneLifeCycleDelegate windowScene:didUpdateEffectiveGeometry:]` also updates the
+// displays. The engine skips the update if the display information has not changed.
+- (void)updateEngineDisplays {
+  if (self.engine.viewController != self) {
+    return;
+  }
+  [self.engine updateDisplays];
+}
+
+- (BOOL)isAutoResizable {
+  return self.flutterView.autoResizable;
+}
+
+- (void)setAutoResizable:(BOOL)value {
+  self.flutterView.autoResizable = value;
+  self.flutterView.contentMode = UIViewContentModeCenter;
+}
+
+- (void)checkAndUpdateAutoResizeConstraints {
+  if (!self.isAutoResizable) {
+    return;
+  }
+
+  [self updateAutoResizeConstraints];
+}
+
+/**
+ * Updates the FlutterAutoResizeLayoutConstraints based on the view's
+ * current frame.
+ *
+ * This method is invoked during viewDidLayoutSubviews, at which point the
+ * view has completed its subview layout and applied any existing Auto Layout
+ * constraints.
+ *
+ * Initially, the view's frame is used to determine the maximum size allowed
+ * by the native layout system. This size is then used to establish the viewport
+ * constraints for the Flutter engine.
+ *
+ * A critical consideration is that this initial frame-based sizing is only
+ * applicable if FlutterAutoResizeLayoutConstraints have not yet been applied
+ * by Flutter. Once Flutter applies its own FlutterAutoResizeLayoutConstraints,
+ * these constraints will subsequently dictate the view's frame.
+ *
+ * This interaction imposes a limitation: native layout constraints that are
+ * updated after Flutter has applied its auto-resize constraints may not
+ * function as expected or properly influence the FlutterView's size.
+ */
+- (void)updateAutoResizeConstraints {
+  BOOL hasBeenAutoResized = NO;
+  for (NSLayoutConstraint* constraint in self.view.constraints) {
+    if ([constraint isKindOfClass:[FlutterAutoResizeLayoutConstraint class]]) {
+      hasBeenAutoResized = YES;
+      break;
+    }
+  }
+  if (!hasBeenAutoResized) {
+    self.sizeBeforeAutoResized = self.view.frame.size;
+  }
+
+  CGFloat maxWidth = self.sizeBeforeAutoResized.width;
+  CGFloat maxHeight = self.sizeBeforeAutoResized.height;
+  CGFloat minWidth = self.sizeBeforeAutoResized.width;
+  CGFloat minHeight = self.sizeBeforeAutoResized.height;
+
+  // maxWidth or maxHeight may be 0 when the width/height are ambiguous, eg. for
+  // unsized widgets
+  if (maxWidth == 0) {
+    maxWidth = CGFLOAT_MAX;
+    [FlutterLogger
+        logWarning:
+            @"Warning: The outermost widget in the autoresizable Flutter view is unsized or has "
+            @"ambiguous dimensions, causing the host native view's width to be 0. The autoresizing "
+            @"logic is setting the viewport constraint to unbounded DBL_MAX to prevent "
+            @"rendering failure. Please ensure your top-level Flutter widget has explicit "
+            @"constraints (e.g., using SizedBox or Container)."];
+  }
+  if (maxHeight == 0) {
+    maxHeight = CGFLOAT_MAX;
+    [FlutterLogger
+        logWarning:
+            @"Warning: The outermost widget in the autoresizable Flutter view is unsized or has "
+            @"ambiguous dimensions, causing the host native view's width to be 0. The autoresizing "
+            @"logic is setting the viewport constraint to unbounded DBL_MAX to prevent "
+            @"rendering failure. Please ensure your top-level Flutter widget has explicit "
+            @"constraints (e.g., using SizedBox or Container)."];
+  }
+  _viewportMetrics.physical_min_width_constraint = minWidth * _viewportMetrics.device_pixel_ratio;
+  _viewportMetrics.physical_max_width_constraint = maxWidth * _viewportMetrics.device_pixel_ratio;
+  _viewportMetrics.physical_min_height_constraint = minHeight * _viewportMetrics.device_pixel_ratio;
+  _viewportMetrics.physical_max_height_constraint = maxHeight * _viewportMetrics.device_pixel_ratio;
 }
 
 - (void)viewSafeAreaInsetsDidChange {
@@ -1435,6 +1478,46 @@ static flutter::PointerData::DeviceKind DeviceKindFromTouchType(UITouch* touch) 
   CGFloat scale = screen.scale;
   _viewportMetrics.physical_width = self.view.bounds.size.width * scale;
   _viewportMetrics.physical_height = self.view.bounds.size.height * scale;
+  // TODO(louisehsu): update for https://github.com/flutter/flutter/issues/169147
+  _viewportMetrics.physical_min_width_constraint = _viewportMetrics.physical_width;
+  _viewportMetrics.physical_max_width_constraint = _viewportMetrics.physical_width;
+  _viewportMetrics.physical_min_height_constraint = _viewportMetrics.physical_height;
+  _viewportMetrics.physical_max_height_constraint = _viewportMetrics.physical_height;
+}
+
+// Corrects the top safe area inset for the iOS 26.0/26.0.1 status bar behavior regression.
+//
+// Prior to iOS 26, hiding the status bar shrank safeAreaInsets.top accordingly. On iOS
+// 26.0 and 26.0.1, UIKit keeps safeAreaInsets.top at its pre-hiding value instead, so
+// Flutter would report padding for a bar that is no longer on screen. UIKit resumes
+// updating safeAreaInsets.top correctly starting with iOS 26.1, so this correction is only
+// applied on 26.0.x; see the call site in setViewportMetricsPaddings.
+//
+// The correction only applies where the status bar is the sole contributor to the top
+// inset. On notch/Dynamic Island devices the inset is driven by the physical cutout and
+// exceeds the status bar height, so it is left untouched. Rather than guessing from a
+// hardcoded height, that is detected by comparing the window's inset against the live
+// status bar height while the bar is still visible, and remembering the result.
+//
+// See: https://github.com/flutter/flutter/issues/175520
+- (CGFloat)topPaddingCorrected:(CGFloat)topPadding API_AVAILABLE(ios(26.0)) {
+  UIWindow* window = self.view.window;
+  UIStatusBarManager* statusBarManager = window.windowScene.statusBarManager;
+  if (!statusBarManager) {
+    // Not in a window hierarchy (or no scene yet); nothing reliable to correct against.
+    return topPadding;
+  }
+  if (!statusBarManager.statusBarHidden) {
+    // The bar is visible, so the inset is current. Record how much of it the status bar
+    // accounts for, to be subtracted once the bar hides. A window inset larger than the
+    // status bar means something else (a notch) dominates it, so there is nothing to
+    // subtract later.
+    CGFloat statusBarHeight = statusBarManager.statusBarFrame.size.height;
+    self.statusBarInset =
+        (statusBarHeight > 0 && window.safeAreaInsets.top <= statusBarHeight) ? statusBarHeight : 0;
+    return topPadding;
+  }
+  return MAX(0.0, topPadding - self.statusBarInset);
 }
 
 // Set _viewportMetrics physical paddings.
@@ -1447,7 +1530,13 @@ static flutter::PointerData::DeviceKind DeviceKindFromTouchType(UITouch* touch) 
   }
 
   CGFloat scale = screen.scale;
-  _viewportMetrics.physical_padding_top = self.view.safeAreaInsets.top * scale;
+  CGFloat topPadding = self.view.safeAreaInsets.top;
+  if (@available(iOS 26.1, *)) {
+    // UIKit updates safeAreaInsets correctly. No-op.
+  } else if (@available(iOS 26.0, *)) {
+    topPadding = [self topPaddingCorrected:topPadding];
+  }
+  _viewportMetrics.physical_padding_top = topPadding * scale;
   _viewportMetrics.physical_padding_left = self.view.safeAreaInsets.left * scale;
   _viewportMetrics.physical_padding_right = self.view.safeAreaInsets.right * scale;
   _viewportMetrics.physical_padding_bottom = self.view.safeAreaInsets.bottom * scale;
@@ -1460,7 +1549,7 @@ static flutter::PointerData::DeviceKind DeviceKindFromTouchType(UITouch* touch) 
   // undocked/floating to docked, this notification is triggered. This notification also happens
   // when Minimized/Expanded Shortcuts bar is dropped after dragging (the keyboard's end frame will
   // be CGRectZero).
-  [self handleKeyboardNotification:notification];
+  [self.keyboardInsetManager handleKeyboardNotification:notification];
 }
 
 - (void)keyboardWillChangeFrame:(NSNotification*)notification {
@@ -1468,372 +1557,14 @@ static flutter::PointerData::DeviceKind DeviceKindFromTouchType(UITouch* touch) 
   // Sometimes when the keyboard is being hidden or undocked, this notification's keyboard's end
   // frame is not yet entirely out of screen, which is why we also use
   // UIKeyboardWillHideNotification.
-  [self handleKeyboardNotification:notification];
+  [self.keyboardInsetManager handleKeyboardNotification:notification];
 }
 
 - (void)keyboardWillBeHidden:(NSNotification*)notification {
   // When keyboard is hidden or undocked, this notification will be triggered.
   // This notification might not occur when the keyboard is changed from docked to floating, which
   // is why we also use UIKeyboardWillChangeFrameNotification.
-  [self handleKeyboardNotification:notification];
-}
-
-- (void)handleKeyboardNotification:(NSNotification*)notification {
-  // See https://flutter.dev/go/ios-keyboard-calculating-inset for more details
-  // on why notifications are used and how things are calculated.
-  if ([self shouldIgnoreKeyboardNotification:notification]) {
-    return;
-  }
-
-  NSDictionary* info = notification.userInfo;
-  CGRect beginKeyboardFrame = [info[UIKeyboardFrameBeginUserInfoKey] CGRectValue];
-  CGRect keyboardFrame = [info[UIKeyboardFrameEndUserInfoKey] CGRectValue];
-  FlutterKeyboardMode keyboardMode = [self calculateKeyboardAttachMode:notification];
-  CGFloat calculatedInset = [self calculateKeyboardInset:keyboardFrame keyboardMode:keyboardMode];
-
-  // Avoid double triggering startKeyBoardAnimation.
-  if (self.targetViewInsetBottom == calculatedInset) {
-    return;
-  }
-
-  self.targetViewInsetBottom = calculatedInset;
-  NSTimeInterval duration = [info[UIKeyboardAnimationDurationUserInfoKey] doubleValue];
-
-  // Flag for simultaneous compounding animation calls.
-  // This captures animation calls made while the keyboard animation is currently animating. If the
-  // new animation is in the same direction as the current animation, this flag lets the current
-  // animation continue with an updated targetViewInsetBottom instead of starting a new keyboard
-  // animation. This allows for smoother keyboard animation interpolation.
-  BOOL keyboardWillShow = beginKeyboardFrame.origin.y > keyboardFrame.origin.y;
-  BOOL keyboardAnimationIsCompounding =
-      self.keyboardAnimationIsShowing == keyboardWillShow && _keyboardAnimationVSyncClient != nil;
-
-  // Mark keyboard as showing or hiding.
-  self.keyboardAnimationIsShowing = keyboardWillShow;
-
-  if (!keyboardAnimationIsCompounding) {
-    [self startKeyBoardAnimation:duration];
-  } else if (self.keyboardSpringAnimation) {
-    self.keyboardSpringAnimation.toValue = self.targetViewInsetBottom;
-  }
-}
-
-- (BOOL)shouldIgnoreKeyboardNotification:(NSNotification*)notification {
-  // Don't ignore UIKeyboardWillHideNotification notifications.
-  // Even if the notification is triggered in the background or by a different app/view controller,
-  // we want to always handle this notification to avoid inaccurate inset when in a mulitasking mode
-  // or when switching between apps.
-  if (notification.name == UIKeyboardWillHideNotification) {
-    return NO;
-  }
-
-  // Ignore notification when keyboard's dimensions and position are all zeroes for
-  // UIKeyboardWillChangeFrameNotification. This happens when keyboard is dragged. Do not ignore if
-  // the notification is UIKeyboardWillShowNotification, as CGRectZero for that notfication only
-  // occurs when Minimized/Expanded Shortcuts Bar is dropped after dragging, which we later use to
-  // categorize it as floating.
-  NSDictionary* info = notification.userInfo;
-  CGRect keyboardFrame = [info[UIKeyboardFrameEndUserInfoKey] CGRectValue];
-  if (notification.name == UIKeyboardWillChangeFrameNotification &&
-      CGRectEqualToRect(keyboardFrame, CGRectZero)) {
-    return YES;
-  }
-
-  // When keyboard's height or width is set to 0, don't ignore. This does not happen
-  // often but can happen sometimes when switching between multitasking modes.
-  if (CGRectIsEmpty(keyboardFrame)) {
-    return NO;
-  }
-
-  // Ignore keyboard notifications related to other apps or view controllers.
-  if ([self isKeyboardNotificationForDifferentView:notification]) {
-    return YES;
-  }
-
-  if (@available(iOS 13.0, *)) {
-    // noop
-  } else {
-    // If OS version is less than 13, ignore notification if the app is in the background
-    // or is transitioning from the background. In older versions, when switching between
-    // apps with the keyboard open in the secondary app, notifications are sent when
-    // the app is in the background/transitioning from background as if they belong
-    // to the app and as if the keyboard is showing even though it is not.
-    if (self.isKeyboardInOrTransitioningFromBackground) {
-      return YES;
-    }
-  }
-
-  return NO;
-}
-
-- (BOOL)isKeyboardNotificationForDifferentView:(NSNotification*)notification {
-  NSDictionary* info = notification.userInfo;
-  // Keyboard notifications related to other apps.
-  // If the UIKeyboardIsLocalUserInfoKey key doesn't exist (this should not happen after iOS 8),
-  // proceed as if it was local so that the notification is not ignored.
-  id isLocal = info[UIKeyboardIsLocalUserInfoKey];
-  if (isLocal && ![isLocal boolValue]) {
-    return YES;
-  }
-  return self.engine.viewController != self;
-}
-
-- (FlutterKeyboardMode)calculateKeyboardAttachMode:(NSNotification*)notification {
-  // There are multiple types of keyboard: docked, undocked, split, split docked,
-  // floating, expanded shortcuts bar, minimized shortcuts bar. This function will categorize
-  // the keyboard as one of the following modes: docked, floating, or hidden.
-  // Docked mode includes docked, split docked, expanded shortcuts bar (when opening via click),
-  // and minimized shortcuts bar (when opened via click).
-  // Floating includes undocked, split, floating, expanded shortcuts bar (when dragged and dropped),
-  // and minimized shortcuts bar (when dragged and dropped).
-  NSDictionary* info = notification.userInfo;
-  CGRect keyboardFrame = [info[UIKeyboardFrameEndUserInfoKey] CGRectValue];
-
-  if (notification.name == UIKeyboardWillHideNotification) {
-    return FlutterKeyboardModeHidden;
-  }
-
-  // If keyboard's dimensions and position are all zeroes, that means it's a Minimized/Expanded
-  // Shortcuts Bar that has been dropped after dragging, which we categorize as floating.
-  if (CGRectEqualToRect(keyboardFrame, CGRectZero)) {
-    return FlutterKeyboardModeFloating;
-  }
-  // If keyboard's width or height are 0, it's hidden.
-  if (CGRectIsEmpty(keyboardFrame)) {
-    return FlutterKeyboardModeHidden;
-  }
-
-  CGRect screenRect = self.flutterScreenIfViewLoaded.bounds;
-  CGRect adjustedKeyboardFrame = keyboardFrame;
-  adjustedKeyboardFrame.origin.y += [self calculateMultitaskingAdjustment:screenRect
-                                                            keyboardFrame:keyboardFrame];
-
-  // If the keyboard is partially or fully showing within the screen, it's either docked or
-  // floating. Sometimes with custom keyboard extensions, the keyboard's position may be off by a
-  // small decimal amount (which is why CGRectIntersectRect can't be used). Round to compare.
-  CGRect intersection = CGRectIntersection(adjustedKeyboardFrame, screenRect);
-  CGFloat intersectionHeight = CGRectGetHeight(intersection);
-  CGFloat intersectionWidth = CGRectGetWidth(intersection);
-  if (round(intersectionHeight) > 0 && intersectionWidth > 0) {
-    // If the keyboard is above the bottom of the screen, it's floating.
-    CGFloat screenHeight = CGRectGetHeight(screenRect);
-    CGFloat adjustedKeyboardBottom = CGRectGetMaxY(adjustedKeyboardFrame);
-    if (round(adjustedKeyboardBottom) < screenHeight) {
-      return FlutterKeyboardModeFloating;
-    }
-    return FlutterKeyboardModeDocked;
-  }
-  return FlutterKeyboardModeHidden;
-}
-
-- (CGFloat)calculateMultitaskingAdjustment:(CGRect)screenRect keyboardFrame:(CGRect)keyboardFrame {
-  // In Slide Over mode, the keyboard's frame does not include the space
-  // below the app, even though the keyboard may be at the bottom of the screen.
-  // To handle, shift the Y origin by the amount of space below the app.
-  if (self.viewIfLoaded.traitCollection.userInterfaceIdiom == UIUserInterfaceIdiomPad &&
-      self.viewIfLoaded.traitCollection.horizontalSizeClass == UIUserInterfaceSizeClassCompact &&
-      self.viewIfLoaded.traitCollection.verticalSizeClass == UIUserInterfaceSizeClassRegular) {
-    CGFloat screenHeight = CGRectGetHeight(screenRect);
-    CGFloat keyboardBottom = CGRectGetMaxY(keyboardFrame);
-
-    // Stage Manager mode will also meet the above parameters, but it does not handle
-    // the keyboard positioning the same way, so skip if keyboard is at bottom of page.
-    if (screenHeight == keyboardBottom) {
-      return 0;
-    }
-    CGRect viewRectRelativeToScreen =
-        [self.viewIfLoaded convertRect:self.viewIfLoaded.frame
-                     toCoordinateSpace:self.flutterScreenIfViewLoaded.coordinateSpace];
-    CGFloat viewBottom = CGRectGetMaxY(viewRectRelativeToScreen);
-    CGFloat offset = screenHeight - viewBottom;
-    if (offset > 0) {
-      return offset;
-    }
-  }
-  return 0;
-}
-
-- (CGFloat)calculateKeyboardInset:(CGRect)keyboardFrame keyboardMode:(NSInteger)keyboardMode {
-  // Only docked keyboards will have an inset.
-  if (keyboardMode == FlutterKeyboardModeDocked) {
-    // Calculate how much of the keyboard intersects with the view.
-    CGRect viewRectRelativeToScreen =
-        [self.viewIfLoaded convertRect:self.viewIfLoaded.frame
-                     toCoordinateSpace:self.flutterScreenIfViewLoaded.coordinateSpace];
-    CGRect intersection = CGRectIntersection(keyboardFrame, viewRectRelativeToScreen);
-    CGFloat portionOfKeyboardInView = CGRectGetHeight(intersection);
-
-    // The keyboard is treated as an inset since we want to effectively reduce the window size by
-    // the keyboard height. The Dart side will compute a value accounting for the keyboard-consuming
-    // bottom padding.
-    CGFloat scale = self.flutterScreenIfViewLoaded.scale;
-    return portionOfKeyboardInView * scale;
-  }
-  return 0;
-}
-
-- (void)startKeyBoardAnimation:(NSTimeInterval)duration {
-  // If current physical_view_inset_bottom == targetViewInsetBottom, do nothing.
-  if (_viewportMetrics.physical_view_inset_bottom == self.targetViewInsetBottom) {
-    return;
-  }
-
-  // When this method is called for the first time,
-  // initialize the keyboardAnimationView to get animation interpolation during animation.
-  if (!self.keyboardAnimationView) {
-    UIView* keyboardAnimationView = [[UIView alloc] init];
-    keyboardAnimationView.hidden = YES;
-    self.keyboardAnimationView = keyboardAnimationView;
-  }
-
-  if (!self.keyboardAnimationView.superview) {
-    [self.view addSubview:self.keyboardAnimationView];
-  }
-
-  // Remove running animation when start another animation.
-  [self.keyboardAnimationView.layer removeAllAnimations];
-
-  // Set animation begin value and DisplayLink tracking values.
-  self.keyboardAnimationView.frame =
-      CGRectMake(0, _viewportMetrics.physical_view_inset_bottom, 0, 0);
-  self.keyboardAnimationStartTime = fml::TimePoint().Now();
-  self.originalViewInsetBottom = _viewportMetrics.physical_view_inset_bottom;
-
-  // Invalidate old vsync client if old animation is not completed.
-  [self invalidateKeyboardAnimationVSyncClient];
-
-  __weak FlutterViewController* weakSelf = self;
-  [self setUpKeyboardAnimationVsyncClient:^(fml::TimePoint targetTime) {
-    [weakSelf handleKeyboardAnimationCallbackWithTargetTime:targetTime];
-  }];
-  VSyncClient* currentVsyncClient = _keyboardAnimationVSyncClient;
-
-  [UIView animateWithDuration:duration
-      animations:^{
-        FlutterViewController* strongSelf = weakSelf;
-        if (!strongSelf) {
-          return;
-        }
-
-        // Set end value.
-        strongSelf.keyboardAnimationView.frame = CGRectMake(0, self.targetViewInsetBottom, 0, 0);
-
-        // Setup keyboard animation interpolation.
-        CAAnimation* keyboardAnimation =
-            [strongSelf.keyboardAnimationView.layer animationForKey:@"position"];
-        [strongSelf setUpKeyboardSpringAnimationIfNeeded:keyboardAnimation];
-      }
-      completion:^(BOOL finished) {
-        if (_keyboardAnimationVSyncClient == currentVsyncClient) {
-          FlutterViewController* strongSelf = weakSelf;
-          if (!strongSelf) {
-            return;
-          }
-
-          // Indicates the vsync client captured by this block is the original one, which also
-          // indicates the animation has not been interrupted from its beginning. Moreover,
-          // indicates the animation is over and there is no more to execute.
-          [strongSelf invalidateKeyboardAnimationVSyncClient];
-          [strongSelf removeKeyboardAnimationView];
-          [strongSelf ensureViewportMetricsIsCorrect];
-        }
-      }];
-}
-
-- (void)setUpKeyboardSpringAnimationIfNeeded:(CAAnimation*)keyboardAnimation {
-  // If keyboard animation is null or not a spring animation, fallback to DisplayLink tracking.
-  if (keyboardAnimation == nil || ![keyboardAnimation isKindOfClass:[CASpringAnimation class]]) {
-    _keyboardSpringAnimation = nil;
-    return;
-  }
-
-  // Setup keyboard spring animation details for spring curve animation calculation.
-  CASpringAnimation* keyboardCASpringAnimation = (CASpringAnimation*)keyboardAnimation;
-  _keyboardSpringAnimation =
-      [[SpringAnimation alloc] initWithStiffness:keyboardCASpringAnimation.stiffness
-                                         damping:keyboardCASpringAnimation.damping
-                                            mass:keyboardCASpringAnimation.mass
-                                 initialVelocity:keyboardCASpringAnimation.initialVelocity
-                                       fromValue:self.originalViewInsetBottom
-                                         toValue:self.targetViewInsetBottom];
-}
-
-- (void)handleKeyboardAnimationCallbackWithTargetTime:(fml::TimePoint)targetTime {
-  // If the view controller's view is not loaded, bail out.
-  if (!self.isViewLoaded) {
-    return;
-  }
-  // If the view for tracking keyboard animation is nil, means it is not
-  // created, bail out.
-  if (!self.keyboardAnimationView) {
-    return;
-  }
-  // If keyboardAnimationVSyncClient is nil, means the animation ends.
-  // And should bail out.
-  if (!self.keyboardAnimationVSyncClient) {
-    return;
-  }
-
-  if (!self.keyboardAnimationView.superview) {
-    // Ensure the keyboardAnimationView is in view hierarchy when animation running.
-    [self.view addSubview:self.keyboardAnimationView];
-  }
-
-  if (!self.keyboardSpringAnimation) {
-    if (self.keyboardAnimationView.layer.presentationLayer) {
-      self->_viewportMetrics.physical_view_inset_bottom =
-          self.keyboardAnimationView.layer.presentationLayer.frame.origin.y;
-      [self updateViewportMetricsIfNeeded];
-    }
-  } else {
-    fml::TimeDelta timeElapsed = targetTime - self.keyboardAnimationStartTime;
-    self->_viewportMetrics.physical_view_inset_bottom =
-        [self.keyboardSpringAnimation curveFunction:timeElapsed.ToSecondsF()];
-    [self updateViewportMetricsIfNeeded];
-  }
-}
-
-- (void)setUpKeyboardAnimationVsyncClient:
-    (FlutterKeyboardAnimationCallback)keyboardAnimationCallback {
-  if (!keyboardAnimationCallback) {
-    return;
-  }
-  NSAssert(_keyboardAnimationVSyncClient == nil,
-           @"_keyboardAnimationVSyncClient must be nil when setting up.");
-
-  // Make sure the new viewport metrics get sent after the begin frame event has processed.
-  FlutterKeyboardAnimationCallback animationCallback = [keyboardAnimationCallback copy];
-  auto uiCallback = [animationCallback](std::unique_ptr<flutter::FrameTimingsRecorder> recorder) {
-    fml::TimeDelta frameInterval = recorder->GetVsyncTargetTime() - recorder->GetVsyncStartTime();
-    fml::TimePoint targetTime = recorder->GetVsyncTargetTime() + frameInterval;
-    dispatch_async(dispatch_get_main_queue(), ^(void) {
-      animationCallback(targetTime);
-    });
-  };
-
-  _keyboardAnimationVSyncClient = [[VSyncClient alloc] initWithTaskRunner:self.engine.uiTaskRunner
-                                                                 callback:uiCallback];
-  _keyboardAnimationVSyncClient.allowPauseAfterVsync = NO;
-  [_keyboardAnimationVSyncClient await];
-}
-
-- (void)invalidateKeyboardAnimationVSyncClient {
-  [_keyboardAnimationVSyncClient invalidate];
-  _keyboardAnimationVSyncClient = nil;
-}
-
-- (void)removeKeyboardAnimationView {
-  if (self.keyboardAnimationView.superview != nil) {
-    [self.keyboardAnimationView removeFromSuperview];
-  }
-}
-
-- (void)ensureViewportMetricsIsCorrect {
-  if (_viewportMetrics.physical_view_inset_bottom != self.targetViewInsetBottom) {
-    // Make sure the `physical_view_inset_bottom` is the target value.
-    _viewportMetrics.physical_view_inset_bottom = self.targetViewInsetBottom;
-    [self updateViewportMetricsIfNeeded];
-  }
+  [self.keyboardInsetManager handleKeyboardNotification:notification];
 }
 
 - (void)handlePressEvent:(FlutterUIPressProxy*)press
@@ -1844,34 +1575,6 @@ static flutter::PointerData::DeviceKind DeviceKindFromTouchType(UITouch* touch) 
     return;
   }
   [self.keyboardManager handlePress:press nextAction:next];
-}
-
-- (void)sendDeepLinkToFramework:(NSURL*)url completionHandler:(void (^)(BOOL success))completion {
-  __weak FlutterViewController* weakSelf = self;
-  [self.engine
-      waitForFirstFrame:3.0
-               callback:^(BOOL didTimeout) {
-                 if (didTimeout) {
-                   FML_LOG(ERROR) << "Timeout waiting for the first frame when launching an URL.";
-                   completion(NO);
-                 } else {
-                   // invove the method and get the result
-                   [weakSelf.engine.navigationChannel
-                       invokeMethod:@"pushRouteInformation"
-                          arguments:@{
-                            @"location" : url.absoluteString ?: [NSNull null],
-                          }
-                             result:^(id _Nullable result) {
-                               BOOL success =
-                                   [result isKindOfClass:[NSNumber class]] && [result boolValue];
-                               if (!success) {
-                                 // Logging the error if the result is not successful
-                                 FML_LOG(ERROR) << "Failed to handle route information in Flutter.";
-                               }
-                               completion(success);
-                             }];
-                 }
-               }];
 }
 
 // The documentation for presses* handlers (implemented below) is entirely
@@ -1913,7 +1616,7 @@ static flutter::PointerData::DeviceKind DeviceKindFromTouchType(UITouch* touch) 
   if (@available(iOS 13.4, *)) {
     __weak FlutterViewController* weakSelf = self;
     for (UIPress* press in presses) {
-      [self handlePressEvent:[[FlutterUIPressProxy alloc] initWithPress:press withEvent:event]
+      [self handlePressEvent:[[FlutterUIPressProxy alloc] initWithPress:press event:event]
                   nextAction:^() {
                     [weakSelf superPressesBegan:[NSSet setWithObject:press] withEvent:event];
                   }];
@@ -1928,7 +1631,7 @@ static flutter::PointerData::DeviceKind DeviceKindFromTouchType(UITouch* touch) 
   if (@available(iOS 13.4, *)) {
     __weak FlutterViewController* weakSelf = self;
     for (UIPress* press in presses) {
-      [self handlePressEvent:[[FlutterUIPressProxy alloc] initWithPress:press withEvent:event]
+      [self handlePressEvent:[[FlutterUIPressProxy alloc] initWithPress:press event:event]
                   nextAction:^() {
                     [weakSelf superPressesChanged:[NSSet setWithObject:press] withEvent:event];
                   }];
@@ -1943,7 +1646,7 @@ static flutter::PointerData::DeviceKind DeviceKindFromTouchType(UITouch* touch) 
   if (@available(iOS 13.4, *)) {
     __weak FlutterViewController* weakSelf = self;
     for (UIPress* press in presses) {
-      [self handlePressEvent:[[FlutterUIPressProxy alloc] initWithPress:press withEvent:event]
+      [self handlePressEvent:[[FlutterUIPressProxy alloc] initWithPress:press event:event]
                   nextAction:^() {
                     [weakSelf superPressesEnded:[NSSet setWithObject:press] withEvent:event];
                   }];
@@ -1958,7 +1661,7 @@ static flutter::PointerData::DeviceKind DeviceKindFromTouchType(UITouch* touch) 
   if (@available(iOS 13.4, *)) {
     __weak FlutterViewController* weakSelf = self;
     for (UIPress* press in presses) {
-      [self handlePressEvent:[[FlutterUIPressProxy alloc] initWithPress:press withEvent:event]
+      [self handlePressEvent:[[FlutterUIPressProxy alloc] initWithPress:press event:event]
                   nextAction:^() {
                     [weakSelf superPressesCancelled:[NSSet setWithObject:press] withEvent:event];
                   }];
@@ -2004,38 +1707,28 @@ static flutter::PointerData::DeviceKind DeviceKindFromTouchType(UITouch* touch) 
     self.orientationPreferences = new_preferences;
 
     if (@available(iOS 16.0, *)) {
-      NSSet<UIScene*>* scenes =
-#if APPLICATION_EXTENSION_API_ONLY
-          self.flutterWindowSceneIfViewLoaded
-              ? [NSSet setWithObject:self.flutterWindowSceneIfViewLoaded]
-              : [NSSet set];
-#else
-          [UIApplication.sharedApplication.connectedScenes
-              filteredSetUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(
-                                                         id scene, NSDictionary* bindings) {
-                return [scene isKindOfClass:[UIWindowScene class]];
-              }]];
-#endif
+      UIApplication* flutterApplication = FlutterSharedApplication.application;
+      NSSet<UIScene*>* scenes = [NSSet set];
+      if (flutterApplication) {
+        scenes = [flutterApplication.connectedScenes
+            filteredSetUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(
+                                                       id scene, NSDictionary* bindings) {
+              return [scene isKindOfClass:[UIWindowScene class]];
+            }]];
+      } else if (self.flutterWindowSceneIfViewLoaded) {
+        scenes = [NSSet setWithObject:self.flutterWindowSceneIfViewLoaded];
+      }
       [self requestGeometryUpdateForWindowScenes:scenes];
     } else {
       UIInterfaceOrientationMask currentInterfaceOrientation = 0;
-      if (@available(iOS 13.0, *)) {
-        UIWindowScene* windowScene = self.flutterWindowSceneIfViewLoaded;
-        if (!windowScene) {
-          FML_LOG(WARNING)
-              << "Accessing the interface orientation when the window scene is unavailable.";
-          return;
-        }
-        currentInterfaceOrientation = 1 << windowScene.interfaceOrientation;
-      } else {
-#if APPLICATION_EXTENSION_API_ONLY
-        FML_LOG(ERROR) << "Application based status bar orentiation update is not supported in "
-                          "app extension. Orientation: "
-                       << currentInterfaceOrientation;
-#else
-        currentInterfaceOrientation = 1 << [[UIApplication sharedApplication] statusBarOrientation];
-#endif
+      UIWindowScene* windowScene = self.flutterWindowSceneIfViewLoaded;
+      if (!windowScene) {
+        [FlutterLogger
+            logWarning:
+                @"Accessing the interface orientation when the window scene is unavailable."];
+        return;
       }
+      currentInterfaceOrientation = 1 << windowScene.interfaceOrientation;
       if (!(self.orientationPreferences & currentInterfaceOrientation)) {
         [UIViewController attemptRotationToDeviceOrientation];
         // Force orientation switch if the current orientation is not allowed
@@ -2094,42 +1787,18 @@ static flutter::PointerData::DeviceKind DeviceKindFromTouchType(UITouch* touch) 
     return;
   }
   BOOL enabled = NO;
-  int32_t flags = self.accessibilityFlags;
+  int32_t flags = [self.accessibilityFeatures flags];
 #if TARGET_OS_SIMULATOR
   // There doesn't appear to be any way to determine whether the accessibility
   // inspector is enabled on the simulator. We conservatively always turn on the
   // accessibility bridge in the simulator, but never assistive technology.
   enabled = YES;
 #else
-  _isVoiceOverRunning = UIAccessibilityIsVoiceOverRunning();
-  enabled = _isVoiceOverRunning || UIAccessibilityIsSwitchControlRunning();
-  if (enabled) {
-    flags |= static_cast<int32_t>(flutter::AccessibilityFeatureFlag::kAccessibleNavigation);
-  }
-  enabled |= UIAccessibilityIsSpeakScreenEnabled();
+  _isVoiceOverRunning = [self.accessibilityFeatures isVoiceOverRunning];
+  enabled = _isVoiceOverRunning || [self.accessibilityFeatures isSwitchControlRunning] ||
+            [self.accessibilityFeatures isSpeakScreenEnabled];
 #endif
   [self.engine enableSemantics:enabled withFlags:flags];
-}
-
-- (int32_t)accessibilityFlags {
-  int32_t flags = 0;
-  if (UIAccessibilityIsInvertColorsEnabled()) {
-    flags |= static_cast<int32_t>(flutter::AccessibilityFeatureFlag::kInvertColors);
-  }
-  if (UIAccessibilityIsReduceMotionEnabled()) {
-    flags |= static_cast<int32_t>(flutter::AccessibilityFeatureFlag::kReduceMotion);
-  }
-  if (UIAccessibilityIsBoldTextEnabled()) {
-    flags |= static_cast<int32_t>(flutter::AccessibilityFeatureFlag::kBoldText);
-  }
-  if (UIAccessibilityDarkerSystemColorsEnabled()) {
-    flags |= static_cast<int32_t>(flutter::AccessibilityFeatureFlag::kHighContrast);
-  }
-  if ([FlutterViewController accessibilityIsOnOffSwitchLabelsEnabled]) {
-    flags |= static_cast<int32_t>(flutter::AccessibilityFeatureFlag::kOnOffSwitchLabels);
-  }
-
-  return flags;
 }
 
 - (BOOL)accessibilityPerformEscape {
@@ -2141,19 +1810,17 @@ static flutter::PointerData::DeviceKind DeviceKindFromTouchType(UITouch* touch) 
   return NO;
 }
 
-+ (BOOL)accessibilityIsOnOffSwitchLabelsEnabled {
-  if (@available(iOS 13, *)) {
-    return UIAccessibilityIsOnOffSwitchLabelsEnabled();
-  } else {
-    return NO;
-  }
-}
-
 #pragma mark - Set user settings
 
 - (void)traitCollectionDidChange:(UITraitCollection*)previousTraitCollection {
   [super traitCollectionDidChange:previousTraitCollection];
   [self onUserSettingsChanged:nil];
+
+  // Since this method can get triggered by changes in device orientation, reset and recalculate the
+  // instrinsic size.
+  if (self.isAutoResizable) {
+    [self.flutterView resetIntrinsicContentSize];
+  }
 }
 
 - (void)onUserSettingsChanged:(NSNotification*)notification {
@@ -2168,11 +1835,13 @@ static flutter::PointerData::DeviceKind DeviceKindFromTouchType(UITouch* touch) 
 }
 
 - (CGFloat)textScaleFactor {
-#if APPLICATION_EXTENSION_API_ONLY
-  FML_LOG(WARNING) << "Dynamic content size update is not supported in app extension.";
-  return 1.0;
-#else
-  UIContentSizeCategory category = [UIApplication sharedApplication].preferredContentSizeCategory;
+  UIApplication* flutterApplication = FlutterSharedApplication.application;
+  if (flutterApplication == nil) {
+    [FlutterLogger logWarning:@"Dynamic content size update is not supported in app extension."];
+    return 1.0;
+  }
+
+  UIContentSizeCategory category = flutterApplication.preferredContentSizeCategory;
   // The delta is computed by approximating Apple's typography guidelines:
   // https://developer.apple.com/ios/human-interface-guidelines/visual-design/typography/
   //
@@ -2222,7 +1891,6 @@ static flutter::PointerData::DeviceKind DeviceKindFromTouchType(UITouch* touch) 
   } else {
     return 1.0;
   }
-#endif
 }
 
 - (BOOL)supportsShowingSystemContextMenu {
@@ -2237,14 +1905,10 @@ static flutter::PointerData::DeviceKind DeviceKindFromTouchType(UITouch* touch) 
 // is understood by the Flutter framework. See the settings
 // system channel for more information.
 - (NSString*)brightnessMode {
-  if (@available(iOS 13, *)) {
-    UIUserInterfaceStyle style = self.traitCollection.userInterfaceStyle;
+  UIUserInterfaceStyle style = self.traitCollection.userInterfaceStyle;
 
-    if (style == UIUserInterfaceStyleDark) {
-      return @"dark";
-    } else {
-      return @"light";
-    }
+  if (style == UIUserInterfaceStyleDark) {
+    return @"dark";
   } else {
     return @"light";
   }
@@ -2254,14 +1918,10 @@ static flutter::PointerData::DeviceKind DeviceKindFromTouchType(UITouch* touch) 
 // understood by the Flutter framework. See the settings system channel for more
 // information.
 - (NSString*)contrastMode {
-  if (@available(iOS 13, *)) {
-    UIAccessibilityContrast contrast = self.traitCollection.accessibilityContrast;
+  UIAccessibilityContrast contrast = self.traitCollection.accessibilityContrast;
 
-    if (contrast == UIAccessibilityContrastHigh) {
-      return @"high";
-    } else {
-      return @"normal";
-    }
+  if (contrast == UIAccessibilityContrastHigh) {
+    return @"high";
   } else {
     return @"normal";
   }
@@ -2300,6 +1960,17 @@ static flutter::PointerData::DeviceKind DeviceKindFromTouchType(UITouch* touch) 
   if (hidden != self.flutterPrefersStatusBarHidden) {
     self.flutterPrefersStatusBarHidden = hidden;
     [self setNeedsStatusBarAppearanceUpdate];
+    if (@available(iOS 26.1, *)) {
+      // UIKit updates safeAreaInsets correctly and schedules its own layout pass. No-op.
+    } else if (@available(iOS 26.0, *)) {
+      // On iOS 26.0/26.0.1, hiding the status bar no longer changes safeAreaInsets, so UIKit
+      // may not schedule a layout pass on its own. Request one so that viewDidLayoutSubviews
+      // runs setViewportMetricsPaddings against the updated status bar visibility.
+      // See: https://github.com/flutter/flutter/issues/175520
+      dispatch_async(dispatch_get_main_queue(), ^{
+        [self.viewIfLoaded setNeedsLayout];
+      });
+    }
   }
 }
 
@@ -2422,7 +2093,7 @@ static flutter::PointerData::DeviceKind DeviceKindFromTouchType(UITouch* touch) 
   CGPoint location = [gestureRecognizer locationInView:self.view];
   CGFloat scale = self.flutterScreenIfViewLoaded.scale;
   _mouseState.location = {location.x * scale, location.y * scale};
-  flutter::PointerData pointer_data;
+  flutter::PointerData pointer_data{};
   pointer_data.Clear();
   pointer_data.time_stamp = [[NSProcessInfo processInfo] systemUptime] * kMicrosecondsPerSecond;
   pointer_data.physical_x = _mouseState.location.x;
@@ -2488,12 +2159,10 @@ static flutter::PointerData::DeviceKind DeviceKindFromTouchType(UITouch* touch) 
 
   NSTimeInterval time = [NSProcessInfo processInfo].systemUptime;
   BOOL isRunningOnMac = NO;
-  if (@available(iOS 14.0, *)) {
-    // This "stationary pointer" heuristic is not reliable when running within macOS.
-    // We instead receive a scroll cancel event directly from AppKit.
-    // See gestureRecognizer:shouldReceiveEvent:
-    isRunningOnMac = [NSProcessInfo processInfo].iOSAppOnMac;
-  }
+  // This "stationary pointer" heuristic is not reliable when running within macOS.
+  // We instead receive a scroll cancel event directly from AppKit.
+  // See gestureRecognizer:shouldReceiveEvent:
+  isRunningOnMac = [NSProcessInfo processInfo].iOSAppOnMac;
   if (!isRunningOnMac && CGPointEqualToPoint(oldLocation, _mouseState.location) &&
       time > self.scrollInertiaEventStartline) {
     // iPadOS reports trackpad movements events with high (sub-pixel) precision. When an event
@@ -2648,6 +2317,39 @@ static flutter::PointerData::DeviceKind DeviceKindFromTouchType(UITouch* touch) 
 
 - (FlutterRestorationPlugin*)restorationPlugin {
   return self.engine.restorationPlugin;
+}
+
+- (FlutterTextInputPlugin*)textInputPlugin {
+  return self.engine.textInputPlugin;
+}
+
+#pragma mark - FlutterKeyboardInsetManagerDelegate
+
+- (void)updateViewportMetricsWithInset:(CGFloat)inset {
+  _viewportMetrics.physical_view_inset_bottom = inset;
+  [self updateViewportMetricsIfNeeded];
+}
+
+- (CGFloat)physicalViewInsetBottom {
+  return _viewportMetrics.physical_view_inset_bottom;
+}
+
+- (FlutterFMLTaskRunner*)uiTaskRunner {
+  return self.engine.uiTaskRunner;
+}
+
+- (BOOL)isPadInSlideOverOrStageManagerMode {
+  if (self.view.traitCollection.userInterfaceIdiom == UIUserInterfaceIdiomPad &&
+      self.view.traitCollection.horizontalSizeClass == UIUserInterfaceSizeClassCompact &&
+      self.view.traitCollection.verticalSizeClass == UIUserInterfaceSizeClassRegular) {
+    return YES;
+  }
+  return NO;
+}
+
+- (CGRect)convertViewRectToScreen:(CGRect)rect {
+  return [self.view convertRect:rect
+              toCoordinateSpace:self.flutterScreenIfViewLoaded.coordinateSpace];
 }
 
 @end

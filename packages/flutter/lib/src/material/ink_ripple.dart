@@ -128,7 +128,7 @@ class InkRipple extends InteractiveInkFeature {
     required super.referenceBox,
     required Offset position,
     required Color color,
-    required TextDirection textDirection,
+    required this._textDirection,
     bool containedInkWell = false,
     RectCallback? rectCallback,
     BorderRadius? borderRadius,
@@ -137,16 +137,14 @@ class InkRipple extends InteractiveInkFeature {
     super.onRemoved,
   }) : _position = position,
        _borderRadius = borderRadius ?? BorderRadius.zero,
-       _textDirection = textDirection,
        _targetRadius =
            radius ?? _getTargetRadius(referenceBox, containedInkWell, rectCallback, position),
        _clipCallback = _getClipCallback(referenceBox, containedInkWell, rectCallback),
        super(controller: controller, color: color) {
     // Immediately begin fading-in the initial splash.
-    _fadeInController =
-        AnimationController(duration: _kFadeInDuration, vsync: controller.vsync)
-          ..addListener(controller.markNeedsPaint)
-          ..forward();
+    _fadeInController = AnimationController(duration: _kFadeInDuration, vsync: controller.vsync)
+      ..addListener(controller.markNeedsPaint)
+      ..forward();
     _fadeIn = _fadeInController.drive(IntTween(begin: 0, end: color.alpha));
 
     // Controls the splash radius and its center. Starts upon confirm.
@@ -162,10 +160,9 @@ class InkRipple extends InteractiveInkFeature {
 
     // Controls the splash radius and its center. Starts upon confirm however its
     // Interval delays changes until the radius expansion has completed.
-    _fadeOutController =
-        AnimationController(duration: _kFadeOutDuration, vsync: controller.vsync)
-          ..addListener(controller.markNeedsPaint)
-          ..addStatusListener(_handleAlphaStatusChanged);
+    _fadeOutController = AnimationController(duration: _kFadeOutDuration, vsync: controller.vsync)
+      ..addListener(controller.markNeedsPaint)
+      ..addStatusListener(_handleAlphaStatusChanged);
     _fadeOut = _fadeOutController.drive(
       IntTween(begin: color.alpha, end: 0).chain(_fadeOutIntervalTween),
     );
@@ -237,15 +234,14 @@ class InkRipple extends InteractiveInkFeature {
   @override
   void paintFeature(Canvas canvas, Matrix4 transform) {
     final int alpha = _fadeInController.isAnimating ? _fadeIn.value : _fadeOut.value;
-    final Paint paint = Paint()..color = color.withAlpha(alpha);
+    final paint = Paint()..color = color.withAlpha(alpha);
     final Rect? rect = _clipCallback?.call();
     // Splash moves to the center of the reference box.
-    final Offset center =
-        Offset.lerp(
-          _position,
-          rect != null ? rect.center : referenceBox.size.center(Offset.zero),
-          Curves.ease.transform(_radiusController.value),
-        )!;
+    final Offset center = Offset.lerp(
+      _position,
+      rect != null ? rect.center : referenceBox.size.center(Offset.zero),
+      Curves.ease.transform(_radiusController.value),
+    )!;
     paintInkCircle(
       canvas: canvas,
       transform: transform,

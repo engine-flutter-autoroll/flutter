@@ -7,6 +7,7 @@
 #include "impeller/renderer/backend/vulkan/driver_info_vk.h"
 #include "impeller/renderer/backend/vulkan/surface_context_vk.h"
 #include "impeller/renderer/backend/vulkan/test/mock_vulkan.h"
+#include "impeller/renderer/backend/vulkan/workarounds_vk.h"
 
 namespace impeller::testing {
 
@@ -154,6 +155,7 @@ TEST(DriverInfoVKTest, CanGenerateMipMaps) {
 TEST(DriverInfoVKTest, DriverParsingMali) {
   EXPECT_EQ(GetMaliVersion("Mali-G51-MORE STUFF"), MaliGPU::kG51);
   EXPECT_EQ(GetMaliVersion("Mali-G51"), MaliGPU::kG51);
+  EXPECT_EQ(GetMaliVersion("Mali-G72 MP3"), MaliGPU::kG72);
   EXPECT_EQ(GetMaliVersion("Mali-111111"), MaliGPU::kUnknown);
 }
 
@@ -163,34 +165,41 @@ TEST(DriverInfoVKTest, DriverParsingAdreno) {
 }
 
 TEST(DriverInfoVKTest, DisabledDevices) {
-  EXPECT_FALSE(IsBadVersionTest("Adreno (TM) 620"));
-  EXPECT_FALSE(IsBadVersionTest("Adreno (TM) 610"));
-  EXPECT_FALSE(IsBadVersionTest("Adreno (TM) 530"));
-  EXPECT_FALSE(IsBadVersionTest("Adreno (TM) 512"));
-  EXPECT_FALSE(IsBadVersionTest("Adreno (TM) 509"));
-  EXPECT_FALSE(IsBadVersionTest("Adreno (TM) 508"));
-  EXPECT_FALSE(IsBadVersionTest("Adreno (TM) 506"));
-  EXPECT_FALSE(IsBadVersionTest("Adreno (TM) 505"));
-  EXPECT_FALSE(IsBadVersionTest("Adreno (TM) 504"));
-  EXPECT_FALSE(IsBadVersionTest("Adreno (TM) 630"));
-  EXPECT_FALSE(IsBadVersionTest("Adreno (TM) 640"));
-  EXPECT_FALSE(IsBadVersionTest("Adreno (TM) 650"));
+  EXPECT_TRUE(IsBadVersionTest("Adreno (TM) 504"));
+  EXPECT_TRUE(IsBadVersionTest("Adreno (TM) 505"));
+  EXPECT_TRUE(IsBadVersionTest("Adreno (TM) 506"));
+  EXPECT_TRUE(IsBadVersionTest("Adreno (TM) 508"));
+  EXPECT_TRUE(IsBadVersionTest("Adreno (TM) 509"));
+  EXPECT_TRUE(IsBadVersionTest("Adreno (TM) 512"));
+  EXPECT_TRUE(IsBadVersionTest("Adreno (TM) 530"));
+  EXPECT_TRUE(IsBadVersionTest("Adreno (TM) 610"));
+  EXPECT_TRUE(IsBadVersionTest("Adreno (TM) 620"));
+  EXPECT_TRUE(IsBadVersionTest("Adreno (TM) 630"));
+  EXPECT_TRUE(IsBadVersionTest("Adreno (TM) 640"));
+  EXPECT_TRUE(IsBadVersionTest("Adreno (TM) 650"));
+}
+
+TEST(DriverInfoVKTest, DisabledDevicesMali) {
+  EXPECT_TRUE(IsBadVersionTest("Mali-G72", /*qc=*/false));
+  EXPECT_TRUE(IsBadVersionTest("Mali-G72 MP3", /*qc=*/false));
 }
 
 TEST(DriverInfoVKTest, EnabledDevicesMali) {
   EXPECT_FALSE(IsBadVersionTest("Mali-G52", /*qc=*/false));
+  EXPECT_FALSE(IsBadVersionTest("Mali-G52 MC2", /*qc=*/false));
   EXPECT_FALSE(IsBadVersionTest("Mali-G54-MORE STUFF", /*qc=*/false));
+  EXPECT_FALSE(IsBadVersionTest("Mali-G68", /*qc=*/false));
 }
 
 TEST(DriverInfoVKTest, EnabledDevicesAdreno) {
-  EXPECT_FALSE(IsBadVersionTest("Adreno (TM) 750"));
-  EXPECT_FALSE(IsBadVersionTest("Adreno (TM) 740"));
-  EXPECT_FALSE(IsBadVersionTest("Adreno (TM) 732"));
-  EXPECT_FALSE(IsBadVersionTest("Adreno (TM) 730"));
-  EXPECT_FALSE(IsBadVersionTest("Adreno (TM) 725"));
-  EXPECT_FALSE(IsBadVersionTest("Adreno (TM) 720"));
-  EXPECT_FALSE(IsBadVersionTest("Adreno (TM) 710"));
   EXPECT_FALSE(IsBadVersionTest("Adreno (TM) 702"));
+  EXPECT_FALSE(IsBadVersionTest("Adreno (TM) 710"));
+  EXPECT_FALSE(IsBadVersionTest("Adreno (TM) 720"));
+  EXPECT_FALSE(IsBadVersionTest("Adreno (TM) 725"));
+  EXPECT_FALSE(IsBadVersionTest("Adreno (TM) 730"));
+  EXPECT_FALSE(IsBadVersionTest("Adreno (TM) 732"));
+  EXPECT_FALSE(IsBadVersionTest("Adreno (TM) 740"));
+  EXPECT_FALSE(IsBadVersionTest("Adreno (TM) 750"));
 }
 
 bool CanUseFramebufferFetch(std::string_view driver_name, bool qc = true) {
@@ -250,15 +259,57 @@ TEST(DriverInfoVKTest, DisableOldXclipseDriver) {
   EXPECT_FALSE(context->GetDriverInfo()->IsKnownBadDriver());
 }
 
-TEST(DriverInfoVKTest, AllPowerVRDisabled) {
-  auto const context =
+TEST(DriverInfoVKTest, OldPowerVRDisabled) {
+  std::shared_ptr<ContextVK> context =
       MockVulkanContextBuilder()
           .SetPhysicalPropertiesCallback(
               [](VkPhysicalDevice device, VkPhysicalDeviceProperties* prop) {
                 prop->vendorID = 0x1010;
                 prop->deviceType = VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+                std::string name = "PowerVR Rogue GE8320";
+                name.copy(prop->deviceName, name.size());
               })
           .Build();
+
+  EXPECT_TRUE(context->GetDriverInfo()->IsKnownBadDriver());
+  EXPECT_EQ(context->GetDriverInfo()->GetPowerVRGPUInfo(),
+            std::optional<PowerVRGPU>(PowerVRGPU::kUnknown));
+}
+
+TEST(DriverInfoVKTest, NewPowerVREnabled) {
+  std::shared_ptr<ContextVK> context =
+      MockVulkanContextBuilder()
+          .SetPhysicalPropertiesCallback(
+              [](VkPhysicalDevice device, VkPhysicalDeviceProperties* prop) {
+                prop->vendorID = 0x1010;
+                prop->deviceType = VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+                std::string name = "PowerVR DXT 123";
+                name.copy(prop->deviceName, name.size());
+              })
+          .Build();
+
+  EXPECT_FALSE(context->GetDriverInfo()->IsKnownBadDriver());
+  EXPECT_EQ(context->GetDriverInfo()->GetPowerVRGPUInfo(),
+            std::optional<PowerVRGPU>(PowerVRGPU::kDXT));
+  EXPECT_TRUE(GetWorkaroundsFromDriverInfo(*context->GetDriverInfo())
+                  .input_attachment_self_dependency_broken);
+}
+
+TEST(DriverInfoVKTest, PowerVRBSeries) {
+  std::shared_ptr<ContextVK> context =
+      MockVulkanContextBuilder()
+          .SetPhysicalPropertiesCallback(
+              [](VkPhysicalDevice device, VkPhysicalDeviceProperties* prop) {
+                prop->vendorID = 0x1010;
+                prop->deviceType = VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+                std::string name = "PowerVR BXM-8-256";
+                name.copy(prop->deviceName, name.size());
+              })
+          .Build();
+
+  EXPECT_TRUE(context->GetDriverInfo()->IsKnownBadDriver());
+  EXPECT_EQ(context->GetDriverInfo()->GetPowerVRGPUInfo(),
+            std::optional<PowerVRGPU>(PowerVRGPU::kBXM));
 }
 
 }  // namespace impeller::testing

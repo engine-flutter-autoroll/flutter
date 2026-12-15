@@ -18,10 +18,9 @@ void main(List<String> args) async {
   print('Launching embedding-flutter-view');
 
   args = args + _GetArgsFromConfigFile();
-  final parser =
-      ArgParser()
-        ..addFlag('showOverlay', defaultsTo: false)
-        ..addFlag('focusable', defaultsTo: true);
+  final parser = ArgParser()
+    ..addFlag('showOverlay', defaultsTo: false)
+    ..addFlag('focusable', defaultsTo: true);
 
   final arguments = parser.parse(args);
   for (final option in arguments.options) {
@@ -83,10 +82,9 @@ class TestApp {
     canvas.drawRect(windowBounds, paint);
     final picture = recorder.endRecording();
     // Build the scene
-    final sceneBuilder =
-        SceneBuilder()
-          ..pushClipRect(physicalBounds)
-          ..addPicture(Offset.zero, picture);
+    final sceneBuilder = SceneBuilder()
+      ..pushClipRect(physicalBounds)
+      ..addPicture(Offset.zero, picture);
 
     final childPhysicalSize = window.physicalSize * 0.25;
     // Alignment.center
@@ -109,6 +107,11 @@ class TestApp {
       )
       ..pop();
 
+    final childLogicalSize = size * 0.25;
+    final childLogicalOffset = windowCenter - childLogicalSize.center(Offset.zero);
+    final childLogicalBounds = childLogicalOffset & childLogicalSize;
+    final policyRegions = <Map<String, Object>>[];
+
     if (showOverlay) {
       final containerSize = size * 0.5;
       // Alignment.center
@@ -120,6 +123,16 @@ class TestApp {
         containerOffset.dx + containerSize.width - overlaySize.width,
         containerOffset.dy,
       );
+      final overlayLogicalBounds = overlayOffset & overlaySize;
+      policyRegions.add(<String, Object>{
+        'rectLTRB': <double>[
+          overlayLogicalBounds.left,
+          overlayLogicalBounds.top,
+          overlayLogicalBounds.right,
+          overlayLogicalBounds.bottom,
+        ],
+        'response': 'YES_PRIORITIZE',
+      });
       final overlayPhysicalSize = overlaySize * pixelRatio;
       final overlayPhysicalOffset = overlayOffset * pixelRatio;
       final overlayPhysicalBounds = overlayPhysicalOffset & overlayPhysicalSize;
@@ -138,6 +151,25 @@ class TestApp {
         ..addPicture(overlayPhysicalOffset, overlayPicture)
         ..pop();
     }
+
+    policyRegions.add(<String, Object>{
+      'rectLTRB': <double>[
+        childLogicalBounds.left,
+        childLogicalBounds.top,
+        childLogicalBounds.right,
+        childLogicalBounds.bottom,
+      ],
+      'response': 'NO',
+    });
+    final policyMessage = ByteData.sublistView(
+      utf8.encode(
+        json.encode(<String, Object>{
+          'method': 'View.setGestureResponsePolicy',
+          'args': <String, Object>{'defaultResponse': 'YES', 'regions': policyRegions},
+        }),
+      ),
+    );
+    PlatformDispatcher.instance.sendPlatformMessage('flutter/platform_views', policyMessage, null);
 
     sceneBuilder.pop();
     window.render(sceneBuilder.build());
@@ -167,19 +199,18 @@ class TestApp {
     required int timeReceived,
   }) {
     print('embedding-flutter-view reporting touch input to TouchInputListener');
-    final message =
-        utf8
-            .encode(
-              json.encode({
-                'method': 'TouchInputListener.ReportTouchInput',
-                'local_x': localX,
-                'local_y': localY,
-                'time_received': timeReceived,
-                'component_name': 'embedding-flutter-view',
-              }),
-            )
-            .buffer
-            .asByteData();
+    final message = utf8
+        .encode(
+          json.encode({
+            'method': 'TouchInputListener.ReportTouchInput',
+            'local_x': localX,
+            'local_y': localY,
+            'time_received': timeReceived,
+            'component_name': 'embedding-flutter-view',
+          }),
+        )
+        .buffer
+        .asByteData();
     PlatformDispatcher.instance.sendPlatformMessage('fuchsia/input_test', message, null);
   }
 }
@@ -207,11 +238,10 @@ class ChildView {
       ],
     };
 
-    final ByteData createViewMessage =
-        utf8
-            .encode(json.encode(<String, Object>{'method': 'View.create', 'args': args}))
-            .buffer
-            .asByteData();
+    final ByteData createViewMessage = utf8
+        .encode(json.encode(<String, Object>{'method': 'View.create', 'args': args}))
+        .buffer
+        .asByteData();
 
     final platformViewsChannel = 'flutter/platform_views';
 

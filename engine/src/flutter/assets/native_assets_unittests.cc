@@ -32,6 +32,18 @@ const char* kTestManifest = R"({
                 "libmy_package.so"
             ]
         },
+        "fuchsia_arm64": {
+            "package:my_package/my_package_bindings_generated.dart": [
+                "absolute",
+                "libmy_package.so"
+            ]
+        },
+        "fuchsia_x64": {
+            "package:my_package/my_package_bindings_generated.dart": [
+                "absolute",
+                "libmy_package.so"
+            ]
+        },
         "macos_arm64": {
             "package:my_package/my_package_bindings_generated.dart": [
                 "absolute",
@@ -57,6 +69,7 @@ TEST(NativeAssetsManagerTest, NoAvailableAssets) {
   NativeAssetsManager manager;
   std::string available_assets = manager.AvailableNativeAssets();
   ASSERT_EQ(available_assets, "No available native assets.");
+  ASSERT_FALSE(manager.ContainsNativeAsset("non_existing_asset"));
 }
 
 TEST(NativeAssetsManagerTest, NativeAssetsManifestParsing) {
@@ -69,13 +82,17 @@ TEST(NativeAssetsManagerTest, NativeAssetsManifestParsing) {
             "Available native assets: "
             "package:my_package/my_package_bindings_generated.dart.");
 
+  ASSERT_TRUE(manager.ContainsNativeAsset(
+      "package:my_package/my_package_bindings_generated.dart"));
+  ASSERT_FALSE(manager.ContainsNativeAsset("non_existing_asset"));
+
   std::vector<std::string> existing_asset = manager.LookupNativeAsset(
       "package:my_package/my_package_bindings_generated.dart");
   ASSERT_EQ(existing_asset.size(), 2u);
   ASSERT_EQ(existing_asset[0], "absolute");
 #if defined(FML_OS_MACOSX)
   ASSERT_EQ(existing_asset[1], "my_package.framework/my_package");
-#elif defined(FML_OS_LINUX)
+#elif defined(FML_OS_LINUX) || defined(FML_OS_FUCHSIA)
   ASSERT_EQ(existing_asset[1], "libmy_package.so");
 #elif defined(FML_OS_WIN)
   ASSERT_EQ(existing_asset[1], "my_package.dll");

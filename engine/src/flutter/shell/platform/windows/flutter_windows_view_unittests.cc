@@ -12,6 +12,7 @@
 #include <future>
 #include <vector>
 
+#include "flutter/fml/logging.h"
 #include "flutter/fml/synchronization/waitable_event.h"
 #include "flutter/shell/platform/common/json_message_codec.h"
 #include "flutter/shell/platform/embedder/test_utils/proc_table_replacement.h"
@@ -74,9 +75,31 @@ FlutterProjectBundle GetTestProject() {
   properties.assets_path = L"C:\\foo\\flutter_assets";
   properties.icu_data_path = L"C:\\foo\\icudtl.dat";
   properties.aot_library_path = L"C:\\foo\\aot.so";
+  properties.impeller_switch = DefaultImpeller;
 
   return FlutterProjectBundle{properties};
 }
+
+class ViewTestEGLManager : public egl::MockManager {
+ public:
+  ViewTestEGLManager() {
+    ON_CALL(*this, CreateWindowSurface).WillByDefault([](HWND, size_t, size_t) {
+      auto surface = std::make_unique<NiceMock<egl::MockWindowSurface>>();
+      ON_CALL(*surface, IsValid).WillByDefault(Return(true));
+      ON_CALL(*surface, MakeCurrent).WillByDefault(Return(true));
+      ON_CALL(*surface, SetVSyncEnabled).WillByDefault(Return(true));
+      ON_CALL(*surface, Destroy).WillByDefault(Return(true));
+      return surface;
+    });
+    ON_CALL(*this, render_context).WillByDefault(Return(&mock_context_));
+    ON_CALL(*this, resource_context).WillByDefault(Return(&mock_context_));
+    ON_CALL(mock_context_, ClearCurrent).WillByDefault(Return(true));
+    ON_CALL(mock_context_, MakeCurrent).WillByDefault(Return(true));
+  }
+
+ private:
+  NiceMock<egl::MockContext> mock_context_;
+};
 
 // Returns an engine instance configured with test project path values, and
 // overridden methods for sending platform messages, so that the engine can
@@ -87,7 +110,35 @@ std::unique_ptr<FlutterWindowsEngine> GetTestEngine(
       GetTestProject(), std::move(windows_proc_table));
 
   EngineModifier modifier(engine.get());
-  modifier.SetEGLManager(nullptr);
+  modifier.SetEGLManager(std::make_unique<NiceMock<ViewTestEGLManager>>());
+  modifier.embedder_api().Run = MOCK_ENGINE_PROC(
+      Run, ([](size_t version, const FlutterRendererConfig* config,
+               const FlutterProjectArgs* args, void* user_data,
+               FLUTTER_API_SYMBOL(FlutterEngine)* engine) {
+        *engine =
+            reinterpret_cast<FLUTTER_API_SYMBOL(FlutterEngine)>(0x12345678);
+        return kSuccess;
+      }));
+
+  modifier.embedder_api().Shutdown = MOCK_ENGINE_PROC(
+      Shutdown,
+      ([](FLUTTER_API_SYMBOL(FlutterEngine) engine) { return kSuccess; }));
+
+  modifier.embedder_api().UpdateLocales = MOCK_ENGINE_PROC(
+      UpdateLocales, ([](FLUTTER_API_SYMBOL(FlutterEngine) engine,
+                         const FlutterLocale** locales,
+                         size_t locales_count) { return kSuccess; }));
+
+  modifier.embedder_api().UpdateAccessibilityFeatures = MOCK_ENGINE_PROC(
+      UpdateAccessibilityFeatures,
+      ([](FLUTTER_API_SYMBOL(FlutterEngine) engine,
+          FlutterAccessibilityFeature flags) { return kSuccess; }));
+
+  modifier.embedder_api().PostRenderThreadTask = MOCK_ENGINE_PROC(
+      PostRenderThreadTask, ([](auto engine, auto callback, auto context) {
+        callback(context);
+        return kSuccess;
+      }));
 
   auto key_response_controller = std::make_shared<MockKeyResponseController>();
   key_response_controller->SetChannelResponse(
@@ -145,7 +196,9 @@ TEST(FlutterWindowsViewTest, SubMenuExpandedState) {
   auto window_binding_handler =
       std::make_unique<NiceMock<MockWindowBindingHandler>>();
   std::unique_ptr<FlutterWindowsView> view =
-      engine->CreateView(std::move(window_binding_handler));
+      engine->CreateView(std::move(window_binding_handler),
+                         /*is_sized_to_content=*/false, BoxConstraints(),
+                         /*allow_implicit_view=*/true);
 
   // Enable semantics to instantiate accessibility bridge.
   view->OnUpdateSemanticsEnabled(true);
@@ -162,9 +215,11 @@ TEST(FlutterWindowsViewTest, SubMenuExpandedState) {
   root.decreased_value = "";
   root.child_count = 0;
   root.custom_accessibility_actions_count = 0;
-  root.flags = static_cast<FlutterSemanticsFlag>(
-      FlutterSemanticsFlag::kFlutterSemanticsFlagHasExpandedState |
-      FlutterSemanticsFlag::kFlutterSemanticsFlagIsExpanded);
+  auto flags = FlutterSemanticsFlags{
+      .is_expanded = FlutterTristate::kFlutterTristateTrue,
+  };
+  root.flags2 = &flags;
+
   bridge->AddFlutterSemanticsNodeUpdate(root);
 
   bridge->CommitUpdates();
@@ -200,8 +255,11 @@ TEST(FlutterWindowsViewTest, SubMenuExpandedState) {
   }
 
   // Test collapsed too.
-  root.flags = static_cast<FlutterSemanticsFlag>(
-      FlutterSemanticsFlag::kFlutterSemanticsFlagHasExpandedState);
+  auto updated_flags = FlutterSemanticsFlags{
+      .is_expanded = FlutterTristate::kFlutterTristateFalse,
+  };
+  root.flags2 = &updated_flags;
+
   bridge->AddFlutterSemanticsNodeUpdate(root);
   bridge->CommitUpdates();
 
@@ -268,7 +326,8 @@ TEST(FlutterWindowsViewTest, Shutdown) {
         .WillOnce(Return(&render_context));
     EXPECT_CALL(render_context, ClearCurrent).WillOnce(Return(true));
 
-    view = engine->CreateView(std::move(window_binding_handler));
+    view = engine->CreateView(std::move(window_binding_handler), false,
+                              BoxConstraints(), /*allow_implicit_view=*/true);
   }
 
   // The view must be removed before the surface can be destroyed.
@@ -293,8 +352,10 @@ TEST(FlutterWindowsViewTest, KeySequence) {
 
   test_response = false;
 
-  std::unique_ptr<FlutterWindowsView> view = engine->CreateView(
-      std::make_unique<NiceMock<MockWindowBindingHandler>>());
+  std::unique_ptr<FlutterWindowsView> view =
+      engine->CreateView(std::make_unique<NiceMock<MockWindowBindingHandler>>(),
+                         /*is_sized_to_content=*/false, BoxConstraints(),
+                         /*allow_implicit_view=*/true);
 
   view->OnKey(kVirtualKeyA, kScanCodeKeyA, WM_KEYDOWN, 'a', false, false,
               [](bool handled) {});
@@ -309,8 +370,10 @@ TEST(FlutterWindowsViewTest, KeySequence) {
 TEST(FlutterWindowsViewTest, KeyEventCallback) {
   std::unique_ptr<FlutterWindowsEngine> engine = GetTestEngine();
 
-  std::unique_ptr<FlutterWindowsView> view = engine->CreateView(
-      std::make_unique<NiceMock<MockWindowBindingHandler>>());
+  std::unique_ptr<FlutterWindowsView> view =
+      engine->CreateView(std::make_unique<NiceMock<MockWindowBindingHandler>>(),
+                         /*is_sized_to_content=*/false, BoxConstraints(),
+                         /*allow_implicit_view=*/true);
 
   class MockCallback {
    public:
@@ -351,7 +414,9 @@ TEST(FlutterWindowsViewTest, EnableSemantics) {
   auto window_binding_handler =
       std::make_unique<NiceMock<MockWindowBindingHandler>>();
   std::unique_ptr<FlutterWindowsView> view =
-      engine->CreateView(std::move(window_binding_handler));
+      engine->CreateView(std::move(window_binding_handler),
+                         /*is_sized_to_content=*/false, BoxConstraints(),
+                         /*allow_implicit_view=*/true);
 
   view->OnUpdateSemanticsEnabled(true);
   EXPECT_TRUE(semantics_enabled);
@@ -368,7 +433,9 @@ TEST(FlutterWindowsViewTest, AddSemanticsNodeUpdate) {
   auto window_binding_handler =
       std::make_unique<NiceMock<MockWindowBindingHandler>>();
   std::unique_ptr<FlutterWindowsView> view =
-      engine->CreateView(std::move(window_binding_handler));
+      engine->CreateView(std::move(window_binding_handler),
+                         /*is_sized_to_content=*/false, BoxConstraints(),
+                         /*allow_implicit_view=*/true);
 
   // Enable semantics to instantiate accessibility bridge.
   view->OnUpdateSemanticsEnabled(true);
@@ -381,6 +448,8 @@ TEST(FlutterWindowsViewTest, AddSemanticsNodeUpdate) {
   node.label = "name";
   node.value = "value";
   node.platform_view_id = -1;
+  auto flags = FlutterSemanticsFlags{};
+  node.flags2 = &flags;
   bridge->AddFlutterSemanticsNodeUpdate(node);
   bridge->CommitUpdates();
 
@@ -464,8 +533,10 @@ TEST(FlutterWindowsViewTest, AddSemanticsNodeUpdateWithChildren) {
         return kSuccess;
       };
 
-  std::unique_ptr<FlutterWindowsView> view = engine->CreateView(
-      std::make_unique<NiceMock<MockWindowBindingHandler>>());
+  std::unique_ptr<FlutterWindowsView> view =
+      engine->CreateView(std::make_unique<NiceMock<MockWindowBindingHandler>>(),
+                         /*is_sized_to_content=*/false, BoxConstraints(),
+                         /*allow_implicit_view=*/true);
 
   // Enable semantics to instantiate accessibility bridge.
   view->OnUpdateSemanticsEnabled(true);
@@ -479,18 +550,23 @@ TEST(FlutterWindowsViewTest, AddSemanticsNodeUpdateWithChildren) {
   node0.child_count = node0_children.size();
   node0.children_in_traversal_order = node0_children.data();
   node0.children_in_hit_test_order = node0_children.data();
+  auto empty_flags = FlutterSemanticsFlags{};
+  node0.flags2 = &empty_flags;
 
   FlutterSemanticsNode2 node1{sizeof(FlutterSemanticsNode2), 1};
   node1.label = "prefecture";
   node1.value = "Kyoto";
+  node1.flags2 = &empty_flags;
   FlutterSemanticsNode2 node2{sizeof(FlutterSemanticsNode2), 2};
   std::vector<int32_t> node2_children{3};
   node2.child_count = node2_children.size();
   node2.children_in_traversal_order = node2_children.data();
   node2.children_in_hit_test_order = node2_children.data();
+  node2.flags2 = &empty_flags;
   FlutterSemanticsNode2 node3{sizeof(FlutterSemanticsNode2), 3};
   node3.label = "city";
   node3.value = "Uji";
+  node3.flags2 = &empty_flags;
 
   bridge->AddFlutterSemanticsNodeUpdate(node0);
   bridge->AddFlutterSemanticsNodeUpdate(node1);
@@ -660,8 +736,10 @@ TEST(FlutterWindowsViewTest, NonZeroSemanticsRoot) {
         return kSuccess;
       };
 
-  std::unique_ptr<FlutterWindowsView> view = engine->CreateView(
-      std::make_unique<NiceMock<MockWindowBindingHandler>>());
+  std::unique_ptr<FlutterWindowsView> view =
+      engine->CreateView(std::make_unique<NiceMock<MockWindowBindingHandler>>(),
+                         /*is_sized_to_content=*/false, BoxConstraints(),
+                         /*allow_implicit_view=*/true);
 
   // Enable semantics to instantiate accessibility bridge.
   view->OnUpdateSemanticsEnabled(true);
@@ -675,11 +753,13 @@ TEST(FlutterWindowsViewTest, NonZeroSemanticsRoot) {
   node1.child_count = node1_children.size();
   node1.children_in_traversal_order = node1_children.data();
   node1.children_in_hit_test_order = node1_children.data();
+  auto empty_flags = FlutterSemanticsFlags{};
+  node1.flags2 = &empty_flags;
 
   FlutterSemanticsNode2 node2{sizeof(FlutterSemanticsNode2), 2};
   node2.label = "prefecture";
   node2.value = "Kyoto";
-
+  node2.flags2 = &empty_flags;
   bridge->AddFlutterSemanticsNodeUpdate(node1);
   bridge->AddFlutterSemanticsNodeUpdate(node2);
   bridge->CommitUpdates();
@@ -790,8 +870,10 @@ TEST(FlutterWindowsViewTest, AccessibilityHitTesting) {
         return kSuccess;
       };
 
-  std::unique_ptr<FlutterWindowsView> view = engine->CreateView(
-      std::make_unique<NiceMock<MockWindowBindingHandler>>());
+  std::unique_ptr<FlutterWindowsView> view =
+      engine->CreateView(std::make_unique<NiceMock<MockWindowBindingHandler>>(),
+                         /*is_sized_to_content=*/false, BoxConstraints(),
+                         /*allow_implicit_view=*/true);
 
   // Enable semantics to instantiate accessibility bridge.
   view->OnUpdateSemanticsEnabled(true);
@@ -801,12 +883,14 @@ TEST(FlutterWindowsViewTest, AccessibilityHitTesting) {
 
   // Add root node at origin. Size 500x500.
   FlutterSemanticsNode2 node0{sizeof(FlutterSemanticsNode2), 0};
+  auto empty_flags = FlutterSemanticsFlags{};
   std::vector<int32_t> node0_children{1, 2};
   node0.rect = {0, 0, 500, 500};
   node0.transform = kIdentityTransform;
   node0.child_count = node0_children.size();
   node0.children_in_traversal_order = node0_children.data();
   node0.children_in_hit_test_order = node0_children.data();
+  node0.flags2 = &empty_flags;
 
   // Add node 1 located at 0,0 relative to node 0. Size 250x500.
   FlutterSemanticsNode2 node1{sizeof(FlutterSemanticsNode2), 1};
@@ -814,6 +898,7 @@ TEST(FlutterWindowsViewTest, AccessibilityHitTesting) {
   node1.transform = kIdentityTransform;
   node1.label = "prefecture";
   node1.value = "Kyoto";
+  node1.flags2 = &empty_flags;
 
   // Add node 2 located at 250,0 relative to node 0. Size 250x500.
   FlutterSemanticsNode2 node2{sizeof(FlutterSemanticsNode2), 2};
@@ -823,6 +908,7 @@ TEST(FlutterWindowsViewTest, AccessibilityHitTesting) {
   node2.child_count = node2_children.size();
   node2.children_in_traversal_order = node2_children.data();
   node2.children_in_hit_test_order = node2_children.data();
+  node2.flags2 = &empty_flags;
 
   // Add node 3 located at 0,250 relative to node 2. Size 250, 250.
   FlutterSemanticsNode2 node3{sizeof(FlutterSemanticsNode2), 3};
@@ -830,6 +916,7 @@ TEST(FlutterWindowsViewTest, AccessibilityHitTesting) {
   node3.transform = {1, 0, 0, 0, 1, 250, 0, 0, 1};
   node3.label = "city";
   node3.value = "Uji";
+  node3.flags2 = &empty_flags;
 
   bridge->AddFlutterSemanticsNodeUpdate(node0);
   bridge->AddFlutterSemanticsNodeUpdate(node1);
@@ -913,8 +1000,10 @@ TEST(FlutterWindowsViewTest, WindowResizeTests) {
 
   engine_modifier.SetEGLManager(std::move(egl_manager));
 
-  std::unique_ptr<FlutterWindowsView> view = engine->CreateView(
-      std::make_unique<NiceMock<MockWindowBindingHandler>>());
+  std::unique_ptr<FlutterWindowsView> view =
+      engine->CreateView(std::make_unique<NiceMock<MockWindowBindingHandler>>(),
+                         /*is_sized_to_content=*/false, BoxConstraints(),
+                         /*allow_implicit_view=*/true);
 
   fml::AutoResetWaitableEvent metrics_sent_latch;
   engine_modifier.embedder_api().SendWindowMetricsEvent = MOCK_ENGINE_PROC(
@@ -925,21 +1014,19 @@ TEST(FlutterWindowsViewTest, WindowResizeTests) {
         return kSuccess;
       }));
 
-  fml::AutoResetWaitableEvent resized_latch;
-  std::thread([&resized_latch, &view]() {
-    // Start the window resize. This sends the new window metrics
-    // and then blocks until another thread completes the window resize.
-    EXPECT_TRUE(view->OnWindowSizeChanged(500, 500));
-    resized_latch.Signal();
-  }).detach();
+  // Simulate raster thread.
+  std::thread frame_thread([&metrics_sent_latch, &view]() {
+    metrics_sent_latch.Wait();
+    // Frame generated and presented from the raster thread.
+    EXPECT_TRUE(view->OnFrameGenerated(500, 500));
+    view->OnFramePresented();
+  });
 
-  // Wait until the platform thread has started the window resize.
-  metrics_sent_latch.Wait();
-
-  // Complete the window resize by reporting a frame with the new window size.
-  ASSERT_TRUE(view->OnFrameGenerated(500, 500));
-  view->OnFramePresented();
-  resized_latch.Wait();
+  // Start the window resize. This sends the new window metrics
+  // and then blocks polling run loop until another thread completes the window
+  // resize.
+  EXPECT_TRUE(view->OnWindowSizeChanged(500, 500));
+  frame_thread.join();
 }
 
 // Verify that an empty frame completes a view resize.
@@ -965,7 +1052,7 @@ TEST(FlutterWindowsViewTest, TestEmptyFrameResizes) {
   EXPECT_CALL(*surface.get(), Destroy).WillOnce(Return(true));
 
   EXPECT_CALL(*egl_manager.get(),
-              CreateWindowSurface(_, /*width=*/500, /*height=*/500))
+              CreateWindowSurface(_, /*width=*/500, /*height=*/300))
       .WillOnce(Return(std::move((resized_surface))));
   EXPECT_CALL(*resized_surface_ptr, MakeCurrent).WillOnce(Return(true));
   EXPECT_CALL(*resized_surface_ptr, SetVSyncEnabled).WillOnce(Return(true));
@@ -982,28 +1069,28 @@ TEST(FlutterWindowsViewTest, TestEmptyFrameResizes) {
         return kSuccess;
       }));
 
-  std::unique_ptr<FlutterWindowsView> view = engine->CreateView(
-      std::make_unique<NiceMock<MockWindowBindingHandler>>());
+  std::unique_ptr<FlutterWindowsView> view =
+      engine->CreateView(std::make_unique<NiceMock<MockWindowBindingHandler>>(),
+                         /*is_sized_to_content=*/false, BoxConstraints(),
+                         /*allow_implicit_view=*/true);
 
   ViewModifier view_modifier{view.get()};
   engine_modifier.SetEGLManager(std::move(egl_manager));
   view_modifier.SetSurface(std::move(surface));
 
-  fml::AutoResetWaitableEvent resized_latch;
-  std::thread([&resized_latch, &view]() {
-    // Start the window resize. This sends the new window metrics
-    // and then blocks until another thread completes the window resize.
-    EXPECT_TRUE(view->OnWindowSizeChanged(500, 500));
-    resized_latch.Signal();
-  }).detach();
+  // Simulate raster thread.
+  std::thread frame_thread([&metrics_sent_latch, &view]() {
+    metrics_sent_latch.Wait();
 
-  // Wait until the platform thread has started the window resize.
-  metrics_sent_latch.Wait();
+    // Empty frame generated and presented from the raster thread.
+    EXPECT_TRUE(view->OnEmptyFrameGenerated());
+    view->OnFramePresented();
+  });
 
-  // Complete the window resize by reporting an empty frame.
-  view->OnEmptyFrameGenerated();
-  view->OnFramePresented();
-  resized_latch.Wait();
+  // Start the window resize. This sends the new window metrics
+  // and then blocks until another thread completes the window resize.
+  EXPECT_TRUE(view->OnWindowSizeChanged(500, 300));
+  frame_thread.join();
 }
 
 // A window resize can be interleaved between a frame generation and
@@ -1026,8 +1113,10 @@ TEST(FlutterWindowsViewTest, WindowResizeRace) {
   EXPECT_CALL(*surface.get(), IsValid).WillRepeatedly(Return(true));
   EXPECT_CALL(*surface.get(), Destroy).WillOnce(Return(true));
 
-  std::unique_ptr<FlutterWindowsView> view = engine->CreateView(
-      std::make_unique<NiceMock<MockWindowBindingHandler>>());
+  std::unique_ptr<FlutterWindowsView> view =
+      engine->CreateView(std::make_unique<NiceMock<MockWindowBindingHandler>>(),
+                         /*is_sized_to_content=*/false, BoxConstraints(),
+                         /*allow_implicit_view=*/true);
 
   ViewModifier view_modifier{view.get()};
   engine_modifier.SetEGLManager(std::move(egl_manager));
@@ -1038,15 +1127,7 @@ TEST(FlutterWindowsViewTest, WindowResizeRace) {
 
   // Inject a window resize between the frame generation and
   // frame presentation. The new size invalidates the current frame.
-  fml::AutoResetWaitableEvent resized_latch;
-  std::thread([&resized_latch, &view]() {
-    // The resize is never completed. The view times out and returns false.
-    EXPECT_FALSE(view->OnWindowSizeChanged(500, 500));
-    resized_latch.Signal();
-  }).detach();
-
-  // Wait until the platform thread has started the window resize.
-  resized_latch.Wait();
+  EXPECT_FALSE(view->OnWindowSizeChanged(500, 500));
 
   // Complete the invalidated frame while a resize is pending. Although this
   // might mean that we presented a frame with the wrong size, this should not
@@ -1074,8 +1155,10 @@ TEST(FlutterWindowsViewTest, WindowResizeInvalidSurface) {
   EXPECT_CALL(*surface.get(), IsValid).WillRepeatedly(Return(false));
   EXPECT_CALL(*surface.get(), Destroy).WillOnce(Return(false));
 
-  std::unique_ptr<FlutterWindowsView> view = engine->CreateView(
-      std::make_unique<NiceMock<MockWindowBindingHandler>>());
+  std::unique_ptr<FlutterWindowsView> view =
+      engine->CreateView(std::make_unique<NiceMock<MockWindowBindingHandler>>(),
+                         /*is_sized_to_content=*/false, BoxConstraints(),
+                         /*allow_implicit_view=*/true);
 
   ViewModifier view_modifier{view.get()};
   engine_modifier.SetEGLManager(std::move(egl_manager));
@@ -1102,8 +1185,10 @@ TEST(FlutterWindowsViewTest, WindowResizeWithoutSurface) {
 
   EXPECT_CALL(*egl_manager.get(), CreateWindowSurface).Times(0);
 
-  std::unique_ptr<FlutterWindowsView> view = engine->CreateView(
-      std::make_unique<NiceMock<MockWindowBindingHandler>>());
+  std::unique_ptr<FlutterWindowsView> view =
+      engine->CreateView(std::make_unique<NiceMock<MockWindowBindingHandler>>(),
+                         /*is_sized_to_content=*/false, BoxConstraints(),
+                         /*allow_implicit_view=*/true);
 
   modifier.SetEGLManager(std::move(egl_manager));
 
@@ -1123,7 +1208,9 @@ TEST(FlutterWindowsViewTest, WindowRepaintTests) {
   EngineModifier modifier(engine.get());
 
   FlutterWindowsView view{kImplicitViewId, engine.get(),
-                          std::make_unique<flutter::FlutterWindow>(100, 100)};
+                          std::make_unique<flutter::FlutterWindow>(
+                              100, 100, engine->display_manager()),
+                          /*is_sized_to_content=*/false, BoxConstraints()};
 
   bool schedule_frame_called = false;
   modifier.embedder_api().ScheduleFrame =
@@ -1150,8 +1237,10 @@ TEST(FlutterWindowsViewTest, CheckboxNativeState) {
         return kSuccess;
       };
 
-  std::unique_ptr<FlutterWindowsView> view = engine->CreateView(
-      std::make_unique<NiceMock<MockWindowBindingHandler>>());
+  std::unique_ptr<FlutterWindowsView> view =
+      engine->CreateView(std::make_unique<NiceMock<MockWindowBindingHandler>>(),
+                         /*is_sized_to_content=*/false, BoxConstraints(),
+                         /*allow_implicit_view=*/true);
 
   // Enable semantics to instantiate accessibility bridge.
   view->OnUpdateSemanticsEnabled(true);
@@ -1168,9 +1257,10 @@ TEST(FlutterWindowsViewTest, CheckboxNativeState) {
   root.decreased_value = "";
   root.child_count = 0;
   root.custom_accessibility_actions_count = 0;
-  root.flags = static_cast<FlutterSemanticsFlag>(
-      FlutterSemanticsFlag::kFlutterSemanticsFlagHasCheckedState |
-      FlutterSemanticsFlag::kFlutterSemanticsFlagIsChecked);
+  auto flags = FlutterSemanticsFlags{
+      .is_checked = FlutterCheckState::kFlutterCheckStateTrue,
+  };
+  root.flags2 = &flags;
   bridge->AddFlutterSemanticsNodeUpdate(root);
 
   bridge->CommitUpdates();
@@ -1208,8 +1298,10 @@ TEST(FlutterWindowsViewTest, CheckboxNativeState) {
   }
 
   // Test unchecked too.
-  root.flags = static_cast<FlutterSemanticsFlag>(
-      FlutterSemanticsFlag::kFlutterSemanticsFlagHasCheckedState);
+  auto updated_flags = FlutterSemanticsFlags{
+      .is_checked = FlutterCheckState::kFlutterCheckStateFalse,
+  };
+  root.flags2 = &updated_flags;
   bridge->AddFlutterSemanticsNodeUpdate(root);
   bridge->CommitUpdates();
 
@@ -1246,9 +1338,10 @@ TEST(FlutterWindowsViewTest, CheckboxNativeState) {
   }
 
   // Now check mixed state.
-  root.flags = static_cast<FlutterSemanticsFlag>(
-      FlutterSemanticsFlag::kFlutterSemanticsFlagHasCheckedState |
-      FlutterSemanticsFlag::kFlutterSemanticsFlagIsCheckStateMixed);
+  auto updated_mixe_flags = FlutterSemanticsFlags{
+      .is_checked = FlutterCheckState::kFlutterCheckStateMixed,
+  };
+  root.flags2 = &updated_mixe_flags;
   bridge->AddFlutterSemanticsNodeUpdate(root);
   bridge->CommitUpdates();
 
@@ -1294,8 +1387,10 @@ TEST(FlutterWindowsViewTest, SwitchNativeState) {
         return kSuccess;
       };
 
-  std::unique_ptr<FlutterWindowsView> view = engine->CreateView(
-      std::make_unique<NiceMock<MockWindowBindingHandler>>());
+  std::unique_ptr<FlutterWindowsView> view =
+      engine->CreateView(std::make_unique<NiceMock<MockWindowBindingHandler>>(),
+                         /*is_sized_to_content=*/false, BoxConstraints(),
+                         /*allow_implicit_view=*/true);
 
   // Enable semantics to instantiate accessibility bridge.
   view->OnUpdateSemanticsEnabled(true);
@@ -1312,9 +1407,11 @@ TEST(FlutterWindowsViewTest, SwitchNativeState) {
   root.decreased_value = "";
   root.child_count = 0;
   root.custom_accessibility_actions_count = 0;
-  root.flags = static_cast<FlutterSemanticsFlag>(
-      FlutterSemanticsFlag::kFlutterSemanticsFlagHasToggledState |
-      FlutterSemanticsFlag::kFlutterSemanticsFlagIsToggled);
+
+  auto flags = FlutterSemanticsFlags{
+      .is_toggled = FlutterTristate::kFlutterTristateTrue,
+  };
+  root.flags2 = &flags;
   bridge->AddFlutterSemanticsNodeUpdate(root);
 
   bridge->CommitUpdates();
@@ -1363,8 +1460,11 @@ TEST(FlutterWindowsViewTest, SwitchNativeState) {
   }
 
   // Test unpressed too.
-  root.flags = static_cast<FlutterSemanticsFlag>(
-      FlutterSemanticsFlag::kFlutterSemanticsFlagHasToggledState);
+  auto updated_flags = FlutterSemanticsFlags{
+      .is_toggled = FlutterTristate::kFlutterTristateFalse,
+  };
+  root.flags2 = &updated_flags;
+
   bridge->AddFlutterSemanticsNodeUpdate(root);
   bridge->CommitUpdates();
 
@@ -1411,8 +1511,10 @@ TEST(FlutterWindowsViewTest, TooltipNodeData) {
         return kSuccess;
       };
 
-  std::unique_ptr<FlutterWindowsView> view = engine->CreateView(
-      std::make_unique<NiceMock<MockWindowBindingHandler>>());
+  std::unique_ptr<FlutterWindowsView> view =
+      engine->CreateView(std::make_unique<NiceMock<MockWindowBindingHandler>>(),
+                         /*is_sized_to_content=*/false, BoxConstraints(),
+                         /*allow_implicit_view=*/true);
 
   // Enable semantics to instantiate accessibility bridge.
   view->OnUpdateSemanticsEnabled(true);
@@ -1430,8 +1532,10 @@ TEST(FlutterWindowsViewTest, TooltipNodeData) {
   root.tooltip = "tooltip";
   root.child_count = 0;
   root.custom_accessibility_actions_count = 0;
-  root.flags = static_cast<FlutterSemanticsFlag>(
-      FlutterSemanticsFlag::kFlutterSemanticsFlagIsTextField);
+  auto flags = FlutterSemanticsFlags{
+      .is_text_field = true,
+  };
+  root.flags2 = &flags;
   bridge->AddFlutterSemanticsNodeUpdate(root);
 
   bridge->CommitUpdates();
@@ -1490,8 +1594,10 @@ TEST(FlutterWindowsViewTest, DisablesVSyncAtStartup) {
   EngineModifier modifier{engine.get()};
   modifier.SetEGLManager(std::move(egl_manager));
 
-  std::unique_ptr<FlutterWindowsView> view = engine->CreateView(
-      std::make_unique<NiceMock<MockWindowBindingHandler>>());
+  std::unique_ptr<FlutterWindowsView> view =
+      engine->CreateView(std::make_unique<NiceMock<MockWindowBindingHandler>>(),
+                         /*is_sized_to_content=*/false, BoxConstraints(),
+                         /*allow_implicit_view=*/true);
 }
 
 // Blocks until the v-blank if it is enabled by the window.
@@ -1525,8 +1631,10 @@ TEST(FlutterWindowsViewTest, EnablesVSyncAtStartup) {
   EngineModifier modifier{engine.get()};
   modifier.SetEGLManager(std::move(egl_manager));
 
-  std::unique_ptr<FlutterWindowsView> view = engine->CreateView(
-      std::make_unique<NiceMock<MockWindowBindingHandler>>());
+  std::unique_ptr<FlutterWindowsView> view =
+      engine->CreateView(std::make_unique<NiceMock<MockWindowBindingHandler>>(),
+                         /*is_sized_to_content=*/false, BoxConstraints(),
+                         /*allow_implicit_view=*/true);
 }
 
 // Don't block until the v-blank if it is disabled by the window.
@@ -1568,8 +1676,10 @@ TEST(FlutterWindowsViewTest, DisablesVSyncAfterStartup) {
   EngineModifier modifier{engine.get()};
   modifier.SetEGLManager(std::move(egl_manager));
 
-  std::unique_ptr<FlutterWindowsView> view = engine->CreateView(
-      std::make_unique<NiceMock<MockWindowBindingHandler>>());
+  std::unique_ptr<FlutterWindowsView> view =
+      engine->CreateView(std::make_unique<NiceMock<MockWindowBindingHandler>>(),
+                         /*is_sized_to_content=*/false, BoxConstraints(),
+                         /*allow_implicit_view=*/true);
 }
 
 // Blocks until the v-blank if it is enabled by the window.
@@ -1614,8 +1724,10 @@ TEST(FlutterWindowsViewTest, EnablesVSyncAfterStartup) {
   EngineModifier modifier{engine.get()};
   modifier.SetEGLManager(std::move(egl_manager));
 
-  std::unique_ptr<FlutterWindowsView> view = engine->CreateView(
-      std::make_unique<NiceMock<MockWindowBindingHandler>>());
+  std::unique_ptr<FlutterWindowsView> view =
+      engine->CreateView(std::make_unique<NiceMock<MockWindowBindingHandler>>(),
+                         /*is_sized_to_content=*/false, BoxConstraints(),
+                         /*allow_implicit_view=*/true);
 }
 
 // Desktop Window Manager composition can be disabled on Windows 7.
@@ -1660,7 +1772,9 @@ TEST(FlutterWindowsViewTest, UpdatesVSyncOnDwmUpdates) {
     engine_modifier.SetEGLManager(std::move(egl_manager));
 
     view = engine->CreateView(
-        std::make_unique<NiceMock<MockWindowBindingHandler>>());
+        std::make_unique<NiceMock<MockWindowBindingHandler>>(), false,
+        BoxConstraints(),
+        /*allow_implicit_view=*/true);
   }
 
   // Disabling DWM composition should enable vsync blocking on the surface.
@@ -1680,6 +1794,185 @@ TEST(FlutterWindowsViewTest, UpdatesVSyncOnDwmUpdates) {
 
     engine->OnDwmCompositionChanged();
   }
+}
+
+TEST(FlutterWindowsViewTest, FocusTriggersWindowFocus) {
+  std::unique_ptr<FlutterWindowsEngine> engine = GetTestEngine();
+  auto window_binding_handler =
+      std::make_unique<NiceMock<MockWindowBindingHandler>>();
+  EXPECT_CALL(*window_binding_handler, Focus()).WillOnce(Return(true));
+  std::unique_ptr<FlutterWindowsView> view =
+      engine->CreateView(std::move(window_binding_handler),
+                         /*is_sized_to_content=*/false, BoxConstraints(),
+                         /*allow_implicit_view=*/true);
+  EXPECT_TRUE(view->Focus());
+}
+
+TEST(FlutterWindowsViewTest, OnFocusTriggersSendFocusViewEvent) {
+  std::unique_ptr<FlutterWindowsEngine> engine = GetTestEngine();
+  auto window_binding_handler =
+      std::make_unique<NiceMock<MockWindowBindingHandler>>();
+  std::unique_ptr<FlutterWindowsView> view =
+      engine->CreateView(std::move(window_binding_handler),
+                         /*is_sized_to_content=*/false, BoxConstraints(),
+                         /*allow_implicit_view=*/true);
+
+  EngineModifier modifier(engine.get());
+  bool received_focus_event = false;
+  modifier.embedder_api().SendViewFocusEvent = MOCK_ENGINE_PROC(
+      SendViewFocusEvent, [&](FLUTTER_API_SYMBOL(FlutterEngine) raw_engine,
+                              FlutterViewFocusEvent const* event) {
+        EXPECT_EQ(event->state, FlutterViewFocusState::kFocused);
+        EXPECT_EQ(event->direction, FlutterViewFocusDirection::kUndefined);
+        EXPECT_EQ(event->view_id, view->view_id());
+        EXPECT_EQ(event->struct_size, sizeof(FlutterViewFocusEvent));
+        received_focus_event = true;
+        return kSuccess;
+      });
+  view->OnFocus(FlutterViewFocusState::kFocused,
+                FlutterViewFocusDirection::kUndefined);
+  EXPECT_TRUE(received_focus_event);
+}
+
+TEST(FlutterWindowsViewTest, WindowMetricsEventContainsDisplayId) {
+  std::unique_ptr<FlutterWindowsEngine> engine = GetTestEngine();
+  EngineModifier modifier(engine.get());
+
+  auto window_binding_handler =
+      std::make_unique<NiceMock<MockWindowBindingHandler>>();
+  EXPECT_CALL(*window_binding_handler, GetDisplayId)
+      .WillOnce(testing::Return(12));
+  FlutterWindowsView view{kImplicitViewId, engine.get(),
+                          std::move(window_binding_handler), false,
+                          BoxConstraints()};
+
+  FlutterWindowMetricsEvent event = view.CreateWindowMetricsEvent();
+  EXPECT_EQ(event.display_id, 12);
+}
+
+TEST(FlutterWindowsViewTest, SizeChangeTriggersMetricsEventWhichHasDisplayId) {
+  std::unique_ptr<FlutterWindowsEngine> engine = GetTestEngine();
+  EngineModifier modifier(engine.get());
+
+  auto window_binding_handler =
+      std::make_unique<NiceMock<MockWindowBindingHandler>>();
+  EXPECT_CALL(*window_binding_handler, GetDisplayId)
+      .WillOnce(testing::Return(12));
+  FlutterWindowsView view{kImplicitViewId, engine.get(),
+                          std::move(window_binding_handler), false,
+                          BoxConstraints()};
+
+  bool received_metrics = false;
+  modifier.embedder_api().SendWindowMetricsEvent = MOCK_ENGINE_PROC(
+      SendWindowMetricsEvent,
+      ([&received_metrics](auto engine,
+                           const FlutterWindowMetricsEvent* event) {
+        received_metrics = true;
+        EXPECT_EQ(event->display_id, 12);
+        return kSuccess;
+      }));
+  view.OnWindowSizeChanged(100, 100);
+  EXPECT_TRUE(received_metrics);
+}
+
+// Verify that the first frame callback fires after OnFramePresented (OpenGL
+// rendering path).
+TEST(FlutterWindowsViewTest, FirstFrameCallbackFiresOnFramePresented) {
+  std::unique_ptr<FlutterWindowsEngine> engine = GetTestEngine();
+
+  std::unique_ptr<FlutterWindowsView> view =
+      engine->CreateView(std::make_unique<NiceMock<MockWindowBindingHandler>>(),
+                         /*is_sized_to_content=*/false, BoxConstraints(),
+                         /*allow_implicit_view=*/true);
+
+  bool callback_fired = false;
+  view->SetFirstFrameCallback([&callback_fired]() { callback_fired = true; });
+
+  // Simulate the raster thread presenting a frame.
+  view->OnFramePresented();
+
+  // The callback is posted to the platform thread's task runner.
+  // Process pending tasks to execute it.
+  engine->task_runner()->ProcessTasks();
+
+  EXPECT_TRUE(callback_fired);
+}
+
+// Verify that the first frame callback fires after PresentSoftwareBitmap
+// (software rendering path).
+TEST(FlutterWindowsViewTest, FirstFrameCallbackFiresOnSoftwareBitmapPresent) {
+  std::unique_ptr<FlutterWindowsEngine> engine = GetTestEngine();
+
+  auto window_binding_handler =
+      std::make_unique<NiceMock<MockWindowBindingHandler>>();
+  EXPECT_CALL(*window_binding_handler, OnBitmapSurfaceUpdated)
+      .WillOnce(Return(true));
+
+  std::unique_ptr<FlutterWindowsView> view =
+      engine->CreateView(std::move(window_binding_handler),
+                         /*is_sized_to_content=*/false, BoxConstraints(),
+                         /*allow_implicit_view=*/true);
+
+  bool callback_fired = false;
+  view->SetFirstFrameCallback([&callback_fired]() { callback_fired = true; });
+
+  // Simulate software rendering presenting a bitmap.
+  const uint32_t pixel = 0;
+  view->PresentSoftwareBitmap(&pixel, sizeof(pixel), 1);
+
+  // Process pending tasks.
+  engine->task_runner()->ProcessTasks();
+
+  EXPECT_TRUE(callback_fired);
+}
+
+// Verify that the first frame callback fires only once, even if multiple
+// frames are presented.
+TEST(FlutterWindowsViewTest, FirstFrameCallbackFiresOnlyOnce) {
+  std::unique_ptr<FlutterWindowsEngine> engine = GetTestEngine();
+
+  std::unique_ptr<FlutterWindowsView> view =
+      engine->CreateView(std::make_unique<NiceMock<MockWindowBindingHandler>>(),
+                         /*is_sized_to_content=*/false, BoxConstraints(),
+                         /*allow_implicit_view=*/true);
+
+  int callback_count = 0;
+  view->SetFirstFrameCallback([&callback_count]() { callback_count++; });
+
+  // Present two frames.
+  view->OnFramePresented();
+  view->OnFramePresented();
+
+  // Process all pending tasks.
+  engine->task_runner()->ProcessTasks();
+
+  EXPECT_EQ(callback_count, 1);
+}
+
+// Verify that the first frame callback does not fire if PresentSoftwareBitmap
+// fails.
+TEST(FlutterWindowsViewTest, FirstFrameCallbackSkippedOnFailedSoftwarePresent) {
+  std::unique_ptr<FlutterWindowsEngine> engine = GetTestEngine();
+
+  auto window_binding_handler =
+      std::make_unique<NiceMock<MockWindowBindingHandler>>();
+  EXPECT_CALL(*window_binding_handler, OnBitmapSurfaceUpdated)
+      .WillOnce(Return(false));
+
+  std::unique_ptr<FlutterWindowsView> view =
+      engine->CreateView(std::move(window_binding_handler),
+                         /*is_sized_to_content=*/false, BoxConstraints(),
+                         /*allow_implicit_view=*/true);
+
+  bool callback_fired = false;
+  view->SetFirstFrameCallback([&callback_fired]() { callback_fired = true; });
+
+  const uint32_t pixel = 0;
+  view->PresentSoftwareBitmap(&pixel, sizeof(pixel), 1);
+
+  engine->task_runner()->ProcessTasks();
+
+  EXPECT_FALSE(callback_fired);
 }
 
 }  // namespace testing

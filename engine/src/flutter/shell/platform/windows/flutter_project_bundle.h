@@ -6,16 +6,42 @@
 #define FLUTTER_SHELL_PLATFORM_WINDOWS_FLUTTER_PROJECT_BUNDLE_H_
 
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "flutter/shell/platform/embedder/embedder.h"
+#include "flutter/shell/platform/windows/egl/manager.h"
 #include "flutter/shell/platform/windows/public/flutter_windows.h"
 
 namespace flutter {
 
 using UniqueAotDataPtr =
     std::unique_ptr<_FlutterEngineAOTData, FlutterEngineCollectAOTDataFnPtr>;
+
+enum class FlutterGpuPreference {
+  NoPreference,
+  LowPowerPreference,
+  HighPerformancePreference,
+};
+
+enum class FlutterUIThreadPolicy {
+  Default,
+  RunOnPlatformThread,
+  RunOnSeparateThread,
+};
+
+enum class FlutterAccessibilityMode {
+  Default,
+  IAccessible,
+  IAccessibleEx,
+};
+
+enum class FlutterImpellerSwitch {
+  Default,
+  Enabled,
+  Disabled,
+};
 
 // The data associated with a Flutter project needed to run it in an engine.
 class FlutterProjectBundle {
@@ -59,6 +85,28 @@ class FlutterProjectBundle {
     return dart_entrypoint_arguments_;
   }
 
+  // Returns the app's GPU preference.
+  FlutterGpuPreference gpu_preference() const { return gpu_preference_; }
+
+  // Returns thread policy for running the UI isolate.
+  FlutterUIThreadPolicy ui_thread_policy() { return ui_thread_policy_; }
+
+  // Returns the accessibility mode.
+  FlutterAccessibilityMode accessibility_mode() const {
+    return accessibility_mode_;
+  }
+
+  // Returns the Impeller enablement switch.
+  FlutterImpellerSwitch impeller_switch() const { return impeller_switch_; }
+
+  // Returns whether the Flutter GPU API is enabled.
+  bool enable_flutter_gpu() const { return enable_flutter_gpu_; }
+
+  // Returns the cap on the D3D11 feature level that ANGLE may use, if set.
+  std::optional<egl::D3DFeatureLevel> max_d3d_feature_level() const {
+    return max_d3d_feature_level_;
+  }
+
  private:
   std::filesystem::path assets_path_;
   std::filesystem::path icu_path_;
@@ -74,6 +122,26 @@ class FlutterProjectBundle {
 
   // Engine switches.
   std::vector<std::string> engine_switches_;
+
+  // App's GPU preference.
+  FlutterGpuPreference gpu_preference_;
+
+  // Thread policy for running the UI isolate.
+  FlutterUIThreadPolicy ui_thread_policy_;
+
+  // The current accessibility mode.
+  FlutterAccessibilityMode accessibility_mode_;
+
+  // The Impeller enablement switch.
+  FlutterImpellerSwitch impeller_switch_ = FlutterImpellerSwitch::Default;
+
+  // Whether the Flutter GPU API is enabled.
+  bool enable_flutter_gpu_ = false;
+
+  // Cap on the D3D11 feature level that ANGLE may use. Set from the
+  // FLUTTER_WINDOWS_MAX_D3D_FEATURE_LEVEL environment variable in debug and
+  // profile builds.
+  std::optional<egl::D3DFeatureLevel> max_d3d_feature_level_;
 };
 
 }  // namespace flutter

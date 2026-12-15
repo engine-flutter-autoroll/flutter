@@ -1,3 +1,7 @@
+// Copyright 2013 The Flutter Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
 package io.flutter.embedding.android;
 
 import android.util.LongSparseArray;
@@ -87,5 +91,14 @@ public final class MotionEventTracker {
     MotionEvent event = eventById.get(eventId.id);
     eventById.remove(eventId.id);
     return event;
+  }
+
+  /**
+   * Returns the MotionEvent corresponding to the eventId without consuming it, or null if this
+   * event was popped or discarded.
+   */
+  @Nullable
+  public MotionEvent peek(@NonNull MotionEventId eventId) {
+    return eventById.get(eventId.id);
   }
 }

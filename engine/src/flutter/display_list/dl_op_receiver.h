@@ -7,19 +7,22 @@
 
 #include "flutter/display_list/display_list.h"
 #include "flutter/display_list/dl_blend_mode.h"
-#include "flutter/display_list/dl_canvas.h"
 #include "flutter/display_list/dl_paint.h"
 #include "flutter/display_list/dl_sampling_options.h"
+#include "flutter/display_list/dl_types.h"
 #include "flutter/display_list/dl_vertices.h"
 #include "flutter/display_list/effects/dl_color_filter.h"
 #include "flutter/display_list/effects/dl_color_source.h"
 #include "flutter/display_list/effects/dl_image_filter.h"
 #include "flutter/display_list/effects/dl_mask_filter.h"
+#include "flutter/display_list/geometry/dl_path.h"
 #include "flutter/display_list/image/dl_image.h"
+#include "flutter/third_party/skia/include/core/SkTextBlob.h"
 
 namespace flutter {
 
 class DisplayList;
+class DlText;
 
 //------------------------------------------------------------------------------
 /// @brief      Internal API for rendering recorded display lists to backends.
@@ -94,6 +97,10 @@ class DlOpReceiver {
   // attribute for the rest of the display list or until it is reset by
   // another method that changes the same attribute. The current set of
   // attributes is not affected by |save| and |restore|.
+  //
+  // The |DisplayListBuilder| only records an attribute when its value differs
+  // from |DlPaint::kDefault|, so a receiver must begin every DisplayList with
+  // its attribute state equal to |DlPaint::kDefault|.
   virtual void setAntiAlias(bool aa) = 0;
   virtual void setDrawStyle(DlDrawStyle style) = 0;
   virtual void setColor(DlColor color) = 0;
@@ -291,6 +298,9 @@ class DlOpReceiver {
   virtual void clipRoundRect(const DlRoundRect& rrect,
                              DlClipOp clip_op,
                              bool is_aa) = 0;
+  virtual void clipRoundSuperellipse(const DlRoundSuperellipse& rse,
+                                     DlClipOp clip_op,
+                                     bool is_aa) = 0;
   virtual void clipPath(const DlPath& path, DlClipOp clip_op, bool is_aa) = 0;
 
   // The following rendering methods all take their rendering attributes
@@ -313,6 +323,7 @@ class DlOpReceiver {
   virtual void drawRoundRect(const DlRoundRect& rrect) = 0;
   virtual void drawDiffRoundRect(const DlRoundRect& outer,
                                  const DlRoundRect& inner) = 0;
+  virtual void drawRoundSuperellipse(const DlRoundSuperellipse& rse) = 0;
   virtual void drawPath(const DlPath& path) = 0;
   virtual void drawArc(const DlRect& oval_bounds,
                        DlScalar start_degrees,
@@ -350,13 +361,9 @@ class DlOpReceiver {
                          bool render_with_attributes) = 0;
   virtual void drawDisplayList(const sk_sp<DisplayList> display_list,
                                DlScalar opacity = SK_Scalar1) = 0;
-  virtual void drawTextBlob(const sk_sp<SkTextBlob> blob,
-                            DlScalar x,
-                            DlScalar y) = 0;
-  virtual void drawTextFrame(
-      const std::shared_ptr<impeller::TextFrame>& text_frame,
-      DlScalar x,
-      DlScalar y) = 0;
+  virtual void drawText(const std::shared_ptr<DlText>& text,
+                        DlScalar x,
+                        DlScalar y) = 0;
   virtual void drawShadow(const DlPath& path,
                           const DlColor color,
                           const DlScalar elevation,

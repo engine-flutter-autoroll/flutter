@@ -4,15 +4,19 @@
 
 #import "flutter/shell/platform/darwin/macos/framework/Source/FlutterView.h"
 
-#import "flutter/shell/platform/darwin/macos/framework/Source/FlutterSurfaceManager.h"
-#import "flutter/shell/platform/darwin/macos/framework/Source/FlutterThreadSynchronizer.h"
-
 #import <QuartzCore/QuartzCore.h>
+
+#import "flutter/shell/platform/darwin/common/InternalFlutterSwiftCommon/InternalFlutterSwiftCommon.h"
+#import "flutter/shell/platform/darwin/common/framework/Headers/FlutterMacros.h"
+#import "flutter/shell/platform/darwin/macos/InternalFlutterSwift/InternalFlutterSwift.h"
+#import "flutter/shell/platform/darwin/macos/framework/Source/FlutterSurfaceManager.h"
+
+FLUTTER_ASSERT_ARC
 
 @interface FlutterView () <FlutterSurfaceManagerDelegate> {
   FlutterViewIdentifier _viewIdentifier;
   __weak id<FlutterViewDelegate> _viewDelegate;
-  FlutterThreadSynchronizer* _threadSynchronizer;
+  FlutterResizeSynchronizer* _resizeSynchronizer;
   FlutterSurfaceManager* _surfaceManager;
   NSCursor* _lastCursor;
 }
@@ -24,8 +28,8 @@
 - (instancetype)initWithMTLDevice:(id<MTLDevice>)device
                      commandQueue:(id<MTLCommandQueue>)commandQueue
                          delegate:(id<FlutterViewDelegate>)delegate
-               threadSynchronizer:(FlutterThreadSynchronizer*)threadSynchronizer
-                   viewIdentifier:(FlutterViewIdentifier)viewIdentifier {
+                   viewIdentifier:(FlutterViewIdentifier)viewIdentifier
+                  enableWideGamut:(BOOL)enableWideGamut {
   self = [super initWithFrame:NSZeroRect];
   if (self) {
     [self setWantsLayer:YES];
@@ -33,30 +37,37 @@
     [self setLayerContentsRedrawPolicy:NSViewLayerContentsRedrawDuringViewResize];
     _viewIdentifier = viewIdentifier;
     _viewDelegate = delegate;
-    _threadSynchronizer = threadSynchronizer;
     _surfaceManager = [[FlutterSurfaceManager alloc] initWithDevice:device
                                                        commandQueue:commandQueue
                                                               layer:self.layer
-                                                           delegate:self];
+                                                           delegate:self
+                                                          wideGamut:enableWideGamut];
+    _resizeSynchronizer = [[FlutterResizeSynchronizer alloc] init];
   }
   return self;
 }
 
-- (void)onPresent:(CGSize)frameSize withBlock:(dispatch_block_t)block {
-  [_threadSynchronizer performCommitForView:_viewIdentifier size:frameSize notify:block];
+- (void)onPresent:(CGSize)frameSize withBlock:(dispatch_block_t)block delay:(NSTimeInterval)delay {
+  // This block will be called in main thread same run loop turn as the layer content
+  // update.
+  auto notifyBlock = ^{
+    NSSize scaledSize = [self convertSizeFromBacking:frameSize];
+    [self.contentDelegate viewDidUpdateContents:self withSize:scaledSize];
+    block();
+  };
+  [_resizeSynchronizer performCommitForSize:frameSize afterDelay:delay notify:notifyBlock];
 }
 
 - (FlutterSurfaceManager*)surfaceManager {
   return _surfaceManager;
 }
 
-- (void)reshaped {
-  CGSize scaledSize = [self convertSizeToBacking:self.bounds.size];
-  [_threadSynchronizer beginResizeForView:_viewIdentifier
-                                     size:scaledSize
-                                   notify:^{
-                                     [_viewDelegate viewDidReshape:self];
-                                   }];
+- (void)setEnableWideGamut:(BOOL)enableWideGamut {
+  [_surfaceManager setEnableWideGamut:enableWideGamut];
+}
+
+- (void)shutDown {
+  [_resizeSynchronizer shutDown];
 }
 
 - (void)setBackgroundColor:(NSColor*)color {
@@ -67,7 +78,16 @@
 
 - (void)setFrameSize:(NSSize)newSize {
   [super setFrameSize:newSize];
-  [self reshaped];
+  if (!self.sizedToContents) {
+    CGSize scaledSize = [self convertSizeToBacking:self.bounds.size];
+    [_resizeSynchronizer beginResizeForSize:scaledSize
+        notify:^{
+          [_viewDelegate viewDidReshape:self];
+        }
+        onTimeout:^{
+          [FlutterLogger logError:@"Resize timed out"];
+        }];
+  }
 }
 
 /**
@@ -99,12 +119,12 @@
   _lastCursor = cursor;
 }
 
-// Restores mouse cursor. There are few cases when this is needed and framework will not handle this
-// automatically:
-// - When mouse cursor leaves subview of FlutterView (technically still within bound of FlutterView
-// tracking area so the framework won't be notified)
-// - When context menu above FlutterView is closed. Context menu will change current cursor to arrow
-// and will not restore it back.
+// Restores mouse cursor. There are few cases when this is needed and framework will not handle
+// this automatically:
+// - When mouse cursor leaves subview of FlutterView (technically still within bound of
+// FlutterView tracking area so the framework won't be notified)
+// - When context menu above FlutterView is closed. Context menu will change current cursor to
+// arrow and will not restore it back.
 - (void)cursorUpdate:(NSEvent*)event {
   // Make sure to not override cursor when over a platform view.
   NSPoint mouseLocation = [[self superview] convertPoint:event.locationInWindow fromView:nil];
@@ -154,6 +174,34 @@
     applicationName = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleName"];
   }
   return applicationName;
+}
+
+- (BOOL)sizedToContents {
+  return _sizingDelegate != nil && [_sizingDelegate minimumViewSize:self] != std::nullopt;
+}
+
+- (NSSize)minimumContentSize {
+  if (_sizingDelegate != nil) {
+    std::optional<NSSize> minSize = [_sizingDelegate minimumViewSize:self];
+    if (minSize) {
+      return *minSize;
+    }
+  }
+  return self.bounds.size;
+}
+
+- (NSSize)maximumContentSize {
+  if (_sizingDelegate != nil) {
+    std::optional<NSSize> maxSize = [_sizingDelegate maximumViewSize:self];
+    if (maxSize) {
+      return *maxSize;
+    }
+  }
+  return self.bounds.size;
+}
+
+- (void)constraintsDidChange {
+  [_viewDelegate viewDidReshape:self];
 }
 
 @end

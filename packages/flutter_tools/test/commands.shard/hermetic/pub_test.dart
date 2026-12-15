@@ -2,25 +2,29 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+import 'dart:convert';
+
 import 'package:args/command_runner.dart';
 import 'package:file/memory.dart';
 import 'package:flutter_tools/src/base/file_system.dart';
+import 'package:flutter_tools/src/base/io.dart' as io;
 import 'package:flutter_tools/src/base/logger.dart';
+import 'package:flutter_tools/src/build_system/build_system.dart';
 import 'package:flutter_tools/src/cache.dart';
 import 'package:flutter_tools/src/commands/packages.dart';
 import 'package:flutter_tools/src/dart/pub.dart';
-import 'package:flutter_tools/src/features.dart';
 import 'package:flutter_tools/src/project.dart';
-import 'package:flutter_tools/src/reporting/reporting.dart';
-import 'package:flutter_tools/src/runner/flutter_command.dart';
 import 'package:test/fake.dart';
+import 'package:unified_analytics/unified_analytics.dart';
 
-import '../../src/context.dart';
-import '../../src/fake_pub_deps.dart';
-import '../../src/fakes.dart';
+import '../../src/common.dart';
+import '../../src/contexts.dart';
+import '../../src/fake_process_manager.dart';
+import '../../src/package_config.dart';
+import '../../src/test_build_system.dart';
 import '../../src/test_flutter_command_runner.dart';
 
-const String minimalV2EmbeddingManifest = r'''
+const minimalV2EmbeddingManifest = r'''
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <application
         android:name="${applicationName}">
@@ -33,22 +37,13 @@ const String minimalV2EmbeddingManifest = r'''
 
 void main() {
   late FileSystem fileSystem;
-  late FakePub pub;
+  late _PubTestProcessManager processManager;
   late BufferLogger logger;
-
-  // TODO(matanlurey): Remove after `flutter_gen` is removed.
-  // See https://github.com/flutter/flutter/issues/102983 for details.
-  FeatureFlags disableExplicitPackageDependencies() {
-    return TestFeatureFlags(
-      // ignore: avoid_redundant_argument_values
-      isExplicitPackageDependenciesEnabled: false,
-    );
-  }
 
   setUp(() {
     Cache.disableLocking();
     fileSystem = MemoryFileSystem.test();
-    pub = FakePub(fileSystem);
+    processManager = _PubTestProcessManager(fileSystem);
     logger = BufferLogger.test();
   });
 
@@ -56,8 +51,27 @@ void main() {
     Cache.enableLocking();
   });
 
-  testUsingContext('pub shows help', () async {
-    final PackagesCommand command = PackagesCommand();
+  PackagesGetCommand createPackagesGetCommand(
+    String commandName,
+    String description,
+    PubContext pubContext,
+  ) {
+    final commandContext = TestPackagesCommandContext(
+      buildSystem: TestBuildSystem.all(BuildResult(success: true)),
+      fs: fileSystem,
+      logger: logger,
+      processManager: processManager,
+    );
+    return PackagesGetCommand(commandName, description, pubContext, context: commandContext);
+  }
+
+  test('pub shows help', () async {
+    final commandContext = TestPackagesCommandContext(
+      buildSystem: TestBuildSystem.all(BuildResult(success: true)),
+      fs: fileSystem,
+      logger: logger,
+    );
+    final command = PackagesCommand(context: commandContext);
     final CommandRunner<void> runner = createTestCommandRunner(command);
     await runner.run(<String>['pub']);
 
@@ -68,43 +82,40 @@ void main() {
         contains('Usage: flutter pub <subcommand> [arguments]'),
       ),
     );
-  }, overrides: <Type, Generator>{Logger: () => logger});
+  });
 
-  testUsingContext(
+  test(
     'pub get usage values are resilient to missing package config files before running "pub get"',
     () async {
-      fileSystem.currentDirectory.childFile('pubspec.yaml').createSync();
+      fileSystem.currentDirectory.childFile('pubspec.yaml').writeAsStringSync('name: my_app');
       fileSystem.currentDirectory.childFile('.flutter-plugins').createSync();
       fileSystem.currentDirectory.childFile('.flutter-plugins-dependencies').createSync();
       fileSystem.currentDirectory.childDirectory('android').childFile('AndroidManifest.xml')
         ..createSync(recursive: true)
         ..writeAsStringSync(minimalV2EmbeddingManifest);
 
-      final PackagesGetCommand command = PackagesGetCommand('get', '', PubContext.pubGet);
+      final PackagesGetCommand command = createPackagesGetCommand('get', '', PubContext.pubGet);
       final CommandRunner<void> commandRunner = createTestCommandRunner(command);
 
       await commandRunner.run(<String>['get']);
 
       expect(
-        await command.usageValues,
-        const CustomDimensions(
-          commandPackagesNumberPlugins: 0,
-          commandPackagesProjectModule: false,
-          commandPackagesAndroidEmbeddingVersion: 'v2',
+        await command.unifiedAnalyticsUsageValues('pub'),
+        Event.commandUsageValues(
+          workflow: 'pub',
+          commandHasTerminal: false,
+          packagesNumberPlugins: 0,
+          packagesProjectModule: false,
+          packagesAndroidEmbeddingVersion: 'v2',
         ),
       );
     },
-    overrides: <Type, Generator>{
-      Pub: () => pub,
-      ProcessManager: () => FakeProcessManager.any(),
-      FileSystem: () => fileSystem,
-    },
   );
 
-  testUsingContext(
+  test(
     'pub get usage values are resilient to poorly formatted package config before "pub get"',
     () async {
-      fileSystem.currentDirectory.childFile('pubspec.yaml').createSync();
+      fileSystem.currentDirectory.childFile('pubspec.yaml').writeAsStringSync('name: my_app');
       fileSystem.currentDirectory.childFile('.flutter-plugins').createSync();
       fileSystem.currentDirectory.childFile('.flutter-plugins-dependencies').createSync();
       fileSystem.currentDirectory.childFile('.dart_tool/package_config.json')
@@ -114,244 +125,236 @@ void main() {
         ..createSync(recursive: true)
         ..writeAsStringSync(minimalV2EmbeddingManifest);
 
-      final PackagesGetCommand command = PackagesGetCommand('get', '', PubContext.pubGet);
+      final PackagesGetCommand command = createPackagesGetCommand('get', '', PubContext.pubGet);
       final CommandRunner<void> commandRunner = createTestCommandRunner(command);
 
       await commandRunner.run(<String>['get']);
 
       expect(
-        await command.usageValues,
-        const CustomDimensions(
-          commandPackagesNumberPlugins: 0,
-          commandPackagesProjectModule: false,
-          commandPackagesAndroidEmbeddingVersion: 'v2',
+        await command.unifiedAnalyticsUsageValues('pub'),
+        Event.commandUsageValues(
+          workflow: 'pub',
+          commandHasTerminal: false,
+          packagesNumberPlugins: 0,
+          packagesProjectModule: false,
+          packagesAndroidEmbeddingVersion: 'v2',
         ),
       );
     },
-    overrides: <Type, Generator>{
-      Pub: () => pub,
-      ProcessManager: () => FakeProcessManager.any(),
-      FileSystem: () => fileSystem,
-    },
   );
 
-  testUsingContext(
-    'pub get on target directory',
-    () async {
-      fileSystem.currentDirectory.childDirectory('target').createSync();
-      final Directory targetDirectory = fileSystem.currentDirectory.childDirectory('target');
-      targetDirectory.childFile('pubspec.yaml').createSync();
+  test('pub get on target directory', () async {
+    fileSystem.currentDirectory.childDirectory('target').createSync();
+    final Directory targetDirectory = fileSystem.currentDirectory.childDirectory('target');
+    targetDirectory.childFile('pubspec.yaml').writeAsStringSync('name: my_app');
 
-      final PackagesGetCommand command = PackagesGetCommand('get', '', PubContext.pubGet);
-      final CommandRunner<void> commandRunner = createTestCommandRunner(command);
+    final PackagesGetCommand command = createPackagesGetCommand('get', '', PubContext.pubGet);
+    final CommandRunner<void> commandRunner = createTestCommandRunner(command);
 
-      await commandRunner.run(<String>['get', '--directory=${targetDirectory.path}']);
-      final FlutterProject rootProject = FlutterProject.fromDirectory(targetDirectory);
-      final File packageConfigFile = rootProject.dartTool.childFile('package_config.json');
-      expect(packageConfigFile.existsSync(), true);
-      expect(packageConfigFile.readAsStringSync(), '{"configVersion":2,"packages":[]}');
-    },
-    overrides: <Type, Generator>{
-      Pub: () => pub,
-      ProcessManager: () => FakeProcessManager.any(),
-      FileSystem: () => fileSystem,
-    },
-  );
+    await commandRunner.run(<String>['get', '--directory=${targetDirectory.path}']);
+    final FlutterProject rootProject = FlutterProject.fromDirectoryTest(targetDirectory, logger);
+    final File packageConfigFile = rootProject.dartTool.childFile('package_config.json');
 
-  testUsingContext(
-    "pub get doesn't treat unknown flag as directory",
-    () async {
-      fileSystem.currentDirectory.childDirectory('target').createSync();
-      fileSystem.currentDirectory.childFile('pubspec.yaml').createSync();
-      final PackagesGetCommand command = PackagesGetCommand('get', '', PubContext.pubGet);
-      final CommandRunner<void> commandRunner = createTestCommandRunner(command);
-      pub.expectedArguments = <String>['get', '--unknown-flag', '--example', '--directory', '.'];
-      await commandRunner.run(<String>['get', '--unknown-flag']);
-    },
-    overrides: <Type, Generator>{
-      Pub: () => pub,
-      ProcessManager: () => FakeProcessManager.any(),
-      FileSystem: () => fileSystem,
-    },
-  );
+    expect(packageConfigFile.existsSync(), true);
+    expect(json.decode(packageConfigFile.readAsStringSync()), <String, Object>{
+      'configVersion': 2,
+      'packages': <Object?>[
+        <String, Object?>{
+          'name': 'my_app',
+          'rootUri': '../',
+          'packageUri': 'lib/',
+          'languageVersion': '3.7',
+        },
+      ],
+    });
+  });
 
-  testUsingContext(
-    "pub get doesn't treat -v as directory",
-    () async {
-      fileSystem.currentDirectory.childDirectory('target').createSync();
-      fileSystem.currentDirectory.childFile('pubspec.yaml').createSync();
-      final PackagesGetCommand command = PackagesGetCommand('get', '', PubContext.pubGet);
-      final CommandRunner<void> commandRunner = createTestCommandRunner(command);
-      pub.expectedArguments = <String>['get', '-v', '--example', '--directory', '.'];
-      await commandRunner.run(<String>['get', '-v']);
-    },
-    overrides: <Type, Generator>{
-      Pub: () => pub,
-      ProcessManager: () => FakeProcessManager.any(),
-      FileSystem: () => fileSystem,
-    },
-  );
+  test("pub get doesn't treat unknown flag as directory", () async {
+    fileSystem.currentDirectory.childDirectory('target').createSync();
+    fileSystem.currentDirectory.childFile('pubspec.yaml').writeAsStringSync('name: my_app');
+    final PackagesGetCommand command = createPackagesGetCommand('get', '', PubContext.pubGet);
+    final CommandRunner<void> commandRunner = createTestCommandRunner(command);
+    await commandRunner.run(<String>['get', '--unknown-flag']);
+    expect(
+      processManager.lastCommand,
+      containsAllInOrder(<String>['get', '--unknown-flag', '--example', '--directory', '.']),
+    );
+  });
+
+  test("pub get doesn't treat -v as directory", () async {
+    fileSystem.currentDirectory.childDirectory('target').createSync();
+    fileSystem.currentDirectory.childFile('pubspec.yaml').writeAsStringSync('name: my_app');
+    final PackagesGetCommand command = createPackagesGetCommand('get', '', PubContext.pubGet);
+    final CommandRunner<void> commandRunner = createTestCommandRunner(command);
+    await commandRunner.run(<String>['get', '-v']);
+    expect(
+      processManager.lastCommand,
+      containsAllInOrder(<String>['get', '-v', '--example', '--directory', '.']),
+    );
+  });
 
   // Regression test for https://github.com/flutter/flutter/issues/144898
   // Regression test for https://github.com/flutter/flutter/issues/160145
-  testUsingContext(
-    "pub add doesn't treat dependency syntax as directory",
-    () async {
-      fileSystem.currentDirectory.childDirectory('target').createSync();
-      fileSystem.currentDirectory.childFile('pubspec.yaml').createSync();
-      fileSystem.currentDirectory.childDirectory('example').createSync(recursive: true);
-      fileSystem.currentDirectory.childDirectory('android').childFile('AndroidManifest.xml')
-        ..createSync(recursive: true)
-        ..writeAsStringSync(minimalV2EmbeddingManifest);
+  test("pub add doesn't treat dependency syntax as directory", () async {
+    fileSystem.currentDirectory.childDirectory('target').createSync();
+    fileSystem.currentDirectory.childFile('pubspec.yaml').writeAsStringSync('name: my_app');
+    fileSystem.currentDirectory.childDirectory('example').createSync(recursive: true);
+    fileSystem.currentDirectory.childDirectory('android').childFile('AndroidManifest.xml')
+      ..createSync(recursive: true)
+      ..writeAsStringSync(minimalV2EmbeddingManifest);
 
-      final PackagesGetCommand command = PackagesGetCommand('add', '', PubContext.pubAdd);
-      final CommandRunner<void> commandRunner = createTestCommandRunner(command);
-      const List<String> availableSyntax = <String>[
-        'foo:{"path":"../foo"}',
-        'foo:{"hosted":"my-pub.dev"}',
-        'foo:{"sdk":"flutter"}',
-        'foo:{"git":"https://github.com/foo/foo"}',
-      ];
-      for (final String syntax in availableSyntax) {
-        pub.expectedArguments = <String>['add', syntax, '--example', '--directory', '.'];
-        await commandRunner.run(<String>['add', syntax]);
-      }
-    },
-    overrides: <Type, Generator>{
-      Pub: () => pub,
-      ProcessManager: () => FakeProcessManager.any(),
-      FileSystem: () => fileSystem,
-    },
-  );
-
-  testUsingContext(
-    "pub get skips example directory if it doesn't contain a pubspec.yaml",
-    () async {
-      fileSystem.currentDirectory.childFile('pubspec.yaml').createSync();
-      fileSystem.currentDirectory.childDirectory('example').createSync(recursive: true);
-      fileSystem.currentDirectory.childDirectory('android').childFile('AndroidManifest.xml')
-        ..createSync(recursive: true)
-        ..writeAsStringSync(minimalV2EmbeddingManifest);
-
-      final PackagesGetCommand command = PackagesGetCommand('get', '', PubContext.pubGet);
-      final CommandRunner<void> commandRunner = createTestCommandRunner(command);
-
-      await commandRunner.run(<String>['get']);
-
+    final PackagesGetCommand command = createPackagesGetCommand('add', '', PubContext.pubAdd);
+    final CommandRunner<void> commandRunner = createTestCommandRunner(command);
+    const availableSyntax = <String>[
+      'foo:{"path":"../foo"}',
+      'foo:{"hosted":"my-pub.dev"}',
+      'foo:{"sdk":"flutter"}',
+      'foo:{"git":"https://github.com/foo/foo"}',
+    ];
+    for (final syntax in availableSyntax) {
+      await commandRunner.run(<String>['add', syntax]);
       expect(
-        await command.usageValues,
-        const CustomDimensions(
-          commandPackagesNumberPlugins: 0,
-          commandPackagesProjectModule: false,
-          commandPackagesAndroidEmbeddingVersion: 'v2',
-        ),
+        processManager.lastCommand,
+        containsAllInOrder(<String>['add', syntax, '--example', '--directory', '.']),
       );
-    },
-    overrides: <Type, Generator>{
-      Pub: () => pub,
-      ProcessManager: () => FakeProcessManager.any(),
-      FileSystem: () => fileSystem,
-    },
-  );
+    }
+  });
 
-  testUsingContext(
-    'pub get throws error on missing directory',
-    () async {
-      final PackagesGetCommand command = PackagesGetCommand('get', '', PubContext.pubGet);
-      final CommandRunner<void> commandRunner = createTestCommandRunner(command);
+  test("pub get skips example directory if it doesn't contain a pubspec.yaml", () async {
+    fileSystem.currentDirectory.childFile('pubspec.yaml').writeAsStringSync('name: my_app');
+    fileSystem.currentDirectory.childDirectory('example').createSync(recursive: true);
+    fileSystem.currentDirectory.childDirectory('android').childFile('AndroidManifest.xml')
+      ..createSync(recursive: true)
+      ..writeAsStringSync(minimalV2EmbeddingManifest);
 
-      try {
-        await commandRunner.run(<String>['get', '--directory=missing_dir']);
-        fail('expected an exception');
-      } on Exception catch (e) {
-        expect(e.toString(), contains('Expected to find project root in missing_dir'));
-      }
-    },
-    overrides: <Type, Generator>{
-      Pub: () => pub,
-      ProcessManager: () => FakeProcessManager.any(),
-      FileSystem: () => fileSystem,
-    },
-  );
+    final PackagesGetCommand command = createPackagesGetCommand('get', '', PubContext.pubGet);
+    final CommandRunner<void> commandRunner = createTestCommandRunner(command);
 
-  testUsingContext(
-    'pub get triggers localizations generation when generate: true',
-    () async {
-      final File pubspecFile = fileSystem.currentDirectory.childFile('pubspec.yaml')..createSync();
-      pubspecFile.writeAsStringSync('''
-      flutter:
-        generate: true
-      ''');
-      fileSystem.currentDirectory.childFile('l10n.yaml')
-        ..createSync()
-        ..writeAsStringSync('''
-        arb-dir: lib/l10n
-        ''');
-      final File arbFile = fileSystem.file(fileSystem.path.join('lib', 'l10n', 'app_en.arb'))
-        ..createSync(recursive: true);
-      arbFile.writeAsStringSync('''
-      {
-        "helloWorld": "Hello, World!",
-        "@helloWorld": {
-          "description": "Sample description"
-        }
-      }
-      ''');
+    await commandRunner.run(<String>['get']);
 
-      final PackagesGetCommand command = PackagesGetCommand('get', '', PubContext.pubGet);
-      final CommandRunner<void> commandRunner = createTestCommandRunner(command);
+    expect(
+      await command.unifiedAnalyticsUsageValues('pub'),
+      Event.commandUsageValues(
+        workflow: 'pub',
+        commandHasTerminal: false,
+        packagesNumberPlugins: 0,
+        packagesProjectModule: false,
+        packagesAndroidEmbeddingVersion: 'v2',
+      ),
+    );
+  });
 
-      await commandRunner.run(<String>['get']);
-      final FlutterCommandResult result = await command.runCommand();
+  test('pub get throws error on missing directory', () async {
+    final PackagesGetCommand command = createPackagesGetCommand('get', '', PubContext.pubGet);
+    final CommandRunner<void> commandRunner = createTestCommandRunner(command);
 
-      expect(result.exitStatus, ExitStatus.success);
-      final Directory outputDirectory = fileSystem.directory(
-        fileSystem.path.join('.dart_tool', 'flutter_gen', 'gen_l10n'),
+    try {
+      await commandRunner.run(<String>['get', '--directory=missing_dir']);
+      fail('expected an exception');
+    } on Exception catch (e) {
+      expect(e.toString(), contains('Expected to find project root in missing_dir'));
+    }
+  });
+
+  test('packages forward command forwards command name and arguments to pub', () async {
+    final commandContext = TestPackagesCommandContext(
+      buildSystem: TestBuildSystem.all(BuildResult(success: true)),
+      fs: fileSystem,
+      logger: logger,
+      processManager: processManager,
+    );
+    fileSystem.currentDirectory.childFile('pubspec.yaml').writeAsStringSync('name: my_app');
+    final command = PackagesCommand(context: commandContext);
+    final CommandRunner<void> runner = createTestCommandRunner(command);
+    await runner.run(<String>['pub', 'outdated', '--json']);
+    expect(
+      processManager.lastCommand,
+      containsAllInOrder(<String>['pub', '--suppress-analytics', 'outdated', '--json']),
+    );
+    expect(processManager.lastStartMode, io.ProcessStartMode.inheritStdio);
+  });
+
+  test('interactive pub subcommands inherit stdio', () async {
+    final commandContext = TestPackagesCommandContext(
+      buildSystem: TestBuildSystem.all(BuildResult(success: true)),
+      fs: fileSystem,
+      logger: logger,
+      processManager: processManager,
+    );
+    fileSystem.currentDirectory.childFile('pubspec.yaml').writeAsStringSync('name: my_app');
+    final command = PackagesCommand(context: commandContext);
+    final CommandRunner<void> runner = createTestCommandRunner(command);
+
+    for (final args in const <List<String>>[
+      <String>['pub', 'cache', 'clean'],
+      <String>['pub', 'pub', 'cache', 'clean'],
+      <String>['pub', 'get'],
+    ]) {
+      processManager.lastStartMode = null;
+      await runner.run(args);
+      expect(
+        processManager.lastStartMode,
+        io.ProcessStartMode.inheritStdio,
+        reason: 'Expected "${args.join(' ')}" to inherit stdio.',
       );
-      expect(outputDirectory.existsSync(), true);
-      expect(outputDirectory.childFile('app_localizations_en.dart').existsSync(), true);
-      expect(outputDirectory.childFile('app_localizations.dart').existsSync(), true);
-    },
-    overrides: <Type, Generator>{
-      Pub: () => pub,
-      ProcessManager: () => FakeProcessManager.any(),
-      FileSystem: () => fileSystem,
-      FeatureFlags: disableExplicitPackageDependencies,
-    },
-  );
+    }
+  });
 }
 
-class FakePub extends Fake implements Pub {
-  FakePub(this.fileSystem);
+class _PubTestProcessManager extends Fake implements ProcessManager {
+  _PubTestProcessManager(this.fileSystem);
 
   final FileSystem fileSystem;
-  List<String>? expectedArguments;
+  List<String>? lastCommand;
+  io.ProcessStartMode? lastStartMode;
 
   @override
-  Future<void> interactively(
-    List<String> arguments, {
-    FlutterProject? project,
-    required PubContext context,
-    required String command,
-    bool touchesPackageConfig = false,
-    bool generateSyntheticPackage = false,
-    PubOutputMode outputMode = PubOutputMode.all,
+  bool canRun(Object? executable, {String? workingDirectory}) => true;
+
+  @override
+  Future<io.Process> start(
+    List<Object> command, {
+    String? workingDirectory,
+    Map<String, String>? environment,
+    bool includeParentEnvironment = true,
+    bool runInShell = false,
+    io.ProcessStartMode mode = io.ProcessStartMode.normal,
   }) async {
-    if (expectedArguments != null) {
-      expect(arguments, expectedArguments);
+    final stringCommand = <String>[for (final e in command) e.toString()];
+    lastCommand = stringCommand;
+    lastStartMode = mode;
+    String? dir;
+    const directoryFlagPrefix = '--directory=';
+    for (final (index, arg) in stringCommand.indexed) {
+      if (arg == '--directory' && index + 1 < stringCommand.length) {
+        dir = stringCommand[index + 1];
+        break;
+      }
+      if (arg.startsWith(directoryFlagPrefix)) {
+        dir = arg.substring(directoryFlagPrefix.length);
+        break;
+      }
     }
-    if (project != null) {
-      fileSystem
-          .directory(project.directory)
-          .childDirectory('.dart_tool')
-          .childFile('package_config.json')
-        ..createSync(recursive: true)
-        ..writeAsStringSync('{"configVersion":2,"packages":[]}');
-    }
+    final Directory targetDir = dir != null
+        ? fileSystem.directory(dir)
+        : fileSystem.currentDirectory;
+    writePackageConfigFiles(directory: targetDir, mainLibName: 'my_app');
+    return FakeProcess();
   }
 
   @override
-  Future<Map<String, Object?>> deps(FlutterProject project) {
-    return FakePubWithPrimedDeps().deps(project);
+  io.ProcessResult runSync(
+    List<Object> command, {
+    String? workingDirectory,
+    Map<String, String>? environment,
+    bool includeParentEnvironment = true,
+    bool runInShell = false,
+    covariant Object? stdoutEncoding = io.systemEncoding,
+    covariant Object? stderrEncoding = io.systemEncoding,
+  }) {
+    if (command.contains('tag')) {
+      return io.ProcessResult(1, 0, '1.2.3', '');
+    }
+    return io.ProcessResult(1, 0, '1234567890abcdef', '');
   }
 }

@@ -16,12 +16,9 @@ import '../src/common.dart';
 import '../src/fake_process_manager.dart';
 
 void main() {
-  testWithoutContext('StdoutHandler can parse output for successful batch compilation', () async {
-    final BufferLogger logger = BufferLogger.test();
-    final StdoutHandler stdoutHandler = StdoutHandler(
-      logger: logger,
-      fileSystem: MemoryFileSystem.test(),
-    );
+  test('StdoutHandler can parse output for successful batch compilation', () async {
+    final logger = BufferLogger.test();
+    final stdoutHandler = StdoutHandler(logger: logger, fileSystem: MemoryFileSystem.test());
 
     stdoutHandler.reset();
     'result abc\nline1\nline2\nabc\nabc /path/to/main.dart.dill 0'
@@ -33,12 +30,9 @@ void main() {
     expect(output?.outputFilename, equals('/path/to/main.dart.dill'));
   });
 
-  testWithoutContext('StdoutHandler can parse output for failed batch compilation', () async {
-    final BufferLogger logger = BufferLogger.test();
-    final StdoutHandler stdoutHandler = StdoutHandler(
-      logger: logger,
-      fileSystem: MemoryFileSystem.test(),
-    );
+  test('StdoutHandler can parse output for failed batch compilation', () async {
+    final logger = BufferLogger.test();
+    final stdoutHandler = StdoutHandler(logger: logger, fileSystem: MemoryFileSystem.test());
 
     stdoutHandler.reset();
     'result abc\nline1\nline2\nabc\nabc'.split('\n').forEach(stdoutHandler.handler);
@@ -48,46 +42,71 @@ void main() {
     expect(output, equals(null));
   });
 
-  testWithoutContext(
-    'KernelCompiler passes correct configuration to frontend server process',
-    () async {
-      final BufferLogger logger = BufferLogger.test();
-      final StdoutHandler stdoutHandler = StdoutHandler(
-        logger: logger,
-        fileSystem: MemoryFileSystem.test(),
-      );
-      final Completer<void> completer = Completer<void>();
+  test('KernelCompiler passes correct configuration to frontend server process', () async {
+    final logger = BufferLogger.test();
+    final stdoutHandler = StdoutHandler(logger: logger, fileSystem: MemoryFileSystem.test());
+    final completer = Completer<void>();
 
-      final KernelCompiler kernelCompiler = KernelCompiler(
-        artifacts: Artifacts.test(),
-        fileSystem: MemoryFileSystem.test(),
-        fileSystemRoots: <String>[],
-        fileSystemScheme: '',
-        logger: logger,
-        processManager: FakeProcessManager.list(<FakeCommand>[
-          FakeCommand(
-            command: const <String>[
-              'Artifact.engineDartAotRuntime',
-              'Artifact.frontendServerSnapshotForEngineDartSdk',
-              '--sdk-root',
-              '/path/to/sdkroot/',
-              '--target=flutter',
-              '--no-print-incremental-dependencies',
-              '-Ddart.vm.profile=false',
-              '-Ddart.vm.product=false',
-              '--enable-asserts',
-              '--no-link-platform',
-              '--packages',
-              '.dart_tool/package_config.json',
-              '--verbosity=error',
-              'file:///path/to/main.dart',
-            ],
-            completer: completer,
-          ),
-        ]),
-        stdoutHandler: stdoutHandler,
-      );
-      final Future<CompilerOutput?> output = kernelCompiler.compile(
+    final kernelCompiler = KernelCompiler(
+      artifacts: Artifacts.test(),
+      fileSystem: MemoryFileSystem.test(),
+      fileSystemRoots: <String>[],
+      fileSystemScheme: '',
+      logger: logger,
+      processManager: FakeProcessManager.list(<FakeCommand>[
+        FakeCommand(
+          command: const <String>[
+            'Artifact.engineDartAotRuntime',
+            'Artifact.frontendServerSnapshotForEngineDartSdk',
+            '--sdk-root',
+            '/path/to/sdkroot/',
+            '--target=flutter',
+            '--no-print-incremental-dependencies',
+            '-Ddart.vm.profile=false',
+            '-Ddart.vm.product=false',
+            '--enable-asserts',
+            '--no-link-platform',
+            '--packages',
+            '.dart_tool/package_config.json',
+            '--verbosity=error',
+            'file:///path/to/main.dart',
+          ],
+          completer: completer,
+        ),
+      ]),
+      stdoutHandler: stdoutHandler,
+    );
+    final Future<CompilerOutput?> output = kernelCompiler.compile(
+      sdkRoot: '/path/to/sdkroot',
+      mainPath: '/path/to/main.dart',
+      buildMode: BuildMode.debug,
+      trackWidgetCreation: false,
+      dartDefines: const <String>[],
+      packageConfig: PackageConfig.empty,
+      packagesPath: '.dart_tool/package_config.json',
+    );
+    stdoutHandler.compilerOutput?.complete(const CompilerOutput('', 0, <Uri>[]));
+    completer.complete();
+
+    expect((await output)?.outputFilename, '');
+  });
+
+  test('KernelCompiler exits the tool when dartaotruntime cannot be run', () async {
+    final logger = BufferLogger.test();
+    final stdoutHandler = StdoutHandler(logger: logger, fileSystem: MemoryFileSystem.test());
+    final kernelCompiler = KernelCompiler(
+      artifacts: Artifacts.test(),
+      fileSystem: MemoryFileSystem.test(),
+      fileSystemRoots: <String>[],
+      fileSystemScheme: '',
+      logger: logger,
+      processManager: FakeProcessManager.empty()
+        ..excludedExecutables.add('Artifact.engineDartAotRuntime'),
+      stdoutHandler: stdoutHandler,
+    );
+
+    await expectLater(
+      kernelCompiler.compile(
         sdkRoot: '/path/to/sdkroot',
         mainPath: '/path/to/main.dart',
         buildMode: BuildMode.debug,
@@ -95,23 +114,73 @@ void main() {
         dartDefines: const <String>[],
         packageConfig: PackageConfig.empty,
         packagesPath: '.dart_tool/package_config.json',
-      );
-      stdoutHandler.compilerOutput?.complete(const CompilerOutput('', 0, <Uri>[]));
-      completer.complete();
-
-      expect((await output)?.outputFilename, '');
-    },
-  );
-
-  testWithoutContext('KernelCompiler returns null if StdoutHandler returns null', () async {
-    final BufferLogger logger = BufferLogger.test();
-    final StdoutHandler stdoutHandler = StdoutHandler(
-      logger: logger,
-      fileSystem: MemoryFileSystem.test(),
+      ),
+      throwsToolExit(
+        message: 'Unable to find dartaotruntime binary at Artifact.engineDartAotRuntime',
+      ),
     );
-    final Completer<void> completer = Completer<void>();
+  });
 
-    final KernelCompiler kernelCompiler = KernelCompiler(
+  test('KernelCompiler runs the frontend server from source with the Dart binary '
+      'when frontendServerStarterPath is provided', () async {
+    final logger = BufferLogger.test();
+    final stdoutHandler = StdoutHandler(logger: logger, fileSystem: MemoryFileSystem.test());
+    final completer = Completer<void>();
+    // The starter script is run with dart, so dartaotruntime is not required.
+    final processManager = FakeProcessManager.list(<FakeCommand>[
+      FakeCommand(
+        command: const <String>[
+          'Artifact.engineDartBinary',
+          '/path/to/frontend_server_starter.dart',
+          '--sdk-root',
+          '/path/to/sdkroot/',
+          '--target=flutter',
+          '--no-print-incremental-dependencies',
+          '-Ddart.vm.profile=false',
+          '-Ddart.vm.product=false',
+          '--enable-asserts',
+          '--no-link-platform',
+          '--packages',
+          '.dart_tool/package_config.json',
+          '--verbosity=error',
+          'file:///path/to/main.dart',
+        ],
+        completer: completer,
+      ),
+    ])..excludedExecutables.add('Artifact.engineDartAotRuntime');
+    final kernelCompiler = KernelCompiler(
+      artifacts: Artifacts.test(),
+      fileSystem: MemoryFileSystem.test(),
+      fileSystemRoots: <String>[],
+      fileSystemScheme: '',
+      logger: logger,
+      processManager: processManager,
+      stdoutHandler: stdoutHandler,
+    );
+
+    final Future<CompilerOutput?> output = kernelCompiler.compile(
+      sdkRoot: '/path/to/sdkroot',
+      mainPath: '/path/to/main.dart',
+      frontendServerStarterPath: '/path/to/frontend_server_starter.dart',
+      buildMode: BuildMode.debug,
+      trackWidgetCreation: false,
+      dartDefines: const <String>[],
+      packageConfig: PackageConfig.empty,
+      packagesPath: '.dart_tool/package_config.json',
+    );
+    stdoutHandler.compilerOutput?.complete(const CompilerOutput('', 0, <Uri>[]));
+    completer.complete();
+
+    expect((await output)?.outputFilename, '');
+    expect(processManager, hasNoRemainingExpectations);
+  });
+
+  test('KernelCompiler returns null if StdoutHandler returns null', () async {
+    final logger = BufferLogger.test();
+    final stdoutHandler = StdoutHandler(logger: logger, fileSystem: MemoryFileSystem.test());
+    final completer = Completer<void>();
+
+    final kernelCompiler = KernelCompiler(
       artifacts: Artifacts.test(),
       fileSystem: MemoryFileSystem.test(),
       fileSystemRoots: <String>[],
@@ -155,130 +224,115 @@ void main() {
     expect(await output, null);
   });
 
-  testWithoutContext(
-    'KernelCompiler returns null if frontend_server process exits with non-zero code',
-    () async {
-      final BufferLogger logger = BufferLogger.test();
-      final StdoutHandler stdoutHandler = StdoutHandler(
-        logger: logger,
-        fileSystem: MemoryFileSystem.test(),
-      );
-      final Completer<void> completer = Completer<void>();
+  test('KernelCompiler returns null if frontend_server process exits with non-zero code', () async {
+    final logger = BufferLogger.test();
+    final stdoutHandler = StdoutHandler(logger: logger, fileSystem: MemoryFileSystem.test());
+    final completer = Completer<void>();
 
-      final KernelCompiler kernelCompiler = KernelCompiler(
-        artifacts: Artifacts.test(),
-        fileSystem: MemoryFileSystem.test(),
-        fileSystemRoots: <String>[],
-        fileSystemScheme: '',
-        logger: logger,
-        processManager: FakeProcessManager.list(<FakeCommand>[
-          FakeCommand(
-            command: const <String>[
-              'Artifact.engineDartAotRuntime',
-              'Artifact.frontendServerSnapshotForEngineDartSdk',
-              '--sdk-root',
-              '/path/to/sdkroot/',
-              '--target=flutter',
-              '--no-print-incremental-dependencies',
-              '-Ddart.vm.profile=false',
-              '-Ddart.vm.product=false',
-              '--enable-asserts',
-              '--no-link-platform',
-              '--packages',
-              '.dart_tool/package_config.json',
-              '--verbosity=error',
-              'file:///path/to/main.dart',
-            ],
-            completer: completer,
-            exitCode: 127,
-          ),
-        ]),
-        stdoutHandler: stdoutHandler,
-      );
-      final Future<CompilerOutput?> output = kernelCompiler.compile(
-        sdkRoot: '/path/to/sdkroot',
-        mainPath: '/path/to/main.dart',
-        buildMode: BuildMode.debug,
-        trackWidgetCreation: false,
-        dartDefines: const <String>[],
-        packageConfig: PackageConfig.empty,
-        packagesPath: '.dart_tool/package_config.json',
-      );
-      stdoutHandler.compilerOutput?.complete(const CompilerOutput('', 0, <Uri>[]));
-      completer.complete();
-
-      expect(await output, null);
-    },
-  );
-
-  testWithoutContext(
-    'KernelCompiler passes correct AOT config to frontend_server in aot/profile mode',
-    () async {
-      final BufferLogger logger = BufferLogger.test();
-      final StdoutHandler stdoutHandler = StdoutHandler(
-        logger: logger,
-        fileSystem: MemoryFileSystem.test(),
-      );
-      final Completer<void> completer = Completer<void>();
-
-      final KernelCompiler kernelCompiler = KernelCompiler(
-        artifacts: Artifacts.test(),
-        fileSystem: MemoryFileSystem.test(),
-        fileSystemRoots: <String>[],
-        fileSystemScheme: '',
-        logger: logger,
-        processManager: FakeProcessManager.list(<FakeCommand>[
-          FakeCommand(
-            command: const <String>[
-              'Artifact.engineDartAotRuntime',
-              'Artifact.frontendServerSnapshotForEngineDartSdk',
-              '--sdk-root',
-              '/path/to/sdkroot/',
-              '--target=flutter',
-              '--no-print-incremental-dependencies',
-              '-Ddart.vm.profile=true',
-              '-Ddart.vm.product=false',
-              '--delete-tostring-package-uri=dart:ui',
-              '--delete-tostring-package-uri=package:flutter',
-              '--no-link-platform',
-              '--aot',
-              '--tfa',
-              '--packages',
-              '.dart_tool/package_config.json',
-              '--verbosity=error',
-              'file:///path/to/main.dart',
-            ],
-            completer: completer,
-          ),
-        ]),
-        stdoutHandler: stdoutHandler,
-      );
-      final Future<CompilerOutput?> output = kernelCompiler.compile(
-        sdkRoot: '/path/to/sdkroot',
-        mainPath: '/path/to/main.dart',
-        buildMode: BuildMode.profile,
-        trackWidgetCreation: false,
-        aot: true,
-        dartDefines: const <String>[],
-        packageConfig: PackageConfig.empty,
-        packagesPath: '.dart_tool/package_config.json',
-      );
-      stdoutHandler.compilerOutput?.complete(const CompilerOutput('', 0, <Uri>[]));
-      completer.complete();
-
-      expect((await output)?.outputFilename, '');
-    },
-  );
-
-  testWithoutContext('passes correct AOT config to kernel compiler in aot/release mode', () async {
-    final BufferLogger logger = BufferLogger.test();
-    final StdoutHandler stdoutHandler = StdoutHandler(
-      logger: logger,
+    final kernelCompiler = KernelCompiler(
+      artifacts: Artifacts.test(),
       fileSystem: MemoryFileSystem.test(),
+      fileSystemRoots: <String>[],
+      fileSystemScheme: '',
+      logger: logger,
+      processManager: FakeProcessManager.list(<FakeCommand>[
+        FakeCommand(
+          command: const <String>[
+            'Artifact.engineDartAotRuntime',
+            'Artifact.frontendServerSnapshotForEngineDartSdk',
+            '--sdk-root',
+            '/path/to/sdkroot/',
+            '--target=flutter',
+            '--no-print-incremental-dependencies',
+            '-Ddart.vm.profile=false',
+            '-Ddart.vm.product=false',
+            '--enable-asserts',
+            '--no-link-platform',
+            '--packages',
+            '.dart_tool/package_config.json',
+            '--verbosity=error',
+            'file:///path/to/main.dart',
+          ],
+          completer: completer,
+          exitCode: 127,
+        ),
+      ]),
+      stdoutHandler: stdoutHandler,
     );
-    final Completer<void> completer = Completer<void>();
+    final Future<CompilerOutput?> output = kernelCompiler.compile(
+      sdkRoot: '/path/to/sdkroot',
+      mainPath: '/path/to/main.dart',
+      buildMode: BuildMode.debug,
+      trackWidgetCreation: false,
+      dartDefines: const <String>[],
+      packageConfig: PackageConfig.empty,
+      packagesPath: '.dart_tool/package_config.json',
+    );
+    stdoutHandler.compilerOutput?.complete(const CompilerOutput('', 0, <Uri>[]));
+    completer.complete();
 
-    final KernelCompiler kernelCompiler = KernelCompiler(
+    expect(await output, null);
+  });
+
+  test('KernelCompiler passes correct AOT config to frontend_server in aot/profile mode', () async {
+    final logger = BufferLogger.test();
+    final stdoutHandler = StdoutHandler(logger: logger, fileSystem: MemoryFileSystem.test());
+    final completer = Completer<void>();
+
+    final kernelCompiler = KernelCompiler(
+      artifacts: Artifacts.test(),
+      fileSystem: MemoryFileSystem.test(),
+      fileSystemRoots: <String>[],
+      fileSystemScheme: '',
+      logger: logger,
+      processManager: FakeProcessManager.list(<FakeCommand>[
+        FakeCommand(
+          command: const <String>[
+            'Artifact.engineDartAotRuntime',
+            'Artifact.frontendServerSnapshotForEngineDartSdk',
+            '--sdk-root',
+            '/path/to/sdkroot/',
+            '--target=flutter',
+            '--no-print-incremental-dependencies',
+            '-Ddart.vm.profile=true',
+            '-Ddart.vm.product=false',
+            '--delete-tostring-package-uri=dart:ui',
+            '--delete-tostring-package-uri=package:flutter',
+            '--no-link-platform',
+            '--aot',
+            '--tfa',
+            '--packages',
+            '.dart_tool/package_config.json',
+            '--verbosity=error',
+            'file:///path/to/main.dart',
+          ],
+          completer: completer,
+        ),
+      ]),
+      stdoutHandler: stdoutHandler,
+    );
+    final Future<CompilerOutput?> output = kernelCompiler.compile(
+      sdkRoot: '/path/to/sdkroot',
+      mainPath: '/path/to/main.dart',
+      buildMode: BuildMode.profile,
+      trackWidgetCreation: false,
+      aot: true,
+      dartDefines: const <String>[],
+      packageConfig: PackageConfig.empty,
+      packagesPath: '.dart_tool/package_config.json',
+    );
+    stdoutHandler.compilerOutput?.complete(const CompilerOutput('', 0, <Uri>[]));
+    completer.complete();
+
+    expect((await output)?.outputFilename, '');
+  });
+
+  test('passes correct AOT config to kernel compiler in aot/release mode', () async {
+    final logger = BufferLogger.test();
+    final stdoutHandler = StdoutHandler(logger: logger, fileSystem: MemoryFileSystem.test());
+    final completer = Completer<void>();
+
+    final kernelCompiler = KernelCompiler(
       artifacts: Artifacts.test(),
       fileSystem: MemoryFileSystem.test(),
       fileSystemRoots: <String>[],
@@ -326,15 +380,12 @@ void main() {
     expect((await output)?.outputFilename, '');
   });
 
-  testWithoutContext('KernelCompiler passes dartDefines to the frontend_server', () async {
-    final BufferLogger logger = BufferLogger.test();
-    final StdoutHandler stdoutHandler = StdoutHandler(
-      logger: logger,
-      fileSystem: MemoryFileSystem.test(),
-    );
-    final Completer<void> completer = Completer<void>();
+  test('KernelCompiler passes dartDefines to the frontend_server', () async {
+    final logger = BufferLogger.test();
+    final stdoutHandler = StdoutHandler(logger: logger, fileSystem: MemoryFileSystem.test());
+    final completer = Completer<void>();
 
-    final KernelCompiler kernelCompiler = KernelCompiler(
+    final kernelCompiler = KernelCompiler(
       artifacts: Artifacts.test(),
       fileSystem: MemoryFileSystem.test(),
       fileSystemRoots: <String>[],
@@ -382,15 +433,12 @@ void main() {
     expect((await output)?.outputFilename, '');
   });
 
-  testWithoutContext('KernelCompiler maps a file to a multi-root scheme if provided', () async {
-    final BufferLogger logger = BufferLogger.test();
-    final StdoutHandler stdoutHandler = StdoutHandler(
-      logger: logger,
-      fileSystem: MemoryFileSystem.test(),
-    );
-    final Completer<void> completer = Completer<void>();
+  test('KernelCompiler maps a file to a multi-root scheme if provided', () async {
+    final logger = BufferLogger.test();
+    final stdoutHandler = StdoutHandler(logger: logger, fileSystem: MemoryFileSystem.test());
+    final completer = Completer<void>();
 
-    final KernelCompiler kernelCompiler = KernelCompiler(
+    final kernelCompiler = KernelCompiler(
       artifacts: Artifacts.test(),
       fileSystem: MemoryFileSystem.test(),
       fileSystemRoots: <String>['/foo/bar/fizz'],
@@ -436,15 +484,12 @@ void main() {
     expect((await output)?.outputFilename, '');
   });
 
-  testWithoutContext('KernelCompiler uses generated entrypoint', () async {
-    final BufferLogger logger = BufferLogger.test();
-    final StdoutHandler stdoutHandler = StdoutHandler(
-      logger: logger,
-      fileSystem: MemoryFileSystem.test(),
-    );
-    final Completer<void> completer = Completer<void>();
-    final MemoryFileSystem fs = MemoryFileSystem.test();
-    final KernelCompiler kernelCompiler = KernelCompiler(
+  test('KernelCompiler uses generated entrypoint', () async {
+    final logger = BufferLogger.test();
+    final stdoutHandler = StdoutHandler(logger: logger, fileSystem: MemoryFileSystem.test());
+    final completer = Completer<void>();
+    final fs = MemoryFileSystem.test();
+    final kernelCompiler = KernelCompiler(
       artifacts: Artifacts.test(),
       fileSystem: fs,
       fileSystemRoots: <String>['/foo/bar/fizz'],
@@ -503,15 +548,12 @@ void main() {
     await output;
   });
 
-  testWithoutContext('KernelCompiler passes native assets', () async {
-    final BufferLogger logger = BufferLogger.test();
-    final StdoutHandler stdoutHandler = StdoutHandler(
-      logger: logger,
-      fileSystem: MemoryFileSystem.test(),
-    );
-    final Completer<void> completer = Completer<void>();
+  test('KernelCompiler passes native assets', () async {
+    final logger = BufferLogger.test();
+    final stdoutHandler = StdoutHandler(logger: logger, fileSystem: MemoryFileSystem.test());
+    final completer = Completer<void>();
 
-    final KernelCompiler kernelCompiler = KernelCompiler(
+    final kernelCompiler = KernelCompiler(
       artifacts: Artifacts.test(),
       fileSystem: MemoryFileSystem.test(),
       fileSystemRoots: <String>[],

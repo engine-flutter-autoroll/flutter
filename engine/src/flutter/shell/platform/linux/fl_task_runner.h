@@ -25,7 +25,7 @@ G_DECLARE_FINAL_TYPE(FlTaskRunner, fl_task_runner, FL, TASK_RUNNER, GObject);
 FlTaskRunner* fl_task_runner_new(FlEngine* engine);
 
 /**
- * fl_task_runner_post_task:
+ * fl_task_runner_post_flutter_task:
  * @task_runner: an #FlTaskRunner.
  * @task: Flutter task being scheduled
  * @target_time_nanos: absolute time in nanoseconds
@@ -33,29 +33,33 @@ FlTaskRunner* fl_task_runner_new(FlEngine* engine);
  * Posts a Flutter task to be executed on main thread. This function is thread
  * safe and may be called from any thread.
  */
-void fl_task_runner_post_task(FlTaskRunner* task_runner,
-                              FlutterTask task,
-                              uint64_t target_time_nanos);
+void fl_task_runner_post_flutter_task(FlTaskRunner* task_runner,
+                                      FlutterTask task,
+                                      uint64_t target_time_nanos);
 
 /**
- * fl_task_runner_block_main_thread:
+ * fl_task_runner_wait:
  * @task_runner: an #FlTaskRunner.
+ * @expiry_time: absolute time in microseconds to stop waiting.
  *
- * Blocks main thread until fl_task_runner_release_main_thread is called.
- * While main thread is blocked tasks posted to #FlTaskRunner are executed as
- * usual.
- * Must be invoked on main thread.
+ * Block until the next task is ready and then perform it. May be interrupted by
+ * fl_task_runner_stop_wait(), in which case no task is run but execution will
+ * be returned to the caller.
+ *
+ * Must be called only by the GTK thread.
  */
-void fl_task_runner_block_main_thread(FlTaskRunner* task_runner);
+void fl_task_runner_wait(FlTaskRunner* task_runner, gint64 expiry_time);
 
 /**
- * fl_task_runner_release_main_thread:
+ * fl_task_runner_stop_wait:
  * @task_runner: an #FlTaskRunner.
  *
- * Unblocks main thread. This will resume normal processing of main loop.
- * Can be invoked from any thread.
+ * Cause fl_task_runner_wait() to complete. May be called even if
+ * fl_task_runner_wait() is not being used.
+ *
+ * May be called by any thread.
  */
-void fl_task_runner_release_main_thread(FlTaskRunner* self);
+void fl_task_runner_stop_wait(FlTaskRunner* self);
 
 G_END_DECLS
 

@@ -2,7 +2,10 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include <future>
 #include "fml/task_runner.h"
+#include "impeller/core/runtime_types.h"
+#include "impeller/renderer/context.h"
 #define RAPIDJSON_HAS_STDSTRING 1
 #include "flutter/shell/common/shell.h"
 
@@ -22,6 +25,7 @@
 #include "flutter/fml/make_copyable.h"
 #include "flutter/fml/message_loop.h"
 #include "flutter/fml/paths.h"
+#include "flutter/fml/task_runner_util.h"
 #include "flutter/fml/trace_event.h"
 #include "flutter/runtime/dart_vm.h"
 #include "flutter/shell/common/base64.h"
@@ -29,6 +33,7 @@
 #include "flutter/shell/common/skia_event_tracer_impl.h"
 #include "flutter/shell/common/switches.h"
 #include "flutter/shell/common/vsync_waiter.h"
+#include "impeller/renderer/pipeline_library.h"
 #include "rapidjson/stringbuffer.h"
 #include "rapidjson/writer.h"
 #include "third_party/dart/runtime/include/dart_tools_api.h"
@@ -54,7 +59,6 @@ namespace {
 
 std::unique_ptr<Engine> CreateEngine(
     Engine::Delegate& delegate,
-    const PointerDataDispatcherMaker& dispatcher_maker,
     DartVM& vm,
     const fml::RefPtr<const DartSnapshot>& isolate_snapshot,
     const TaskRunners& task_runners,
@@ -65,9 +69,9 @@ std::unique_ptr<Engine> CreateEngine(
     const fml::RefPtr<SkiaUnrefQueue>& unref_queue,
     const fml::TaskRunnerAffineWeakPtr<SnapshotDelegate>& snapshot_delegate,
     const std::shared_ptr<fml::SyncSwitch>& gpu_disabled_switch,
-    impeller::RuntimeStageBackend runtime_stage_backend) {
+    const std::shared_future<impeller::RuntimeStageBackend>&
+        runtime_stage_backend) {
   return std::make_unique<Engine>(delegate,             //
-                                  dispatcher_maker,     //
                                   vm,                   //
                                   isolate_snapshot,     //
                                   task_runners,         //
@@ -145,6 +149,56 @@ void PerformInitializationTasks(Settings& settings) {
 #endif  //  !SLIMPELLER
 }
 
+bool ValidateViewportMetrics(const ViewportMetrics& metrics) {
+  // Pixel ratio cannot be zero.
+  if (metrics.device_pixel_ratio <= 0) {
+    return false;
+  }
+
+  // If negative values are passed in.
+  if (metrics.physical_width < 0 || metrics.physical_height < 0 ||
+      metrics.physical_min_width_constraint < 0 ||
+      metrics.physical_max_width_constraint < 0 ||
+      metrics.physical_min_height_constraint < 0 ||
+      metrics.physical_max_height_constraint < 0) {
+    return false;
+  }
+
+  // If width is zero and the constraints are tight.
+  if (metrics.physical_width == 0 &&
+      metrics.physical_min_width_constraint ==
+          metrics.physical_max_width_constraint) {
+    return false;
+  }
+
+  // If not tight constraints, check the width fits in the constraints.
+  if (metrics.physical_min_width_constraint !=
+      metrics.physical_max_width_constraint) {
+    if (metrics.physical_min_width_constraint > metrics.physical_width ||
+        metrics.physical_width > metrics.physical_max_width_constraint) {
+      return false;
+    }
+  }
+
+  // If height is zero and the constraints are tight.
+  if (metrics.physical_height == 0 &&
+      metrics.physical_min_height_constraint ==
+          metrics.physical_max_height_constraint) {
+    return false;
+  }
+
+  // If not tight constraints, check the height fits in the constraints.
+  if (metrics.physical_min_height_constraint !=
+      metrics.physical_max_height_constraint) {
+    if (metrics.physical_min_height_constraint > metrics.physical_height ||
+        metrics.physical_height > metrics.physical_max_height_constraint) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
 }  // namespace
 
 std::pair<DartVMRef, fml::RefPtr<const DartSnapshot>>
@@ -181,30 +235,24 @@ std::unique_ptr<Shell> Shell::Create(
       std::make_shared<ResourceCacheLimitCalculator>(
           settings.resource_cache_max_bytes_threshold);
 
-  return CreateWithSnapshot(platform_data,                     //
-                            task_runners,                      //
-                            /*parent_thread_merger=*/nullptr,  //
-                            /*parent_io_manager=*/nullptr,     //
-                            resource_cache_limit_calculator,   //
-                            settings,                          //
-                            std::move(vm),                     //
-                            std::move(isolate_snapshot),       //
-                            on_create_platform_view,           //
-                            on_create_rasterizer,              //
+  return CreateWithSnapshot(platform_data,                       //
+                            task_runners,                        //
+                            /*parent_thread_merger=*/nullptr,    //
+                            /*parent_rasterizer=*/std::nullopt,  //
+                            /*parent_io_manager=*/nullptr,       //
+                            resource_cache_limit_calculator,     //
+                            settings,                            //
+                            std::move(vm),                       //
+                            std::move(isolate_snapshot),         //
+                            on_create_platform_view,             //
+                            on_create_rasterizer,                //
                             CreateEngine, is_gpu_disabled);
-}
-
-static impeller::RuntimeStageBackend DetermineRuntimeStageBackend(
-    const std::shared_ptr<impeller::Context>& impeller_context) {
-  if (!impeller_context) {
-    return impeller::RuntimeStageBackend::kSkSL;
-  }
-  return impeller_context->GetRuntimeStageBackend();
 }
 
 std::unique_ptr<Shell> Shell::CreateShellOnPlatformThread(
     DartVMRef vm,
     fml::RefPtr<fml::RasterThreadMerger> parent_merger,
+    std::optional<fml::TaskRunnerAffineWeakPtr<Rasterizer>> parent_rasterizer,
     std::shared_ptr<ShellIOManager> parent_io_manager,
     const std::shared_ptr<ResourceCacheLimitCalculator>&
         resource_cache_limit_calculator,
@@ -223,7 +271,8 @@ std::unique_ptr<Shell> Shell::CreateShellOnPlatformThread(
 
   auto shell = std::unique_ptr<Shell>(
       new Shell(std::move(vm), task_runners, std::move(parent_merger),
-                resource_cache_limit_calculator, settings, is_gpu_disabled));
+                std::move(parent_rasterizer), resource_cache_limit_calculator,
+                settings, is_gpu_disabled));
 
   // Create the platform view on the platform thread (this thread).
   auto platform_view = on_create_platform_view(*shell.get());
@@ -231,26 +280,60 @@ std::unique_ptr<Shell> Shell::CreateShellOnPlatformThread(
     return nullptr;
   }
 
+  PlatformView* platform_view_ptr = platform_view.get();
   // Create the rasterizer on the raster thread.
   std::promise<std::unique_ptr<Rasterizer>> rasterizer_promise;
   auto rasterizer_future = rasterizer_promise.get_future();
   std::promise<fml::TaskRunnerAffineWeakPtr<SnapshotDelegate>>
       snapshot_delegate_promise;
   auto snapshot_delegate_future = snapshot_delegate_promise.get_future();
+
+  std::promise<std::shared_ptr<impeller::Context>> impeller_context_promise;
+  auto impeller_context_future =
+      std::make_shared<impeller::ImpellerContextFuture>(
+          impeller_context_promise.get_future());
+
   fml::TaskRunner::RunNowOrPostTask(
       task_runners.GetRasterTaskRunner(),
       [&rasterizer_promise,  //
-       &snapshot_delegate_promise,
-       on_create_rasterizer,                                   //
-       shell = shell.get(),                                    //
-       impeller_context = platform_view->GetImpellerContext()  //
-  ]() {
+       &snapshot_delegate_promise, impeller_context_future,
+       on_create_rasterizer,  //
+       shell = shell.get()]() {
         TRACE_EVENT0("flutter", "ShellSetupGPUSubsystem");
         std::unique_ptr<Rasterizer> rasterizer(on_create_rasterizer(*shell));
-        rasterizer->SetImpellerContext(impeller_context);
+        rasterizer->SetImpellerContext(impeller_context_future);
         snapshot_delegate_promise.set_value(rasterizer->GetSnapshotDelegate());
         rasterizer_promise.set_value(std::move(rasterizer));
       });
+
+  // Defer setting up the impeller context until after the startup blocking
+  // futures have completed. Context creation may be slow (100+ ms) when using
+  // the Vulkan backend on certain Android devices, so we intentionally try
+  // to move it off the critical path for startup.
+  std::promise<impeller::RuntimeStageBackend> runtime_stage_backend;
+  std::shared_future<impeller::RuntimeStageBackend> runtime_stage_future =
+      runtime_stage_backend.get_future();
+
+  fml::TaskRunner::RunNowOrPostTask(
+      task_runners.GetRasterTaskRunner(),
+      fml::MakeCopyable(
+          [impeller_context_promise = std::move(impeller_context_promise),  //
+           runtime_stage_backend = std::move(runtime_stage_backend),        //
+           platform_view_ptr]() mutable {
+            TRACE_EVENT0("flutter", "CreateImpellerContext");
+            platform_view_ptr->SetupImpellerContext();
+            std::shared_ptr<impeller::Context> impeller_context =
+                platform_view_ptr->GetImpellerContext();
+            if (impeller_context) {
+              runtime_stage_backend.set_value(
+                  impeller_context->GetRuntimeStageBackend());
+              impeller_context_promise.set_value(impeller_context);
+            } else {
+              runtime_stage_backend.set_value(
+                  impeller::RuntimeStageBackend::kSkSL);
+              impeller_context_promise.set_value(nullptr);
+            }
+          }));
 
   // Ask the platform view for the vsync waiter. This will be used by the engine
   // to create the animator.
@@ -273,37 +356,41 @@ std::unique_ptr<Shell> Shell::CreateShellOnPlatformThread(
 
   // The platform_view will be stored into shell's platform_view_ in
   // shell->Setup(std::move(platform_view), ...) at the end.
-  PlatformView* platform_view_ptr = platform_view.get();
   fml::TaskRunner::RunNowOrPostTask(
       io_task_runner,
-      [&io_manager_promise,                                               //
-       &weak_io_manager_promise,                                          //
-       &parent_io_manager,                                                //
-       &unref_queue_promise,                                              //
-       platform_view_ptr,                                                 //
-       io_task_runner,                                                    //
-       is_backgrounded_sync_switch = shell->GetIsGpuDisabledSyncSwitch()  //
-  ]() {
+      [&io_manager_promise,                                                //
+       &weak_io_manager_promise,                                           //
+       &parent_io_manager,                                                 //
+       &unref_queue_promise,                                               //
+       platform_view_ptr,                                                  //
+       io_task_runner,                                                     //
+       is_backgrounded_sync_switch = shell->GetIsGpuDisabledSyncSwitch(),  //
+       impeller_enabled = settings.enable_impeller,                        //
+       impeller_context_future]() {
         TRACE_EVENT0("flutter", "ShellSetupIOSubsystem");
         std::shared_ptr<ShellIOManager> io_manager;
         if (parent_io_manager) {
           io_manager = parent_io_manager;
         } else {
           io_manager = std::make_shared<ShellIOManager>(
-              platform_view_ptr->CreateResourceContext(),  // resource context
-              is_backgrounded_sync_switch,                 // sync switch
-              io_task_runner,  // unref queue task runner
-              platform_view_ptr->GetImpellerContext()  // impeller context
+              nullptr,                      // resource context
+              is_backgrounded_sync_switch,  // sync switch
+              io_task_runner,               // unref queue task runner
+              impeller_context_future,      // impeller context
+              impeller_enabled              //
           );
         }
         weak_io_manager_promise.set_value(io_manager->GetWeakPtr());
         unref_queue_promise.set_value(io_manager->GetSkiaUnrefQueue());
         io_manager_promise.set_value(io_manager);
-      });
 
-  // Send dispatcher_maker to the engine constructor because shell won't have
-  // platform_view set until Shell::Setup is called later.
-  auto dispatcher_maker = platform_view->GetDispatcherMaker();
+        // Wait until Impeller context setup is complete before creating the
+        // resource context.
+        io_manager->GetImpellerContext();
+        sk_sp<GrDirectContext> resource_context =
+            platform_view_ptr->CreateResourceContext();
+        io_manager->NotifyResourceContextAvailable(resource_context);
+      });
 
   // Create the engine on the UI thread.
   std::promise<std::unique_ptr<Engine>> engine_promise;
@@ -312,16 +399,14 @@ std::unique_ptr<Shell> Shell::CreateShellOnPlatformThread(
       shell->GetTaskRunners().GetUITaskRunner(),
       fml::MakeCopyable([&engine_promise,                                 //
                          shell = shell.get(),                             //
-                         &dispatcher_maker,                               //
                          &platform_data,                                  //
                          isolate_snapshot = std::move(isolate_snapshot),  //
                          vsync_waiter = std::move(vsync_waiter),          //
                          &weak_io_manager_future,                         //
                          &snapshot_delegate_future,                       //
+                         &runtime_stage_future,                           //
                          &unref_queue_future,                             //
-                         &on_create_engine,
-                         runtime_stage_backend = DetermineRuntimeStageBackend(
-                             platform_view->GetImpellerContext())]() mutable {
+                         &on_create_engine]() mutable {
         TRACE_EVENT0("flutter", "ShellSetupUISubsystem");
         const auto& task_runners = shell->GetTaskRunners();
 
@@ -330,21 +415,19 @@ std::unique_ptr<Shell> Shell::CreateShellOnPlatformThread(
         auto animator = std::make_unique<Animator>(*shell, task_runners,
                                                    std::move(vsync_waiter));
 
-        engine_promise.set_value(on_create_engine(
-            *shell,                               //
-            dispatcher_maker,                     //
-            *shell->GetDartVM(),                  //
-            std::move(isolate_snapshot),          //
-            task_runners,                         //
-            platform_data,                        //
-            shell->GetSettings(),                 //
-            std::move(animator),                  //
-            weak_io_manager_future.get(),         //
-            unref_queue_future.get(),             //
-            snapshot_delegate_future.get(),       //
-            shell->is_gpu_disabled_sync_switch_,  //
-            runtime_stage_backend                 //
-            ));
+        engine_promise.set_value(
+            on_create_engine(*shell,                               //
+                             *shell->GetDartVM(),                  //
+                             std::move(isolate_snapshot),          //
+                             task_runners,                         //
+                             platform_data,                        //
+                             shell->GetSettings(),                 //
+                             std::move(animator),                  //
+                             weak_io_manager_future.get(),         //
+                             unref_queue_future.get(),             //
+                             snapshot_delegate_future.get(),       //
+                             shell->is_gpu_disabled_sync_switch_,  //
+                             runtime_stage_future));
       }));
 
   if (!shell->Setup(std::move(platform_view),  //
@@ -362,6 +445,7 @@ std::unique_ptr<Shell> Shell::CreateWithSnapshot(
     const PlatformData& platform_data,
     const TaskRunners& task_runners,
     const fml::RefPtr<fml::RasterThreadMerger>& parent_thread_merger,
+    std::optional<fml::TaskRunnerAffineWeakPtr<Rasterizer>> parent_rasterizer,
     const std::shared_ptr<ShellIOManager>& parent_io_manager,
     const std::shared_ptr<ResourceCacheLimitCalculator>&
         resource_cache_limit_calculator,
@@ -391,6 +475,7 @@ std::unique_ptr<Shell> Shell::CreateWithSnapshot(
       fml::MakeCopyable([&latch,                                             //
                          &shell,                                             //
                          parent_thread_merger,                               //
+                         parent_rasterizer = std::move(parent_rasterizer),   //
                          parent_io_manager,                                  //
                          resource_cache_limit_calculator,                    //
                          task_runners = task_runners,                        //
@@ -404,6 +489,7 @@ std::unique_ptr<Shell> Shell::CreateWithSnapshot(
                          is_gpu_disabled]() mutable {
         shell = CreateShellOnPlatformThread(std::move(vm),                    //
                                             parent_thread_merger,             //
+                                            std::move(parent_rasterizer),     //
                                             parent_io_manager,                //
                                             resource_cache_limit_calculator,  //
                                             task_runners,                     //
@@ -412,22 +498,26 @@ std::unique_ptr<Shell> Shell::CreateWithSnapshot(
                                             std::move(isolate_snapshot),      //
                                             on_create_platform_view,          //
                                             on_create_rasterizer,             //
-                                            on_create_engine, is_gpu_disabled);
+                                            on_create_engine,                 //
+                                            is_gpu_disabled);
         latch.Signal();
       }));
   latch.Wait();
   return shell;
 }
 
-Shell::Shell(DartVMRef vm,
-             const TaskRunners& task_runners,
-             fml::RefPtr<fml::RasterThreadMerger> parent_merger,
-             const std::shared_ptr<ResourceCacheLimitCalculator>&
-                 resource_cache_limit_calculator,
-             const Settings& settings,
-             bool is_gpu_disabled)
+Shell::Shell(
+    DartVMRef vm,
+    const TaskRunners& task_runners,
+    fml::RefPtr<fml::RasterThreadMerger> parent_merger,
+    std::optional<fml::TaskRunnerAffineWeakPtr<Rasterizer>> parent_rasterizer,
+    const std::shared_ptr<ResourceCacheLimitCalculator>&
+        resource_cache_limit_calculator,
+    const Settings& settings,
+    bool is_gpu_disabled)
     : task_runners_(task_runners),
       parent_raster_thread_merger_(std::move(parent_merger)),
+      parent_rasterizer_(std::move(parent_rasterizer)),
       resource_cache_limit_calculator_(resource_cache_limit_calculator),
       settings_(settings),
       vm_(std::move(vm)),
@@ -437,12 +527,17 @@ Shell::Shell(DartVMRef vm,
   FML_CHECK(!settings.enable_software_rendering || !settings.enable_impeller)
       << "Software rendering is incompatible with Impeller.";
   if (!settings.enable_impeller && settings.warn_on_impeller_opt_out) {
-    FML_LOG(IMPORTANT)
-        << "[Action Required] The application opted out of Impeller by either "
-           "using the --no-enable-impeller flag or FLTEnableImpeller=false "
-           "plist flag. This option is going to go away in an upcoming Flutter "
-           "release. Remove the explicit opt-out. If you need to opt-out, "
-           "report a bug describing the issue.";
+    FML_LOG(IMPORTANT) <<  //
+        R"warn([Action Required]: Impeller opt-out deprecated.
+    The application opted out of Impeller by either using the
+    `--no-enable-impeller` flag or the
+    `io.flutter.embedding.android.EnableImpeller` `AndroidManifest.xml` entry.
+    These options are going to go away in an upcoming Flutter release. Remove
+    the explicit opt-out. If you need to opt-out, please report a bug describing
+    the issue.
+
+    https://github.com/flutter/flutter/issues/new?template=02_bug.yml
+)warn";
   }
   FML_CHECK(vm_) << "Must have access to VM to create a shell.";
   FML_DCHECK(task_runners_.IsValid());
@@ -451,6 +546,15 @@ Shell::Shell(DartVMRef vm,
   display_manager_ = std::make_unique<DisplayManager>();
   resource_cache_limit_calculator->AddResourceCacheLimitItem(
       weak_factory_.GetWeakPtr());
+
+  std::shared_future<fml::WeakPtr<ShellIOManager>> weak_io_manager_future(
+      weak_io_manager_promise_.get_future());
+  shutdown_safe_io_task_runner_ =
+      std::make_shared<fml::ConditionalBasicTaskRunner>(
+          task_runners_.GetIOTaskRunner(),
+          [weak_io_manager_future = std::move(weak_io_manager_future)] {
+            return static_cast<bool>(weak_io_manager_future.get());
+          });
 
   // Generate a WeakPtrFactory for use with the raster thread. This does not
   // need to wait on a latch because it can only ever be used from the raster
@@ -503,6 +607,10 @@ Shell::Shell(DartVMRef vm,
       task_runners_.GetPlatformTaskRunner(),
       std::bind(&Shell::OnServiceProtocolReloadAssetFonts, this,
                 std::placeholders::_1, std::placeholders::_2)};
+  service_protocol_handlers_[ServiceProtocol::kGetPipelineUsageExtensionName] =
+      {task_runners_.GetIOTaskRunner(),
+       std::bind(&Shell::OnServiceProtocolGetPipelineUsage, this,
+                 std::placeholders::_1, std::placeholders::_2)};
 }
 
 Shell::~Shell() {
@@ -547,8 +655,12 @@ Shell::~Shell() {
       fml::MakeCopyable([io_manager = std::move(io_manager_),
                          platform_view = platform_view_.get(),
                          &io_latch]() mutable {
+        std::weak_ptr<ShellIOManager> weak_io_manager(io_manager);
         io_manager.reset();
-        if (platform_view) {
+
+        // If the IO manager is not being used by any other spawned shells,
+        // then detach the resource context from the IO thread.
+        if (platform_view && weak_io_manager.expired()) {
           platform_view->ReleaseResourceContext();
         }
         io_latch.Signal();
@@ -567,6 +679,19 @@ Shell::~Shell() {
         platform_latch.Signal();
       }));
   platform_latch.Wait();
+
+  if (settings_.merged_platform_ui_thread ==
+      Settings::MergedPlatformUIThread::kMergeAfterLaunch) {
+    // Move the UI task runner back to its original thread to enable shutdown of
+    // that thread.
+    auto task_queues = fml::MessageLoopTaskQueues::GetInstance();
+    auto platform_queue_id =
+        task_runners_.GetPlatformTaskRunner()->GetTaskQueueId();
+    auto ui_queue_id = task_runners_.GetUITaskRunner()->GetTaskQueueId();
+    if (task_queues->Owns(platform_queue_id, ui_queue_id)) {
+      task_queues->Unmerge(platform_queue_id, ui_queue_id);
+    }
+  }
 }
 
 std::unique_ptr<Shell> Shell::Spawn(
@@ -575,6 +700,16 @@ std::unique_ptr<Shell> Shell::Spawn(
     const CreateCallback<PlatformView>& on_create_platform_view,
     const CreateCallback<Rasterizer>& on_create_rasterizer) const {
   FML_DCHECK(task_runners_.IsValid());
+
+  if (settings_.merged_platform_ui_thread ==
+      Settings::MergedPlatformUIThread::kMergeAfterLaunch) {
+    // Spawning engines that share the same task runners can result in
+    // deadlocks when the UI task runner is moved to the platform thread.
+    FML_LOG(ERROR) << "MergedPlatformUIThread::kMergeAfterLaunch does not "
+                      "support spawning";
+    return nullptr;
+  }
+
   // It's safe to store this value since it is set on the platform thread.
   bool is_gpu_disabled = false;
   GetIsGpuDisabledSyncSwitch()->Execute(
@@ -583,12 +718,11 @@ std::unique_ptr<Shell> Shell::Spawn(
           .SetIfTrue([&is_gpu_disabled] { is_gpu_disabled = true; }));
   std::unique_ptr<Shell> result = CreateWithSnapshot(
       PlatformData{}, task_runners_, rasterizer_->GetRasterThreadMerger(),
-      io_manager_, resource_cache_limit_calculator_, GetSettings(), vm_,
-      vm_->GetVMData()->GetIsolateSnapshot(), on_create_platform_view,
-      on_create_rasterizer,
+      weak_rasterizer_, io_manager_, resource_cache_limit_calculator_,
+      GetSettings(), vm_, vm_->GetVMData()->GetIsolateSnapshot(),
+      on_create_platform_view, on_create_rasterizer,
       [engine = this->engine_.get(), initial_route](
-          Engine::Delegate& delegate,
-          const PointerDataDispatcherMaker& dispatcher_maker, DartVM& vm,
+          Engine::Delegate& delegate, DartVM& vm,
           const fml::RefPtr<const DartSnapshot>& isolate_snapshot,
           const TaskRunners& task_runners, const PlatformData& platform_data,
           const Settings& settings, std::unique_ptr<Animator> animator,
@@ -596,10 +730,10 @@ std::unique_ptr<Shell> Shell::Spawn(
           const fml::RefPtr<SkiaUnrefQueue>& unref_queue,
           fml::TaskRunnerAffineWeakPtr<SnapshotDelegate> snapshot_delegate,
           const std::shared_ptr<fml::SyncSwitch>& is_gpu_disabled_sync_switch,
-          impeller::RuntimeStageBackend runtime_stage_backend) {
+          const std::shared_future<impeller::RuntimeStageBackend>&
+              runtime_stage_backend) {
         return engine->Spawn(
             /*delegate=*/delegate,
-            /*dispatcher_maker=*/dispatcher_maker,
             /*settings=*/settings,
             /*animator=*/std::move(animator),
             /*initial_route=*/initial_route,
@@ -632,6 +766,21 @@ void Shell::NotifyLowMemoryWarning() const {
       });
   // The IO Manager uses resource cache limits of 0, so it is not necessary
   // to purge them.
+}
+
+void Shell::ClearRenderTargetCache() const {
+  task_runners_.GetRasterTaskRunner()->PostTask(
+      [rasterizer = rasterizer_->GetWeakPtr()]() {
+        if (rasterizer) {
+          rasterizer->ClearRenderTargetCache();
+        }
+      });
+}
+
+void Shell::FlushMicrotaskQueue() const {
+  if (engine_) {
+    engine_->FlushMicrotaskQueue();
+  }
 }
 
 void Shell::RunEngine(RunConfiguration run_configuration) {
@@ -742,6 +891,7 @@ bool Shell::Setup(std::unique_ptr<PlatformView> platform_view,
   engine_ = std::move(engine);
   rasterizer_ = std::move(rasterizer);
   io_manager_ = io_manager;
+  weak_io_manager_promise_.set_value(io_manager_->GetWeakPtr());
 
   // Set the external view embedder for the rasterizer.
   auto view_embedder = platform_view_->CreateExternalViewEmbedder();
@@ -797,7 +947,21 @@ const TaskRunners& Shell::GetTaskRunners() const {
 
 const fml::RefPtr<fml::RasterThreadMerger> Shell::GetParentRasterThreadMerger()
     const {
-  return parent_raster_thread_merger_;
+  if (parent_raster_thread_merger_) {
+    return parent_raster_thread_merger_;
+  }
+  // If the parent's `Rasterizer::Setup()` was still deferred on the raster
+  // thread when `Shell::Spawn()` ran, resolve the immediate parent's merger
+  // lazily on the raster thread. (Note: for >=3-deep spawn chains where an
+  // intermediate child also has no merger yet at grandchild setup time, only
+  // the immediate parent's rasterizer is consulted, matching prior behavior
+  // when an intermediate shell never attached a view.)
+  if (parent_rasterizer_.has_value() &&
+      task_runners_.GetRasterTaskRunner()->RunsTasksOnCurrentThread() &&
+      *parent_rasterizer_) {
+    return (*parent_rasterizer_)->GetRasterThreadMerger();
+  }
+  return nullptr;
 }
 
 fml::TaskRunnerAffineWeakPtr<Rasterizer> Shell::GetRasterizer() const {
@@ -805,7 +969,7 @@ fml::TaskRunnerAffineWeakPtr<Rasterizer> Shell::GetRasterizer() const {
   return weak_rasterizer_;
 }
 
-fml::WeakPtr<Engine> Shell::GetEngine() {
+fml::TaskRunnerAffineWeakPtr<Engine> Shell::GetEngine() {
   FML_DCHECK(is_set_up_);
   return weak_engine_;
 }
@@ -818,6 +982,10 @@ fml::WeakPtr<PlatformView> Shell::GetPlatformView() {
 fml::WeakPtr<ShellIOManager> Shell::GetIOManager() {
   FML_DCHECK(is_set_up_);
   return io_manager_->GetWeakPtr();
+}
+
+std::shared_ptr<fml::BasicTaskRunner> Shell::GetShutdownSafeIOTaskRunner() {
+  return shutdown_safe_io_task_runner_;
 }
 
 DartVM* Shell::GetDartVM() {
@@ -913,6 +1081,61 @@ void Shell::OnPlatformViewCreated(std::unique_ptr<Surface> surface) {
     // is the raster thread.
     raster_task();
   }
+  // NOLINTNEXTLINE(clang-analyzer-cplusplus.NewDeleteLeaks)
+}
+
+// |PlatformView::Delegate|
+void Shell::OnPlatformViewCreatedDeferred(
+    PlatformView::SurfaceFactory surface_factory) {
+  TRACE_EVENT0("flutter", "Shell::OnPlatformViewCreatedDeferred");
+  FML_DCHECK(is_set_up_);
+  FML_DCHECK(task_runners_.GetPlatformTaskRunner()->RunsTasksOnCurrentThread());
+
+  // `platform_view` and `waiting_for_first_frame_` outlive both the raster task
+  // and the IO task it posts because `Shell::~Shell()` drains UI -> Raster ->
+  // IO synchronously via latches before resetting `platform_view_`. Posting the
+  // IO resource-context setup from inside the raster task orders it after
+  // `SetupImpellerContext()`.
+  auto* platform_view = platform_view_.get();
+  FML_DCHECK(platform_view);
+  fml::TaskRunner::RunNowOrPostTask(
+      task_runners_.GetRasterTaskRunner(),
+      fml::MakeCopyable([&waiting_for_first_frame = waiting_for_first_frame_,
+                         rasterizer = rasterizer_->GetWeakPtr(),
+                         io_task_runner = task_runners_.GetIOTaskRunner(),
+                         io_manager = io_manager_->GetWeakPtr(), platform_view,
+                         surface_factory =
+                             std::move(surface_factory)]() mutable {
+        TRACE_EVENT0("flutter", "Shell::OnPlatformViewCreatedDeferred::Raster");
+        if (!rasterizer) {
+          return;
+        }
+        std::unique_ptr<Surface> surface = surface_factory();
+        if (!surface || !surface->IsValid()) {
+          return;
+        }
+        fml::TaskRunner::RunNowOrPostTask(
+            io_task_runner, [io_manager, platform_view]() {
+              if (io_manager && !io_manager->GetResourceContext()) {
+                sk_sp<GrDirectContext> resource_context =
+                    platform_view->CreateResourceContext();
+                io_manager->NotifyResourceContextAvailable(resource_context);
+              }
+            });
+        // `DisableThreadMergerIfNeeded()` is not called on the deferred path;
+        // if `OnPlatformViewDestroyed()` set `thread_merger_disabled_` while
+        // `surface_factory()` was in flight, `Rasterizer::Setup()` creates the
+        // merger already disabled.
+        rasterizer->Setup(std::move(surface));
+        waiting_for_first_frame.store(true);
+      }));
+
+  // Schedule the UI frame right after posting the raster setup task so UI frame
+  // construction overlaps surface creation while any resulting draw queues
+  // behind `Rasterizer::Setup()` on the raster FIFO (if `surface_factory()`
+  // returns null/invalid, at most one frame is dropped as `kNotSetUp`, matching
+  // `PlatformViewAndroid::NotifySurfaceWindowChanged`).
+  OnPlatformViewScheduleFrame();
 }
 
 // |PlatformView::Delegate|
@@ -930,15 +1153,6 @@ void Shell::OnPlatformViewDestroyed() {
   //
   // This incorrect assumption can lead to deadlock.
   rasterizer_->DisableThreadMergerIfNeeded();
-
-  // Notify the Dart VM that the PlatformView has been destroyed and some
-  // cleanup activity can be done (e.g: garbage collect the Dart heap).
-  fml::TaskRunner::RunNowOrPostTask(task_runners_.GetUITaskRunner(),
-                                    [engine = engine_->GetWeakPtr()]() {
-                                      if (engine) {
-                                        engine->NotifyDestroyed();
-                                      }
-                                    });
 
   // Note:
   // This is a synchronous operation because certain platforms depend on
@@ -1010,8 +1224,7 @@ void Shell::OnPlatformViewSetViewportMetrics(int64_t view_id,
   FML_DCHECK(is_set_up_);
   FML_DCHECK(task_runners_.GetPlatformTaskRunner()->RunsTasksOnCurrentThread());
 
-  if (metrics.device_pixel_ratio <= 0 || metrics.physical_width <= 0 ||
-      metrics.physical_height <= 0) {
+  if (!ValidateViewportMetrics(metrics)) {
     // Ignore invalid view-port metrics.
     return;
   }
@@ -1039,8 +1252,12 @@ void Shell::OnPlatformViewSetViewportMetrics(int64_t view_id,
 
   {
     std::scoped_lock<std::mutex> lock(resize_mutex_);
-    expected_frame_sizes_[view_id] =
-        SkISize::Make(metrics.physical_width, metrics.physical_height);
+
+    expected_frame_constraints_[view_id] =
+        BoxConstraints(Size(metrics.physical_min_width_constraint,
+                            metrics.physical_min_height_constraint),
+                       Size(metrics.physical_max_width_constraint,
+                            metrics.physical_max_height_constraint));
     device_pixel_ratio_ = metrics.device_pixel_ratio;
   }
 }
@@ -1072,12 +1289,12 @@ void Shell::OnPlatformViewDispatchPlatformMessage(
   // NOLINTNEXTLINE(clang-analyzer-cplusplus.NewDeleteLeaks)
   fml::TaskRunner::RunNowAndFlushMessages(
       task_runners_.GetUITaskRunner(),
-      fml::MakeCopyable([engine = engine_->GetWeakPtr(),
-                         message = std::move(message)]() mutable {
-        if (engine) {
-          engine->DispatchPlatformMessage(std::move(message));
-        }
-      }));
+      fml::MakeCopyable(
+          [engine = weak_engine_, message = std::move(message)]() mutable {
+            if (engine) {
+              engine->DispatchPlatformMessage(std::move(message));
+            }
+          }));
 }
 
 // |PlatformView::Delegate|
@@ -1089,19 +1306,43 @@ void Shell::OnPlatformViewDispatchPointerDataPacket(
   TRACE_FLOW_BEGIN("flutter", "PointerEvent", next_pointer_flow_id_);
   FML_DCHECK(is_set_up_);
   FML_DCHECK(task_runners_.GetPlatformTaskRunner()->RunsTasksOnCurrentThread());
-  fml::TaskRunner::RunNowAndFlushMessages(
-      task_runners_.GetUITaskRunner(),
+
+  auto task =
       fml::MakeCopyable([engine = weak_engine_, packet = std::move(packet),
                          flow_id = next_pointer_flow_id_]() mutable {
         if (engine) {
           engine->DispatchPointerDataPacket(std::move(packet), flow_id);
         }
-      }));
+      });
+
+  // Dispatch the event synchronously if possible to reduce latency.
+  // If the event dispatch is somehow triggered from Dart code though
+  // the task will be dispatched asynchronously in order to avoid re-entrancy
+  // issues.
+  if (task_runners_.GetUITaskRunner()->RunsTasksOnCurrentThread() &&
+      Dart_CurrentIsolate() == nullptr) {
+    task();
+  } else {
+    task_runners_.GetUITaskRunner()->PostTask(task);
+  }
+
   next_pointer_flow_id_++;
 }
 
+HitTestResponse Shell::OnPlatformViewHitTest(int64_t view_id,
+                                             const flutter::PointData offset) {
+  // hit test should be performed only when UI & platform threads are merged.
+  FML_DCHECK(task_runners_.GetUITaskRunner()->RunsTasksOnCurrentThread());
+  FML_DCHECK(task_runners_.GetPlatformTaskRunner()->RunsTasksOnCurrentThread());
+  if (engine_) {
+    return engine_->HitTest(view_id, offset);
+  }
+  return {.has_platform_view = false};
+}
+
 // |PlatformView::Delegate|
-void Shell::OnPlatformViewDispatchSemanticsAction(int32_t node_id,
+void Shell::OnPlatformViewDispatchSemanticsAction(int64_t view_id,
+                                                  int32_t node_id,
                                                   SemanticsAction action,
                                                   fml::MallocMapping args) {
   FML_DCHECK(is_set_up_);
@@ -1109,10 +1350,11 @@ void Shell::OnPlatformViewDispatchSemanticsAction(int32_t node_id,
 
   fml::TaskRunner::RunNowAndFlushMessages(
       task_runners_.GetUITaskRunner(),
-      fml::MakeCopyable([engine = engine_->GetWeakPtr(), node_id, action,
-                         args = std::move(args)]() mutable {
+      fml::MakeCopyable([engine = engine_->GetWeakPtr(), view_id, node_id,
+                         action, args = std::move(args)]() mutable {
         if (engine) {
-          engine->DispatchSemanticsAction(node_id, action, std::move(args));
+          engine->DispatchSemanticsAction(view_id, node_id, action,
+                                          std::move(args));
         }
       }));
 }
@@ -1228,6 +1470,12 @@ const Settings& Shell::OnPlatformViewGetSettings() const {
   return settings_;
 }
 
+// |PlatformView::Delegate|
+std::shared_ptr<fml::BasicTaskRunner>
+Shell::OnPlatformViewGetShutdownSafeIOTaskRunner() const {
+  return shutdown_safe_io_task_runner_;
+}
+
 // |Animator::Delegate|
 void Shell::OnAnimatorBeginFrame(fml::TimePoint frame_target_time,
                                  uint64_t frame_number) {
@@ -1270,12 +1518,24 @@ void Shell::OnAnimatorUpdateLatestFrameTargetTime(
 }
 
 // |Animator::Delegate|
+void Shell::OnAnimatorFrameBuilt(fml::TimePoint build_start,
+                                 fml::TimePoint build_end) {
+  FML_DCHECK(is_set_up_);
+  FML_DCHECK(task_runners_.GetUITaskRunner()->RunsTasksOnCurrentThread());
+
+  if (settings_.frame_built_callback) {
+    settings_.frame_built_callback(build_start, build_end);
+  }
+}
+
+// |Animator::Delegate|
 void Shell::OnAnimatorDraw(std::shared_ptr<FramePipeline> pipeline) {
   FML_DCHECK(is_set_up_);
 
   task_runners_.GetRasterTaskRunner()->PostTask(fml::MakeCopyable(
       [&waiting_for_first_frame = waiting_for_first_frame_,
-       &waiting_for_first_frame_condition = waiting_for_first_frame_condition_,
+       &waiting_for_first_frame_mutex = waiting_for_first_frame_mutex_,
+       &waiting_for_first_frame_callbacks = waiting_for_first_frame_callbacks_,
        rasterizer = rasterizer_->GetWeakPtr(),
        weak_pipeline = std::weak_ptr<FramePipeline>(pipeline)]() mutable {
         if (rasterizer) {
@@ -1284,9 +1544,23 @@ void Shell::OnAnimatorDraw(std::shared_ptr<FramePipeline> pipeline) {
             rasterizer->Draw(pipeline);
           }
 
+          // waiting_for_first_frame is set to true during shell startup, and
+          // after the first frame is drawn it is set fo false and will remain
+          // false.
+          // AddFirstFrameCallback reads waiting_for_first_frame while holding
+          // the waiting_for_first_frame_mutex, and it adds entries to
+          // waiting_for_first_frame_callbacks only if waiting_for_first_frame
+          // is true.
           if (waiting_for_first_frame.load()) {
-            waiting_for_first_frame.store(false);
-            waiting_for_first_frame_condition.notify_all();
+            std::vector<std::function<void()>> callbacks;
+            {
+              std::scoped_lock lock(waiting_for_first_frame_mutex);
+              waiting_for_first_frame.store(false);
+              std::swap(waiting_for_first_frame_callbacks, callbacks);
+            }
+            for (const auto& callback : callbacks) {
+              callback();
+            }
           }
         }
       }));
@@ -1309,7 +1583,8 @@ void Shell::OnAnimatorDrawLastLayerTrees(
 }
 
 // |Engine::Delegate|
-void Shell::OnEngineUpdateSemantics(SemanticsNodeUpdates update,
+void Shell::OnEngineUpdateSemantics(int64_t view_id,
+                                    SemanticsNodeUpdates update,
                                     CustomAccessibilityActionUpdates actions) {
   FML_DCHECK(is_set_up_);
   FML_DCHECK(task_runners_.GetUITaskRunner()->RunsTasksOnCurrentThread());
@@ -1317,9 +1592,37 @@ void Shell::OnEngineUpdateSemantics(SemanticsNodeUpdates update,
   task_runners_.GetPlatformTaskRunner()->RunNowOrPostTask(
       task_runners_.GetPlatformTaskRunner(),
       [view = platform_view_->GetWeakPtr(), update = std::move(update),
-       actions = std::move(actions)] {
+       actions = std::move(actions), view_id = view_id] {
         if (view) {
-          view->UpdateSemantics(update, actions);
+          view->UpdateSemantics(view_id, update, actions);
+        }
+      });
+}
+
+// |Engine::Delegate|
+void Shell::OnEngineSetApplicationLocale(std::string locale) {
+  FML_DCHECK(is_set_up_);
+  FML_DCHECK(task_runners_.GetUITaskRunner()->RunsTasksOnCurrentThread());
+
+  task_runners_.GetPlatformTaskRunner()->RunNowOrPostTask(
+      task_runners_.GetPlatformTaskRunner(),
+      [view = platform_view_->GetWeakPtr(), locale_holder = std::move(locale)] {
+        if (view) {
+          view->SetApplicationLocale(locale_holder);
+        }
+      });
+}
+
+// |Engine::Delegate|
+void Shell::OnEngineSetSemanticsTreeEnabled(bool enabled) {
+  FML_DCHECK(is_set_up_);
+  FML_DCHECK(task_runners_.GetUITaskRunner()->RunsTasksOnCurrentThread());
+
+  task_runners_.GetPlatformTaskRunner()->RunNowOrPostTask(
+      task_runners_.GetPlatformTaskRunner(),
+      [view = platform_view_->GetWeakPtr(), enabled] {
+        if (view) {
+          view->SetSemanticsTreeEnabled(enabled);
         }
       });
 }
@@ -1404,7 +1707,7 @@ void Shell::HandleEngineSkiaMessage(std::unique_ptr<PlatformMessage> message) {
   if (document.HasParseError() || !document.IsObject()) {
     return;
   }
-  auto root = document.GetObject();
+  auto root = document.GetObj();
   auto method = root.FindMember("method");
   if (method->value != "Skia.setResourceCacheMaxBytes") {
     return;
@@ -1544,6 +1847,23 @@ double Shell::GetScaledFontSize(double unscaled_font_size,
                                            configuration_id);
 }
 
+// |Engine::Delegate|
+void Shell::OnEngineResetInternalState() {
+  ClearRenderTargetCache();
+}
+
+void Shell::RequestViewFocusChange(const ViewFocusChangeRequest& request) {
+  FML_DCHECK(is_set_up_);
+
+  fml::TaskRunner::RunNowOrPostTask(
+      task_runners_.GetPlatformTaskRunner(),
+      [view = platform_view_->GetWeakPtr(), request] {
+        if (view) {
+          view->RequestViewFocusChange(request);
+        }
+      });
+}
+
 void Shell::ReportTimings() {
   FML_DCHECK(is_set_up_);
   FML_DCHECK(task_runners_.GetRasterTaskRunner()->RunsTasksOnCurrentThread());
@@ -1659,9 +1979,9 @@ fml::TimePoint Shell::GetLatestFrameTargetTime() const {
 bool Shell::ShouldDiscardLayerTree(int64_t view_id,
                                    const flutter::LayerTree& tree) {
   std::scoped_lock<std::mutex> lock(resize_mutex_);
-  auto expected_frame_size = ExpectedFrameSize(view_id);
-  return !expected_frame_size.isEmpty() &&
-         ToSkISize(tree.frame_size()) != expected_frame_size;
+  auto expected_frame_constraints = ExpectedFrameConstraints(view_id);
+  return !expected_frame_constraints.IsSatisfiedBy(
+      Size(tree.frame_size().width, tree.frame_size().height));
 }
 
 // |ServiceProtocol::Handler|
@@ -1807,6 +2127,8 @@ bool Shell::OnServiceProtocolRunInView(
   configuration.SetEntrypointAndLibrary(engine_->GetLastEntrypoint(),
                                         engine_->GetLastEntrypointLibrary());
   configuration.SetEntrypointArgs(engine_->GetLastEntrypointArgs());
+
+  configuration.SetEngineId(engine_->GetLastEngineId());
 
   configuration.AddAssetResolver(std::make_unique<DirectoryAssetBundle>(
       fml::OpenDirectory(asset_directory_path.c_str(), false,
@@ -2001,6 +2323,51 @@ bool Shell::OnServiceProtocolSetAssetBundlePath(
   return false;
 }
 
+rapidjson::Value Shell::MakePipelineUsageJson(
+    const impeller::PipelineLibrary& pipeline_library,
+    rapidjson::Document::AllocatorType& allocator) {
+  rapidjson::Value pipelines(rapidjson::kArrayType);
+  for (const auto& [desc, usage] : pipeline_library.GetPipelineUsage()) {
+    std::string_view label = desc.GetLabel();
+    rapidjson::Value label_json(label.data(), label.length(), allocator);
+    rapidjson::Value constants_json(rapidjson::kArrayType);
+    for (impeller::Scalar constant : desc.GetSpecializationConstants()) {
+      constants_json.PushBack(constant, allocator);
+    }
+
+    rapidjson::Value pipeline_json(rapidjson::kObjectType);
+    pipeline_json.AddMember("label", label_json, allocator);
+    pipeline_json.AddMember("constants", constants_json, allocator);
+    pipeline_json.AddMember("count", usage.count, allocator);
+    pipeline_json.AddMember("eagerly_created", usage.eagerly_created,
+                            allocator);
+    pipelines.PushBack(pipeline_json, allocator);
+  }
+  return pipelines;
+}
+
+bool Shell::OnServiceProtocolGetPipelineUsage(
+    const ServiceProtocol::Handler::ServiceProtocolMap& params,
+    rapidjson::Document* response) {
+  FML_DCHECK(task_runners_.GetIOTaskRunner()->RunsTasksOnCurrentThread());
+
+  response->SetObject();
+  response->AddMember("type", "GetPipelineUsage", response->GetAllocator());
+
+  auto context = io_manager_->GetImpellerContext();
+  if (!context) {
+    FML_DLOG(ERROR) << "Pipeline usage profiling only available in Impeller";
+    ServiceProtocolFailureError(
+        response, "Pipeline usage profiling only available in Impeller");
+    return false;
+  }
+
+  rapidjson::Value pipelines = MakePipelineUsageJson(
+      *context->GetPipelineLibrary(), response->GetAllocator());
+  response->AddMember("pipelines", pipelines, response->GetAllocator());
+  return true;
+}
+
 void Shell::SendFontChangeNotification() {
   // After system fonts are reloaded, we send a system channel message
   // to notify flutter framework.
@@ -2029,8 +2396,15 @@ bool Shell::OnServiceProtocolReloadAssetFonts(
   if (!engine_) {
     return false;
   }
-  engine_->GetFontCollection().RegisterFonts(engine_->GetAssetManager());
-  engine_->GetFontCollection().GetFontCollection()->ClearFontFamilyCache();
+  fml::TaskRunner::RunNowOrPostTask(
+      task_runners_.GetUITaskRunner(), [engine = weak_engine_] {
+        if (engine) {
+          engine->GetFontCollection().RegisterFonts(engine->GetAssetManager());
+          engine->GetFontCollection()
+              .GetFontCollection()
+              ->ClearFontFamilyCache();
+        }
+      });
   SendFontChangeNotification();
 
   auto& allocator = response->GetAllocator();
@@ -2070,8 +2444,10 @@ void Shell::OnPlatformViewRemoveView(int64_t view_id,
   FML_DCHECK(view_id != kFlutterImplicitViewId)
       << "Unexpected request to remove the implicit view #"
       << kFlutterImplicitViewId << ". This view should never be removed.";
-
-  expected_frame_sizes_.erase(view_id);
+  {
+    std::scoped_lock<std::mutex> lock(resize_mutex_);
+    expected_frame_constraints_.erase(view_id);
+  }
   task_runners_.GetUITaskRunner()->RunNowOrPostTask(
       task_runners_.GetUITaskRunner(),
       [&task_runners = task_runners_,           //
@@ -2079,20 +2455,35 @@ void Shell::OnPlatformViewRemoveView(int64_t view_id,
        rasterizer = rasterizer_->GetWeakPtr(),  //
        view_id,                                 //
        callback = std::move(callback)           //
-  ] {
+  ]() mutable {
+        bool removed = false;
         if (engine) {
-          bool removed = engine->RemoveView(view_id);
-          callback(removed);
+          removed = engine->RemoveView(view_id);
         }
-        // Don't wait for the raster task here, which only cleans up memory and
-        // does not affect functionality. Make sure it is done after Dart
-        // removes the view to avoid receiving another rasterization request
-        // that adds back the view record.
-        task_runners.GetRasterTaskRunner()->PostTask([rasterizer, view_id]() {
-          if (rasterizer) {
-            rasterizer->CollectView(view_id);
-          }
-        });
+        task_runners.GetRasterTaskRunner()->PostTask(
+            [rasterizer, view_id, callback = std::move(callback), removed]() {
+              if (rasterizer) {
+                rasterizer->CollectView(view_id);
+              }
+              // Only call the callback after it is known for certain that the
+              // raster thread will not try to use resources associated with
+              // the view.
+              callback(removed);
+            });
+      });
+}
+
+void Shell::OnPlatformViewSendViewFocusEvent(const ViewFocusEvent& event) {
+  TRACE_EVENT0("flutter", "Shell:: OnPlatformViewSendViewFocusEvent");
+  FML_DCHECK(is_set_up_);
+  FML_DCHECK(task_runners_.GetPlatformTaskRunner()->RunsTasksOnCurrentThread());
+
+  task_runners_.GetUITaskRunner()->RunNowOrPostTask(
+      task_runners_.GetUITaskRunner(),
+      [engine = engine_->GetWeakPtr(), event = event] {
+        if (engine) {
+          engine->SendViewFocusEvent(event);
+        }
       });
 }
 
@@ -2131,32 +2522,16 @@ Rasterizer::Screenshot Shell::Screenshot(
   return screenshot;
 }
 
-fml::Status Shell::WaitForFirstFrame(fml::TimeDelta timeout) {
-  FML_DCHECK(is_set_up_);
-  if (task_runners_.GetUITaskRunner()->RunsTasksOnCurrentThread() ||
-      task_runners_.GetRasterTaskRunner()->RunsTasksOnCurrentThread()) {
-    return fml::Status(fml::StatusCode::kFailedPrecondition,
-                       "WaitForFirstFrame called from thread that can't wait "
-                       "because it is responsible for generating the frame.");
+void Shell::AddFirstFrameCallback(std::function<void()> callback) {
+  {
+    std::scoped_lock lock(waiting_for_first_frame_mutex_);
+    if (waiting_for_first_frame_.load()) {
+      waiting_for_first_frame_callbacks_.push_back(std::move(callback));
+      return;
+    }
   }
-
-  // Check for overflow.
-  auto now = std::chrono::steady_clock::now();
-  auto max_duration = std::chrono::steady_clock::time_point::max() - now;
-  auto desired_duration = std::chrono::milliseconds(timeout.ToMilliseconds());
-  auto duration =
-      now + (desired_duration > max_duration ? max_duration : desired_duration);
-
-  std::unique_lock<std::mutex> lock(waiting_for_first_frame_mutex_);
-  bool success = waiting_for_first_frame_condition_.wait_until(
-      lock, duration, [&waiting_for_first_frame = waiting_for_first_frame_] {
-        return !waiting_for_first_frame.load();
-      });
-  if (success) {
-    return fml::Status();
-  } else {
-    return fml::Status(fml::StatusCode::kDeadlineExceeded, "timeout");
-  }
+  // Invoke the callback now because the first frame has already been rendered.
+  callback();
 }
 
 bool Shell::ReloadSystemFonts() {
@@ -2166,8 +2541,15 @@ bool Shell::ReloadSystemFonts() {
   if (!engine_) {
     return false;
   }
-  engine_->SetupDefaultFontManager();
-  engine_->GetFontCollection().GetFontCollection()->ClearFontFamilyCache();
+  fml::TaskRunner::RunNowOrPostTask(task_runners_.GetUITaskRunner(),
+                                    [engine = weak_engine_] {
+                                      if (engine) {
+                                        engine->SetupDefaultFontManager();
+                                        engine->GetFontCollection()
+                                            .GetFontCollection()
+                                            ->ClearFontFamilyCache();
+                                      }
+                                    });
   // After system fonts are reloaded, we send a system channel message
   // to notify flutter framework.
   SendFontChangeNotification();
@@ -2249,11 +2631,13 @@ Shell::GetConcurrentWorkerTaskRunner() const {
   return vm_->GetConcurrentWorkerTaskRunner();
 }
 
-SkISize Shell::ExpectedFrameSize(int64_t view_id) {
-  auto found = expected_frame_sizes_.find(view_id);
-  if (found == expected_frame_sizes_.end()) {
-    return SkISize::MakeEmpty();
+BoxConstraints Shell::ExpectedFrameConstraints(int64_t view_id) {
+  auto found = expected_frame_constraints_.find(view_id);
+
+  if (found == expected_frame_constraints_.end()) {
+    return {};
   }
+
   return found->second;
 }
 

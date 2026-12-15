@@ -2,7 +2,7 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 void main() {
   // Changes made in https://github.com/flutter/flutter/pull/46115.
@@ -32,5 +32,13 @@ void main() {
   // Changes made in https://github.com/flutter/flutter/pull/152486.
   const InputDecoration decoration = InputDecoration.collapsed(
     hintText: 'Hint',
+  );
+
+  // Changes made in https://github.com/flutter/flutter/pull/161235.
+  const InputDecoration decoration = InputDecoration(maintainHintSize: false);
+  decoration.maintainHintSize;
+
+  const InputDecoration decoration = InputDecoration.collapsed(
+    maintainHintSize: false,
   );
 }

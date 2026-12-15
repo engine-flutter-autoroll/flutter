@@ -11,8 +11,10 @@
 #include "flutter/impeller/toolkit/egl/surface.h"
 #include "impeller/entity/gles/entity_shaders_gles.h"
 #include "impeller/entity/gles/framebuffer_blend_shaders_gles.h"
+#if !SLIMPELLER
 #include "impeller/entity/gles3/entity_shaders_gles.h"
 #include "impeller/entity/gles3/framebuffer_blend_shaders_gles.h"
+#endif  // !SLIMPELLER
 
 namespace flutter {
 
@@ -49,7 +51,9 @@ class AndroidContextGLImpeller::ReactorWorker final
 
 static std::shared_ptr<impeller::Context> CreateImpellerContext(
     const std::shared_ptr<impeller::ReactorGLES::Worker>& worker,
-    bool enable_gpu_tracing) {
+    bool enable_gpu_tracing,
+    const impeller::Flags& impeller_flags,
+    std::shared_ptr<fml::BasicTaskRunner> io_task_runner) {
   auto proc_table = std::make_unique<impeller::ProcTableGLES>(
       impeller::egl::CreateProcAddressResolver());
 
@@ -57,9 +61,6 @@ static std::shared_ptr<impeller::Context> CreateImpellerContext(
     FML_LOG(ERROR) << "Could not create OpenGL proc table.";
     return nullptr;
   }
-  bool is_gles3 = proc_table->GetDescription()->GetGlVersion().IsAtLeast(
-      impeller::Version{3, 0, 0});
-
   std::vector<std::shared_ptr<fml::Mapping>> gles2_shader_mappings = {
       std::make_shared<fml::NonOwnedMapping>(
           impeller_entity_shaders_gles_data,
@@ -68,6 +69,11 @@ static std::shared_ptr<impeller::Context> CreateImpellerContext(
           impeller_framebuffer_blend_shaders_gles_data,
           impeller_framebuffer_blend_shaders_gles_length),
   };
+
+// To maximally reduce code size, only load the older GLES2 shaders.
+#if !SLIMPELLER
+  bool is_gles3 = proc_table->GetDescription()->GetGlVersion().IsAtLeast(
+      impeller::Version{3, 0, 0});
 
   std::vector<std::shared_ptr<fml::Mapping>> gles3_shader_mappings = {
       std::make_shared<fml::NonOwnedMapping>(
@@ -79,9 +85,15 @@ static std::shared_ptr<impeller::Context> CreateImpellerContext(
   };
 
   auto context = impeller::ContextGLES::Create(
-      std::move(proc_table),
+      impeller_flags, std::move(proc_table),
       is_gles3 ? gles3_shader_mappings : gles2_shader_mappings,
-      enable_gpu_tracing);
+      enable_gpu_tracing, std::move(io_task_runner));
+#else
+  auto context = impeller::ContextGLES::Create(
+      impeller_flags, std::move(proc_table), gles2_shader_mappings,
+      enable_gpu_tracing, std::move(io_task_runner));
+#endif  // !SLIMPELLER
+
   if (!context) {
     FML_LOG(ERROR) << "Could not create OpenGLES Impeller Context.";
     return nullptr;
@@ -91,18 +103,25 @@ static std::shared_ptr<impeller::Context> CreateImpellerContext(
     FML_LOG(ERROR) << "Could not add reactor worker.";
     return nullptr;
   }
-  FML_LOG(IMPORTANT) << "Using the Impeller rendering backend (OpenGLES).";
+  if (impeller_flags.use_sdfs) {
+    FML_LOG(IMPORTANT) << "Using the Impeller rendering backend (OpenGLESSDF).";
+  } else {
+    FML_LOG(IMPORTANT) << "Using the Impeller rendering backend (OpenGLES).";
+  }
   return context;
 }
 
 AndroidContextGLImpeller::AndroidContextGLImpeller(
     std::unique_ptr<impeller::egl::Display> display,
-    bool enable_gpu_tracing)
+    bool enable_gpu_tracing,
+    const impeller::Flags& impeller_flags,
+    std::shared_ptr<fml::BasicTaskRunner> io_task_runner)
     : AndroidContext(AndroidRenderingAPI::kImpellerOpenGLES),
       reactor_worker_(std::shared_ptr<ReactorWorker>(new ReactorWorker())),
-      display_(std::move(display)) {
+      display_(std::move(display)),
+      io_task_runner_(std::move(io_task_runner)) {
   if (!display_ || !display_->IsValid()) {
-    FML_DLOG(ERROR) << "Could not create context with invalid EGL display.";
+    FML_LOG(ERROR) << "Could not create context with invalid EGL display.";
     return;
   }
 
@@ -130,7 +149,7 @@ AndroidContextGLImpeller::AndroidContextGLImpeller(
       FML_LOG(INFO) << "Warning: This device doesn't support MSAA for onscreen "
                        "framebuffers. Falling back to a single sample.";
     } else {
-      FML_DLOG(ERROR) << "Could not choose onscreen config.";
+      FML_LOG(ERROR) << "Could not choose onscreen config.";
       return;
     }
   }
@@ -138,20 +157,20 @@ AndroidContextGLImpeller::AndroidContextGLImpeller(
   desc.surface_type = impeller::egl::SurfaceType::kPBuffer;
   auto offscreen_config = display_->ChooseConfig(desc);
   if (!offscreen_config) {
-    FML_DLOG(ERROR) << "Could not choose offscreen config.";
+    FML_LOG(ERROR) << "Could not choose offscreen config.";
     return;
   }
 
   auto onscreen_context = display_->CreateContext(*onscreen_config, nullptr);
   if (!onscreen_context) {
-    FML_DLOG(ERROR) << "Could not create onscreen context.";
+    FML_LOG(ERROR) << "Could not create onscreen context.";
     return;
   }
 
   auto offscreen_context =
       display_->CreateContext(*offscreen_config, onscreen_context.get());
   if (!offscreen_context) {
-    FML_DLOG(ERROR) << "Could not create offscreen context.";
+    FML_LOG(ERROR) << "Could not create offscreen context.";
     return;
   }
 
@@ -160,26 +179,25 @@ AndroidContextGLImpeller::AndroidContextGLImpeller(
   auto offscreen_surface =
       display_->CreatePixelBufferSurface(*offscreen_config, 1u, 1u);
   if (!offscreen_context->MakeCurrent(*offscreen_surface)) {
-    FML_DLOG(ERROR) << "Could not make offscreen context current.";
+    FML_LOG(ERROR) << "Could not make offscreen context current.";
     return;
   }
 
-  auto impeller_context =
-      CreateImpellerContext(reactor_worker_, enable_gpu_tracing);
+  auto impeller_context = CreateImpellerContext(
+      reactor_worker_, enable_gpu_tracing, impeller_flags, io_task_runner_);
 
   if (!impeller_context) {
-    FML_DLOG(ERROR) << "Could not create Impeller context.";
+    FML_LOG(ERROR) << "Could not create Impeller context.";
     return;
   }
 
   if (!offscreen_context->ClearCurrent()) {
-    FML_DLOG(ERROR) << "Could not clear offscreen context.";
+    FML_LOG(ERROR) << "Could not clear offscreen context.";
     return;
   }
   // Setup context listeners.
   impeller::egl::Context::LifecycleListener listener =
-      [worker =
-           reactor_worker_](impeller::egl ::Context::LifecycleEvent event) {
+      [worker = reactor_worker_](impeller::egl::Context::LifecycleEvent event) {
         switch (event) {
           case impeller::egl::Context::LifecycleEvent::kDidMakeCurrent:
             worker->SetReactionsAllowedOnCurrentThread(true);
@@ -191,7 +209,7 @@ AndroidContextGLImpeller::AndroidContextGLImpeller(
       };
   if (!onscreen_context->AddLifecycleListener(listener).has_value() ||
       !offscreen_context->AddLifecycleListener(listener).has_value()) {
-    FML_DLOG(ERROR) << "Could not add lifecycle listeners";
+    FML_LOG(ERROR) << "Could not add lifecycle listeners";
   }
 
   onscreen_config_ = std::move(onscreen_config);
@@ -251,6 +269,10 @@ bool AndroidContextGLImpeller::OnscreenContextClearCurrent() {
 std::unique_ptr<impeller::egl::Surface>
 AndroidContextGLImpeller::CreateOnscreenSurface(EGLNativeWindowType window) {
   return display_->CreateWindowSurface(*onscreen_config_, window);
+}
+
+AndroidRenderingAPI AndroidContextGLImpeller::RenderingApi() const {
+  return AndroidRenderingAPI::kImpellerOpenGLES;
 }
 
 }  // namespace flutter

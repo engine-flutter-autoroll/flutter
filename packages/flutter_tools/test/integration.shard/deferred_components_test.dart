@@ -29,10 +29,8 @@ void main() {
     tryToDelete(tempDir);
   });
 
-  testWithoutContext('simple build appbundle android-arm64 target succeeds', () async {
-    final DeferredComponentsProject project = DeferredComponentsProject(
-      BasicDeferredComponentsConfig(),
-    );
+  test('simple build appbundle android-arm64 target succeeds', () async {
+    final project = DeferredComponentsProject(BasicDeferredComponentsConfig());
     await project.setUpIn(tempDir);
     final ProcessResult result = await processManager.run(<String>[
       flutterBin,
@@ -71,10 +69,8 @@ void main() {
     expect(archive.findFile('base/assets/flutter_assets/test_assets/asset1.txt') != null, true);
   });
 
-  testWithoutContext('simple build appbundle all targets succeeds', () async {
-    final DeferredComponentsProject project = DeferredComponentsProject(
-      BasicDeferredComponentsConfig(),
-    );
+  test('simple build appbundle all targets succeeds', () async {
+    final project = DeferredComponentsProject(BasicDeferredComponentsConfig());
     await project.setUpIn(tempDir);
     final ProcessResult result = await processManager.run(<String>[
       flutterBin,
@@ -124,10 +120,8 @@ void main() {
     expect(result, const ProcessResultMatcher());
   });
 
-  testWithoutContext('simple build appbundle no-deferred-components succeeds', () async {
-    final DeferredComponentsProject project = DeferredComponentsProject(
-      BasicDeferredComponentsConfig(),
-    );
+  test('simple build appbundle no-deferred-components succeeds', () async {
+    final project = DeferredComponentsProject(BasicDeferredComponentsConfig());
     await project.setUpIn(tempDir);
     final ProcessResult result = await processManager.run(<String>[
       flutterBin,
@@ -179,12 +173,10 @@ void main() {
     expect(archive.findFile('base/assets/flutter_assets/test_assets/asset1.txt') != null, true);
   });
 
-  testWithoutContext(
+  test(
     'simple build appbundle mismatched golden no-validate-deferred-components succeeds',
     () async {
-      final DeferredComponentsProject project = DeferredComponentsProject(
-        MismatchedGoldenDeferredComponentsConfig(),
-      );
+      final project = DeferredComponentsProject(MismatchedGoldenDeferredComponentsConfig());
       await project.setUpIn(tempDir);
       final ProcessResult result = await processManager.run(<String>[
         flutterBin,
@@ -242,8 +234,8 @@ void main() {
     },
   );
 
-  testWithoutContext('simple build appbundle missing android dynamic feature module fails', () async {
-    final DeferredComponentsProject project = DeferredComponentsProject(
+  test('simple build appbundle missing android dynamic feature module fails', () async {
+    final project = DeferredComponentsProject(
       NoAndroidDynamicFeatureModuleDeferredComponentsConfig(),
     );
     await project.setUpIn(tempDir);
@@ -284,10 +276,8 @@ void main() {
     );
   });
 
-  testWithoutContext('simple build appbundle missing golden fails', () async {
-    final DeferredComponentsProject project = DeferredComponentsProject(
-      NoGoldenDeferredComponentsConfig(),
-    );
+  test('simple build appbundle missing golden fails', () async {
+    final project = DeferredComponentsProject(NoGoldenDeferredComponentsConfig());
     await project.setUpIn(tempDir);
     final ProcessResult result = await processManager.run(<String>[
       flutterBin,
@@ -313,10 +303,8 @@ void main() {
     );
   });
 
-  testWithoutContext('simple build appbundle mismatched golden fails', () async {
-    final DeferredComponentsProject project = DeferredComponentsProject(
-      MismatchedGoldenDeferredComponentsConfig(),
-    );
+  test('simple build appbundle mismatched golden fails', () async {
+    final project = DeferredComponentsProject(MismatchedGoldenDeferredComponentsConfig());
     await project.setUpIn(tempDir);
     final ProcessResult result = await processManager.run(<String>[
       flutterBin,

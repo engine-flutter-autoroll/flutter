@@ -13,7 +13,9 @@
 #include "flutter/shell/platform/common/app_lifecycle_state.h"
 #include "flutter/shell/platform/embedder/test_utils/proc_table_replacement.h"
 #include "flutter/shell/platform/windows/egl/manager.h"
+#include "flutter/shell/platform/windows/flutter_windows_view.h"
 #include "flutter/shell/platform/windows/testing/engine_modifier.h"
+#include "flutter/shell/platform/windows/testing/mock_window_binding_handler.h"
 #include "flutter/shell/platform/windows/testing/windows_test.h"
 #include "flutter/shell/platform/windows/testing/windows_test_config_builder.h"
 #include "flutter/shell/platform/windows/testing/windows_test_context.h"
@@ -31,7 +33,9 @@ namespace {
 // An EGL manager that initializes EGL but fails to create surfaces.
 class HalfBrokenEGLManager : public egl::Manager {
  public:
-  HalfBrokenEGLManager() : egl::Manager() {}
+  HalfBrokenEGLManager()
+      : egl::Manager(egl::GpuPreference::NoPreference,
+                     /*allow_inverted_surface=*/false) {}
 
   std::unique_ptr<egl::WindowSurface>
   CreateWindowSurface(HWND hwnd, size_t width, size_t height) override {
@@ -65,6 +69,7 @@ TEST(WindowsNoFixtureTest, GetTextureRegistrar) {
   FlutterDesktopEngineProperties properties = {};
   properties.assets_path = L"";
   properties.icu_data_path = L"icudtl.dat";
+  properties.impeller_switch = DefaultImpeller;
   auto engine = FlutterDesktopEngineCreate(&properties);
   ASSERT_NE(engine, nullptr);
   auto texture_registrar = FlutterDesktopEngineGetTextureRegistrar(engine);
@@ -82,8 +87,8 @@ TEST_F(WindowsTest, LaunchMain) {
 
 // Verify there is no unexpected output from launching main.
 TEST_F(WindowsTest, LaunchMainHasNoOutput) {
-  // Replace stdout & stderr stream buffers with our own.
-  StreamCapture stdout_capture(&std::cout);
+  // Replace stderr stream buffer with our own.  (stdout may contain expected
+  // output printed by Dart, such as the Dart VM service startup message)
   StreamCapture stderr_capture(&std::cerr);
 
   auto& context = GetContext();
@@ -91,11 +96,9 @@ TEST_F(WindowsTest, LaunchMainHasNoOutput) {
   ViewControllerPtr controller{builder.Run()};
   ASSERT_NE(controller, nullptr);
 
-  stdout_capture.Stop();
   stderr_capture.Stop();
 
-  // Verify stdout & stderr have no output.
-  EXPECT_TRUE(stdout_capture.GetOutput().empty());
+  // Verify stderr has no output.
   EXPECT_TRUE(stderr_capture.GetOutput().empty());
 }
 
@@ -131,20 +134,22 @@ TEST_F(WindowsTest, LaunchHeadlessEngine) {
   ASSERT_NE(engine, nullptr);
 
   std::string view_ids;
-  fml::AutoResetWaitableEvent latch;
-  context.AddNativeFunction(
-      "SignalStringValue", CREATE_NATIVE_ENTRY([&](Dart_NativeArguments args) {
-        auto handle = Dart_GetNativeArgument(args, 0);
+  bool signaled = false;
+  context.AddFfiNativeFunction(
+      "SignalStringValue", CREATE_FFI_LAMBDA([&](Dart_Handle handle) {
         ASSERT_FALSE(Dart_IsError(handle));
         view_ids = tonic::DartConverter<std::string>::FromDart(handle);
-        latch.Signal();
+        signaled = true;
       }));
 
   ViewControllerPtr controller{builder.Run()};
   ASSERT_NE(controller, nullptr);
 
+  while (!signaled) {
+    PumpMessage();
+  }
+
   // Verify a headless app has the implicit view.
-  latch.Wait();
   EXPECT_EQ(view_ids, "View IDs: [0]");
 }
 
@@ -214,16 +219,17 @@ TEST_F(WindowsTest, VerifyNativeFunction) {
   WindowsConfigBuilder builder(context);
   builder.SetDartEntrypoint("verifyNativeFunction");
 
-  fml::AutoResetWaitableEvent latch;
-  auto native_entry =
-      CREATE_NATIVE_ENTRY([&](Dart_NativeArguments args) { latch.Signal(); });
-  context.AddNativeFunction("Signal", native_entry);
+  bool signaled = false;
+  auto native_entry = CREATE_FFI_LAMBDA([&]() { signaled = true; });
+  context.AddFfiNativeFunction("Signal", native_entry);
 
   ViewControllerPtr controller{builder.Run()};
   ASSERT_NE(controller, nullptr);
 
   // Wait until signal has been called.
-  latch.Wait();
+  while (!signaled) {
+    PumpMessage();
+  }
 }
 
 // Verify that native functions that pass parameters can be registered and
@@ -234,19 +240,20 @@ TEST_F(WindowsTest, VerifyNativeFunctionWithParameters) {
   builder.SetDartEntrypoint("verifyNativeFunctionWithParameters");
 
   bool bool_value = false;
-  fml::AutoResetWaitableEvent latch;
-  auto native_entry = CREATE_NATIVE_ENTRY([&](Dart_NativeArguments args) {
-    auto handle = Dart_GetNativeBooleanArgument(args, 0, &bool_value);
-    ASSERT_FALSE(Dart_IsError(handle));
-    latch.Signal();
+  bool signaled = false;
+  auto native_entry = CREATE_FFI_LAMBDA([&](bool value) {
+    bool_value = value;
+    signaled = true;
   });
-  context.AddNativeFunction("SignalBoolValue", native_entry);
+  context.AddFfiNativeFunction("SignalBoolValue", native_entry);
 
   ViewControllerPtr controller{builder.Run()};
   ASSERT_NE(controller, nullptr);
 
   // Wait until signalBoolValue has been called.
-  latch.Wait();
+  while (!signaled) {
+    PumpMessage();
+  }
   EXPECT_TRUE(bool_value);
 }
 
@@ -257,20 +264,21 @@ TEST_F(WindowsTest, PlatformExecutable) {
   builder.SetDartEntrypoint("readPlatformExecutable");
 
   std::string executable_name;
-  fml::AutoResetWaitableEvent latch;
-  auto native_entry = CREATE_NATIVE_ENTRY([&](Dart_NativeArguments args) {
-    auto handle = Dart_GetNativeArgument(args, 0);
+  bool signaled = false;
+  auto native_entry = CREATE_FFI_LAMBDA([&](Dart_Handle handle) {
     ASSERT_FALSE(Dart_IsError(handle));
     executable_name = tonic::DartConverter<std::string>::FromDart(handle);
-    latch.Signal();
+    signaled = true;
   });
-  context.AddNativeFunction("SignalStringValue", native_entry);
+  context.AddFfiNativeFunction("SignalStringValue", native_entry);
 
   ViewControllerPtr controller{builder.Run()};
   ASSERT_NE(controller, nullptr);
 
   // Wait until signalStringValue has been called.
-  latch.Wait();
+  while (!signaled) {
+    PumpMessage();
+  }
   EXPECT_EQ(executable_name, "flutter_windows_unittests.exe");
 }
 
@@ -282,26 +290,27 @@ TEST_F(WindowsTest, VerifyNativeFunctionWithReturn) {
   builder.SetDartEntrypoint("verifyNativeFunctionWithReturn");
 
   bool bool_value_to_return = true;
-  fml::CountDownLatch latch(2);
-  auto bool_return_entry = CREATE_NATIVE_ENTRY([&](Dart_NativeArguments args) {
-    Dart_SetBooleanReturnValue(args, bool_value_to_return);
-    latch.CountDown();
+  int count = 2;
+  auto bool_return_entry = CREATE_FFI_LAMBDA([&]() {
+    --count;
+    return bool_value_to_return;
   });
-  context.AddNativeFunction("SignalBoolReturn", bool_return_entry);
+  context.AddFfiNativeFunction("SignalBoolReturn", bool_return_entry);
 
   bool bool_value_passed = false;
-  auto bool_pass_entry = CREATE_NATIVE_ENTRY([&](Dart_NativeArguments args) {
-    auto handle = Dart_GetNativeBooleanArgument(args, 0, &bool_value_passed);
-    ASSERT_FALSE(Dart_IsError(handle));
-    latch.CountDown();
+  auto bool_pass_entry = CREATE_FFI_LAMBDA([&](bool value) {
+    bool_value_passed = value;
+    --count;
   });
-  context.AddNativeFunction("SignalBoolValue", bool_pass_entry);
+  context.AddFfiNativeFunction("SignalBoolValue", bool_pass_entry);
 
   ViewControllerPtr controller{builder.Run()};
   ASSERT_NE(controller, nullptr);
 
   // Wait until signalBoolReturn and signalBoolValue have been called.
-  latch.Wait();
+  while (count > 0) {
+    PumpMessage();
+  }
   EXPECT_TRUE(bool_value_passed);
 }
 
@@ -309,27 +318,25 @@ TEST_F(WindowsTest, VerifyNativeFunctionWithReturn) {
 TEST_F(WindowsTest, NextFrameCallback) {
   struct Captures {
     fml::AutoResetWaitableEvent frame_scheduled_latch;
-    fml::AutoResetWaitableEvent frame_drawn_latch;
     std::thread::id thread_id;
     bool done = false;
   };
   Captures captures;
 
-  CreateNewThread("test_platform_thread")->PostTask([&]() {
+  auto platform_thread = std::make_unique<fml::Thread>("test_platform_thread");
+  platform_thread->GetTaskRunner()->PostTask([&]() {
     captures.thread_id = std::this_thread::get_id();
 
     auto& context = GetContext();
     WindowsConfigBuilder builder(context);
     builder.SetDartEntrypoint("drawHelloWorld");
 
-    auto native_entry = CREATE_NATIVE_ENTRY([&](Dart_NativeArguments args) {
-      ASSERT_FALSE(captures.frame_drawn_latch.IsSignaledForTest());
-      captures.frame_scheduled_latch.Signal();
-    });
-    context.AddNativeFunction("NotifyFirstFrameScheduled", native_entry);
+    auto native_entry =
+        CREATE_FFI_LAMBDA([&]() { captures.frame_scheduled_latch.Signal(); });
+    context.AddFfiNativeFunction("NotifyFirstFrameScheduled", native_entry);
 
     ViewControllerPtr controller{builder.Run()};
-    ASSERT_NE(controller, nullptr);
+    EXPECT_NE(controller, nullptr);
 
     auto engine = FlutterDesktopViewControllerGetEngine(controller.get());
 
@@ -338,14 +345,13 @@ TEST_F(WindowsTest, NextFrameCallback) {
         [](void* user_data) {
           auto captures = static_cast<Captures*>(user_data);
 
-          ASSERT_TRUE(captures->frame_scheduled_latch.IsSignaledForTest());
+          EXPECT_TRUE(captures->frame_scheduled_latch.IsSignaledForTest());
 
           // Callback should execute on platform thread.
-          ASSERT_EQ(std::this_thread::get_id(), captures->thread_id);
+          EXPECT_EQ(std::this_thread::get_id(), captures->thread_id);
 
           // Signal the test passed and end the Windows message loop.
           captures->done = true;
-          captures->frame_drawn_latch.Signal();
         },
         &captures);
 
@@ -355,7 +361,8 @@ TEST_F(WindowsTest, NextFrameCallback) {
     }
   });
 
-  captures.frame_drawn_latch.Wait();
+  // Wait for the platform thread to exit.
+  platform_thread->Join();
 }
 
 // Verify the embedder ignores presents to the implicit view when there is no
@@ -396,6 +403,283 @@ TEST_F(WindowsTest, PresentHeadless) {
   }
 }
 
+// Verify IsPlatformThread returns true on the platform thread.
+TEST_F(WindowsTest, IsPlatformThread) {
+  auto& context = GetContext();
+  WindowsConfigBuilder builder(context);
+
+  EnginePtr engine{builder.RunHeadless()};
+  ASSERT_NE(engine, nullptr);
+
+  EXPECT_TRUE(FlutterDesktopEngineIsPlatformThread(engine.get()));
+}
+
+// Verify IsPlatformThread returns false on a background thread.
+TEST_F(WindowsTest, IsNotPlatformThread) {
+  auto& context = GetContext();
+  WindowsConfigBuilder builder(context);
+
+  EnginePtr engine{builder.RunHeadless()};
+  ASSERT_NE(engine, nullptr);
+
+  bool result = true;
+  std::thread background(
+      [&]() { result = FlutterDesktopEngineIsPlatformThread(engine.get()); });
+  background.join();
+
+  EXPECT_FALSE(result);
+}
+
+// Verify the plugin registrar reports the platform thread correctly.
+TEST_F(WindowsTest, PluginRegistrarIsPlatformThread) {
+  auto& context = GetContext();
+  WindowsConfigBuilder builder(context);
+  EnginePtr engine{builder.RunHeadless()};
+  ASSERT_NE(engine, nullptr);
+
+  FlutterDesktopPluginRegistrarRef registrar =
+      FlutterDesktopEngineGetPluginRegistrar(engine.get(), "foo_bar");
+
+  EXPECT_TRUE(FlutterDesktopPluginRegistrarIsPlatformThread(registrar));
+}
+
+// Verify the plugin registrar reports a background thread as not the platform
+// thread.
+TEST_F(WindowsTest, PluginRegistrarIsNotPlatformThread) {
+  auto& context = GetContext();
+  WindowsConfigBuilder builder(context);
+  EnginePtr engine{builder.RunHeadless()};
+  ASSERT_NE(engine, nullptr);
+
+  FlutterDesktopPluginRegistrarRef registrar =
+      FlutterDesktopEngineGetPluginRegistrar(engine.get(), "foo_bar");
+
+  bool result = true;
+  std::thread background([&]() {
+    result = FlutterDesktopPluginRegistrarIsPlatformThread(registrar);
+  });
+  background.join();
+
+  EXPECT_FALSE(result);
+}
+
+// Verify a task can be posted to the platform thread while on the platform
+// thread.
+TEST_F(WindowsTest, PostPlatformThreadTaskFromPlatformThread) {
+  auto& context = GetContext();
+  WindowsConfigBuilder builder(context);
+
+  EnginePtr engine{builder.RunHeadless()};
+  ASSERT_NE(engine, nullptr);
+
+  struct Captures {
+    std::thread::id thread_id;
+    bool done = false;
+  } captures;
+
+  FlutterDesktopEnginePostPlatformThreadTask(
+      engine.get(),
+      [](void* user_data) {
+        auto captures = static_cast<Captures*>(user_data);
+        captures->thread_id = std::this_thread::get_id();
+        captures->done = true;
+      },
+      /*on_cancel=*/nullptr, &captures);
+
+  while (!captures.done) {
+    PumpMessage();
+  }
+
+  EXPECT_EQ(captures.thread_id, std::this_thread::get_id());
+}
+
+// Verify a task can be posted to the platform thread while on a background
+// thread.
+TEST_F(WindowsTest, PostPlatformThreadTaskFromBackgroundThread) {
+  auto& context = GetContext();
+  WindowsConfigBuilder builder(context);
+
+  EnginePtr engine{builder.RunHeadless()};
+  ASSERT_NE(engine, nullptr);
+
+  std::mutex background_thread_id_mutex;
+  struct Captures {
+    std::thread::id background_thread_id;
+    std::thread::id platform_thread_id;
+    bool done = false;
+  } captures;
+
+  std::thread background([&]() {
+    {
+      std::scoped_lock lock{background_thread_id_mutex};
+      captures.background_thread_id = std::this_thread::get_id();
+    }
+
+    FlutterDesktopEnginePostPlatformThreadTask(
+        engine.get(),
+        [](void* user_data) {
+          auto captures = static_cast<Captures*>(user_data);
+          captures->platform_thread_id = std::this_thread::get_id();
+          captures->done = true;
+        },
+        /*on_cancel=*/nullptr, &captures);
+  });
+  background.join();
+
+  while (!captures.done) {
+    PumpMessage();
+  }
+
+  std::scoped_lock lock{background_thread_id_mutex};
+  EXPECT_NE(captures.background_thread_id, std::thread::id{});
+  EXPECT_NE(captures.background_thread_id, captures.platform_thread_id);
+  EXPECT_EQ(captures.platform_thread_id, std::this_thread::get_id());
+}
+
+// Verify that destroying the engine after posting a task invokes the cancel
+// callback instead of the task callback.
+TEST_F(WindowsTest, PostPlatformThreadTaskCancelledOnEngineDestroy) {
+  auto& context = GetContext();
+  WindowsConfigBuilder builder(context);
+
+  EnginePtr engine{builder.RunHeadless()};
+  ASSERT_NE(engine, nullptr);
+
+  struct Captures {
+    bool callback_called = false;
+    bool cancel_called = false;
+  } captures;
+
+  FlutterDesktopEnginePostPlatformThreadTask(
+      engine.get(),
+      [](void* user_data) {
+        static_cast<Captures*>(user_data)->callback_called = true;
+      },
+      [](void* user_data) {
+        static_cast<Captures*>(user_data)->cancel_called = true;
+      },
+      &captures);
+
+  // Destroy the engine before the task has a chance to run. The cancel
+  // callback should be called and the task callback should not.
+  engine.reset();
+
+  EXPECT_FALSE(captures.callback_called);
+  EXPECT_TRUE(captures.cancel_called);
+}
+
+// Verify that the cancel callback is not invoked for a task that runs.
+TEST_F(WindowsTest, PostPlatformThreadTaskNotCancelledWhenRun) {
+  auto& context = GetContext();
+  WindowsConfigBuilder builder(context);
+
+  EnginePtr engine{builder.RunHeadless()};
+  ASSERT_NE(engine, nullptr);
+
+  struct Captures {
+    bool callback_called = false;
+    bool cancel_called = false;
+  } captures;
+
+  FlutterDesktopEnginePostPlatformThreadTask(
+      engine.get(),
+      [](void* user_data) {
+        static_cast<Captures*>(user_data)->callback_called = true;
+      },
+      [](void* user_data) {
+        static_cast<Captures*>(user_data)->cancel_called = true;
+      },
+      &captures);
+
+  EXPECT_FALSE(captures.cancel_called);
+
+  while (!captures.callback_called) {
+    PumpMessage();
+  }
+
+  // Ensures that the cancel callback is not called,
+  // in case the engine was shut down after running the task.
+  engine.reset();
+
+  EXPECT_TRUE(captures.callback_called);
+  EXPECT_FALSE(captures.cancel_called);
+}
+
+// Verify a task can be posted by the plugin registrar to the platform thread
+// while on the platform thread, and that its cancel callback is not invoked.
+TEST_F(WindowsTest, PluginRegistrarPostPlatformThreadTaskFromPlatformThread) {
+  auto& context = GetContext();
+  WindowsConfigBuilder builder(context);
+  EnginePtr engine{builder.RunHeadless()};
+  ASSERT_NE(engine, nullptr);
+
+  FlutterDesktopPluginRegistrarRef registrar =
+      FlutterDesktopEngineGetPluginRegistrar(engine.get(), "foo_bar");
+
+  struct Captures {
+    std::thread::id thread_id;
+    bool done = false;
+    bool cancel_called = false;
+  } captures;
+
+  FlutterDesktopPluginRegistrarPostPlatformThreadTask(
+      registrar,
+      [](void* user_data) {
+        auto captures = static_cast<Captures*>(user_data);
+        captures->thread_id = std::this_thread::get_id();
+        captures->done = true;
+      },
+      [](void* user_data) {
+        static_cast<Captures*>(user_data)->cancel_called = true;
+      },
+      &captures);
+
+  while (!captures.done) {
+    PumpMessage();
+  }
+
+  // Ensures that the cancel callback is not called,
+  // in case the engine was shut down after running the task.
+  engine.reset();
+
+  EXPECT_EQ(captures.thread_id, std::this_thread::get_id());
+  EXPECT_FALSE(captures.cancel_called);
+}
+
+// Verify that destroying the engine after posting a task by the plugin
+// registrar invokes the cancel callback instead of the task callback.
+TEST_F(WindowsTest, PluginRegistrarPostPlatformThreadTaskCancelledOnDestroy) {
+  auto& context = GetContext();
+  WindowsConfigBuilder builder(context);
+  EnginePtr engine{builder.RunHeadless()};
+  ASSERT_NE(engine, nullptr);
+
+  FlutterDesktopPluginRegistrarRef registrar =
+      FlutterDesktopEngineGetPluginRegistrar(engine.get(), "foo_bar");
+
+  struct Captures {
+    bool callback_called = false;
+    bool cancel_called = false;
+  } captures;
+
+  FlutterDesktopPluginRegistrarPostPlatformThreadTask(
+      registrar,
+      [](void* user_data) {
+        static_cast<Captures*>(user_data)->callback_called = true;
+      },
+      [](void* user_data) {
+        static_cast<Captures*>(user_data)->cancel_called = true;
+      },
+      &captures);
+
+  // Destroy the engine before the task has a chance to run. The registrar is
+  // owned by the engine and must not be used afterwards.
+  engine.reset();
+
+  EXPECT_FALSE(captures.callback_called);
+  EXPECT_TRUE(captures.cancel_called);
+}
+
 // Implicit view has the implicit view ID.
 TEST_F(WindowsTest, GetViewId) {
   auto& context = GetContext();
@@ -420,6 +704,113 @@ TEST_F(WindowsTest, GetGraphicsAdapter) {
   ASSERT_NE(dxgi_adapter, nullptr);
   DXGI_ADAPTER_DESC desc{};
   ASSERT_TRUE(SUCCEEDED(dxgi_adapter->GetDesc(&desc)));
+}
+
+TEST_F(WindowsTest, GetEngineGraphicsAdapter) {
+  auto& context = GetContext();
+  WindowsConfigBuilder builder(context);
+  ViewControllerPtr controller{builder.Run()};
+  ASSERT_NE(controller, nullptr);
+  auto engine = FlutterDesktopViewControllerGetEngine(controller.get());
+
+  // Can't use smart pointer because the result is not a real COM object.
+  IDXGIAdapter* dxgi_adapter;
+  ASSERT_TRUE(FlutterDesktopEngineGetGraphicsAdapter(engine, &dxgi_adapter));
+  ASSERT_NE(dxgi_adapter, nullptr);
+  DXGI_ADAPTER_DESC desc{};
+  ASSERT_TRUE(SUCCEEDED(dxgi_adapter->GetDesc(&desc)));
+}
+
+TEST_F(WindowsTest, GetGraphicsAdapterWithLowPowerPreference) {
+  std::optional<LUID> luid = egl::Manager::GetLowPowerGpuLuid();
+  if (!luid) {
+    GTEST_SKIP() << "Not able to find low power GPU, nothing to check.";
+  }
+
+  auto& context = GetContext();
+  WindowsConfigBuilder builder(context);
+  builder.SetGpuPreference(FlutterDesktopGpuPreference::LowPowerPreference);
+  ViewControllerPtr controller{builder.Run()};
+  ASSERT_NE(controller, nullptr);
+  auto view = FlutterDesktopViewControllerGetView(controller.get());
+
+  Microsoft::WRL::ComPtr<IDXGIAdapter> dxgi_adapter;
+  dxgi_adapter = FlutterDesktopViewGetGraphicsAdapter(view);
+  ASSERT_NE(dxgi_adapter, nullptr);
+  DXGI_ADAPTER_DESC desc{};
+  ASSERT_TRUE(SUCCEEDED(dxgi_adapter->GetDesc(&desc)));
+  ASSERT_EQ(desc.AdapterLuid.HighPart, luid->HighPart);
+  ASSERT_EQ(desc.AdapterLuid.LowPart, luid->LowPart);
+}
+
+TEST_F(WindowsTest, GetGraphicsAdapterWithHighPerformancePreference) {
+  std::optional<LUID> luid = egl::Manager::GetHighPerformanceGpuLuid();
+  if (!luid) {
+    GTEST_SKIP() << "Not able to find high performance GPU, nothing to check.";
+  }
+
+  auto& context = GetContext();
+  WindowsConfigBuilder builder(context);
+  builder.SetGpuPreference(
+      FlutterDesktopGpuPreference::HighPerformancePreference);
+  ViewControllerPtr controller{builder.Run()};
+  ASSERT_NE(controller, nullptr);
+  auto view = FlutterDesktopViewControllerGetView(controller.get());
+
+  Microsoft::WRL::ComPtr<IDXGIAdapter> dxgi_adapter;
+  dxgi_adapter = FlutterDesktopViewGetGraphicsAdapter(view);
+  ASSERT_NE(dxgi_adapter, nullptr);
+  DXGI_ADAPTER_DESC desc{};
+  ASSERT_TRUE(SUCCEEDED(dxgi_adapter->GetDesc(&desc)));
+  ASSERT_EQ(desc.AdapterLuid.HighPart, luid->HighPart);
+  ASSERT_EQ(desc.AdapterLuid.LowPart, luid->LowPart);
+}
+
+TEST_F(WindowsTest, GetEngineGraphicsAdapterWithLowPowerPreference) {
+  std::optional<LUID> luid = egl::Manager::GetLowPowerGpuLuid();
+  if (!luid) {
+    GTEST_SKIP() << "Not able to find low power GPU, nothing to check.";
+  }
+
+  auto& context = GetContext();
+  WindowsConfigBuilder builder(context);
+  builder.SetGpuPreference(FlutterDesktopGpuPreference::LowPowerPreference);
+  ViewControllerPtr controller{builder.Run()};
+  ASSERT_NE(controller, nullptr);
+  auto engine = FlutterDesktopViewControllerGetEngine(controller.get());
+
+  // Can't use smart pointer because the result is not a real COM object.
+  IDXGIAdapter* dxgi_adapter;
+  ASSERT_TRUE(FlutterDesktopEngineGetGraphicsAdapter(engine, &dxgi_adapter));
+  ASSERT_NE(dxgi_adapter, nullptr);
+  DXGI_ADAPTER_DESC desc{};
+  ASSERT_TRUE(SUCCEEDED(dxgi_adapter->GetDesc(&desc)));
+  ASSERT_EQ(desc.AdapterLuid.HighPart, luid->HighPart);
+  ASSERT_EQ(desc.AdapterLuid.LowPart, luid->LowPart);
+}
+
+TEST_F(WindowsTest, GetEngineGraphicsAdapterWithHighPerformancePreference) {
+  std::optional<LUID> luid = egl::Manager::GetHighPerformanceGpuLuid();
+  if (!luid) {
+    GTEST_SKIP() << "Not able to find high performance GPU, nothing to check.";
+  }
+
+  auto& context = GetContext();
+  WindowsConfigBuilder builder(context);
+  builder.SetGpuPreference(
+      FlutterDesktopGpuPreference::HighPerformancePreference);
+  ViewControllerPtr controller{builder.Run()};
+  ASSERT_NE(controller, nullptr);
+  auto engine = FlutterDesktopViewControllerGetEngine(controller.get());
+
+  // Can't use smart pointer because the result is not a real COM object.
+  IDXGIAdapter* dxgi_adapter;
+  ASSERT_TRUE(FlutterDesktopEngineGetGraphicsAdapter(engine, &dxgi_adapter));
+  ASSERT_NE(dxgi_adapter, nullptr);
+  DXGI_ADAPTER_DESC desc{};
+  ASSERT_TRUE(SUCCEEDED(dxgi_adapter->GetDesc(&desc)));
+  ASSERT_EQ(desc.AdapterLuid.HighPart, luid->HighPart);
+  ASSERT_EQ(desc.AdapterLuid.LowPart, luid->LowPart);
 }
 
 // Implicit view has the implicit view ID.
@@ -513,7 +904,7 @@ TEST_F(WindowsTest, Lifecycle) {
   modifier.SetLifecycleManager(std::move(lifecycle_manager));
 
   EXPECT_CALL(*lifecycle_manager_ptr,
-              SetLifecycleState(AppLifecycleState::kResumed))
+              SetLifecycleState(AppLifecycleState::kInactive))
       .WillOnce([lifecycle_manager_ptr](AppLifecycleState state) {
         lifecycle_manager_ptr->WindowsLifecycleManager::SetLifecycleState(
             state);
@@ -526,10 +917,12 @@ TEST_F(WindowsTest, Lifecycle) {
             state);
       });
 
+  FlutterDesktopViewControllerProperties properties = {0, 0};
+
   // Create a controller. This launches the engine and sets the app lifecycle
   // to the "resumed" state.
   ViewControllerPtr controller{
-      FlutterDesktopViewControllerCreate(0, 0, engine.release())};
+      FlutterDesktopEngineCreateViewController(engine.get(), &properties)};
 
   FlutterDesktopViewRef view =
       FlutterDesktopViewControllerGetView(controller.get());
@@ -543,6 +936,17 @@ TEST_F(WindowsTest, Lifecycle) {
   // "hidden" app lifecycle event.
   ::MoveWindow(hwnd, /* X */ 0, /* Y */ 0, /* nWidth*/ 100, /* nHeight*/ 100,
                /* bRepaint*/ false);
+
+  while (lifecycle_manager_ptr->IsUpdateStateScheduled()) {
+    PumpMessage();
+  }
+
+  // Resets the view, simulating the window being hidden.
+  controller.reset();
+
+  while (lifecycle_manager_ptr->IsUpdateStateScheduled()) {
+    PumpMessage();
+  }
 }
 
 TEST_F(WindowsTest, GetKeyboardStateHeadless) {
@@ -551,9 +955,8 @@ TEST_F(WindowsTest, GetKeyboardStateHeadless) {
   builder.SetDartEntrypoint("sendGetKeyboardState");
 
   std::atomic<bool> done = false;
-  context.AddNativeFunction(
-      "SignalStringValue", CREATE_NATIVE_ENTRY([&](Dart_NativeArguments args) {
-        auto handle = Dart_GetNativeArgument(args, 0);
+  context.AddFfiNativeFunction(
+      "SignalStringValue", CREATE_FFI_LAMBDA([&](Dart_Handle handle) {
         ASSERT_FALSE(Dart_IsError(handle));
         auto value = tonic::DartConverter<std::string>::FromDart(handle);
         EXPECT_EQ(value, "Success");
@@ -579,14 +982,12 @@ TEST_F(WindowsTest, AddRemoveView) {
   WindowsConfigBuilder builder(context);
   builder.SetDartEntrypoint("onMetricsChangedSignalViewIds");
 
-  fml::AutoResetWaitableEvent ready_latch;
-  context.AddNativeFunction(
-      "Signal", CREATE_NATIVE_ENTRY(
-                    [&](Dart_NativeArguments args) { ready_latch.Signal(); }));
+  bool ready = false;
+  context.AddFfiNativeFunction("Signal",
+                               CREATE_FFI_LAMBDA([&]() { ready = true; }));
 
-  context.AddNativeFunction(
-      "SignalStringValue", CREATE_NATIVE_ENTRY([&](Dart_NativeArguments args) {
-        auto handle = Dart_GetNativeArgument(args, 0);
+  context.AddFfiNativeFunction(
+      "SignalStringValue", CREATE_FFI_LAMBDA([&](Dart_Handle handle) {
         ASSERT_FALSE(Dart_IsError(handle));
 
         std::scoped_lock lock{mutex};
@@ -597,7 +998,9 @@ TEST_F(WindowsTest, AddRemoveView) {
   ViewControllerPtr first_controller{builder.Run()};
   ASSERT_NE(first_controller, nullptr);
 
-  ready_latch.Wait();
+  while (!ready) {
+    PumpMessage();
+  }
 
   // Create a second view.
   FlutterDesktopEngineRef engine =
@@ -628,6 +1031,122 @@ TEST_F(WindowsTest, AddRemoveView) {
       break;
     }
   }
+}
+
+TEST_F(WindowsTest, EngineId) {
+  auto& context = GetContext();
+  WindowsConfigBuilder builder(context);
+  builder.SetDartEntrypoint("testEngineId");
+
+  std::optional<int64_t> engineId;
+  context.AddFfiNativeFunction(
+      "NotifyEngineId", CREATE_FFI_LAMBDA([&](Dart_Handle argument) {
+        if (!Dart_IsNull(argument)) {
+          const auto handle = tonic::DartConverter<int64_t>::FromDart(argument);
+          engineId = handle;
+        }
+      }));
+  // Create the implicit view.
+  ViewControllerPtr first_controller{builder.Run()};
+  ASSERT_NE(first_controller, nullptr);
+
+  while (!engineId.has_value()) {
+    PumpMessage();
+  }
+
+  auto engine = FlutterDesktopViewControllerGetEngine(first_controller.get());
+  EXPECT_EQ(engine, FlutterDesktopEngineForId(*engineId));
+}
+
+TEST_F(WindowsTest, EnableIAccessible) {
+  auto& context = GetContext();
+  WindowsConfigBuilder builder(context);
+  builder.SetAccessibilityMode(
+      FlutterDesktopAccessibilityMode::IAccessibleMode);
+  builder.SetDartEntrypoint("sendSemanticsTree");
+
+  // Setup: a signal for when we have send out all of our semantics updates
+  bool done = false;
+  auto native_entry = CREATE_FFI_LAMBDA([&]() { done = true; });
+  context.AddFfiNativeFunction("Signal", native_entry);
+
+  // Setup: Create a view
+  ViewControllerPtr controller{builder.Run()};
+  ASSERT_NE(controller, nullptr);
+
+  auto view = FlutterDesktopViewControllerGetView(controller.get());
+  ASSERT_NE(view, nullptr);
+
+  // Setup: UpdateSemanticsEnabled will trigger the semantics updates
+  // to get sent.
+  auto windows_view = reinterpret_cast<FlutterWindowsView*>(view);
+  windows_view->OnUpdateSemanticsEnabled(true);
+
+  while (!done) {
+    PumpMessage();
+  }
+
+  HWND hwnd = FlutterDesktopViewGetHWND(view);
+  ASSERT_NE(hwnd, nullptr);
+
+  LRESULT lres = SendMessage(hwnd, WM_GETOBJECT, 0, OBJID_CLIENT);
+  ASSERT_NE(lres, 0);
+
+  // In IAccessible mode, the object returned from WM_GETOBJECT should support
+  // IAccessible but not IAccessibleEx.
+  IAccessible* accessible = nullptr;
+  HRESULT hr = ObjectFromLresult(lres, IID_IAccessible, 0, (void**)&accessible);
+  ASSERT_TRUE(SUCCEEDED(hr));
+  ASSERT_NE(accessible, nullptr);
+
+  IAccessibleEx* accessible_ex = nullptr;
+  hr = ObjectFromLresult(lres, IID_IAccessibleEx, 0, (void**)&accessible_ex);
+  ASSERT_TRUE(FAILED(hr));
+  ASSERT_EQ(accessible_ex, nullptr);
+}
+
+TEST_F(WindowsTest, EnableIAccessibleEx) {
+  auto& context = GetContext();
+  WindowsConfigBuilder builder(context);
+  builder.SetAccessibilityMode(
+      FlutterDesktopAccessibilityMode::IAccessibleExMode);
+  builder.SetDartEntrypoint("sendSemanticsTree");
+
+  // Setup: a signal for when we have send out all of our semantics updates
+  bool done = false;
+  auto native_entry = CREATE_FFI_LAMBDA([&]() { done = true; });
+  context.AddFfiNativeFunction("Signal", native_entry);
+
+  // Setup: Create a view
+  ViewControllerPtr controller{builder.Run()};
+  ASSERT_NE(controller, nullptr);
+
+  auto view = FlutterDesktopViewControllerGetView(controller.get());
+  ASSERT_NE(view, nullptr);
+
+  // Setup: UpdateSemanticsEnabled will trigger the semantics updates
+  // to get sent.
+  auto windows_view = reinterpret_cast<FlutterWindowsView*>(view);
+  windows_view->OnUpdateSemanticsEnabled(true);
+
+  while (!done) {
+    PumpMessage();
+  }
+
+  HWND hwnd = FlutterDesktopViewGetHWND(view);
+  ASSERT_NE(hwnd, nullptr);
+
+  LRESULT lres = SendMessage(hwnd, WM_GETOBJECT, 0, OBJID_CLIENT);
+  ASSERT_NE(lres, 0);
+
+  // In IAccessibleEx mode, the object returned from WM_GETOBJECT should
+  // support IAccessibleEx.
+  IAccessibleEx* accessible_ex = nullptr;
+  HRESULT hr =
+      ObjectFromLresult(lres, IID_IAccessibleEx, 0, (void**)&accessible_ex);
+  ASSERT_TRUE(SUCCEEDED(hr));
+  ASSERT_NE(accessible_ex, nullptr);
+  accessible_ex->Release();
 }
 
 }  // namespace testing

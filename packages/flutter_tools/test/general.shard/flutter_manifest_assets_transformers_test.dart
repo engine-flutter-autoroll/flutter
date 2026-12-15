@@ -9,9 +9,9 @@ import '../src/common.dart';
 
 void main() {
   group('parsing of assets section in flutter manifests with asset transformers', () {
-    testWithoutContext('parses an asset with a simple transformation', () async {
-      final BufferLogger logger = BufferLogger.test();
-      const String manifest = '''
+    test('parses an asset with a simple transformation', () async {
+      final logger = BufferLogger.test();
+      const manifest = '''
 name: test
 dependencies:
   flutter:
@@ -40,9 +40,9 @@ flutter:
       expect(logger.errorText, isEmpty);
     });
 
-    testWithoutContext('parses an asset with a transformation that has args', () async {
-      final BufferLogger logger = BufferLogger.test();
-      const String manifest = '''
+    test('parses an asset with a transformation that has args', () async {
+      final logger = BufferLogger.test();
+      const manifest = '''
 name: test
 dependencies:
   flutter:
@@ -71,9 +71,9 @@ flutter:
       expect(logger.errorText, isEmpty);
     });
 
-    testWithoutContext('fails when a transformers section is not a list', () async {
-      final BufferLogger logger = BufferLogger.test();
-      const String manifest = '''
+    test('fails when a transformers section is not a list', () async {
+      final logger = BufferLogger.test();
+      const manifest = '''
 name: test
 dependencies:
   flutter:
@@ -93,10 +93,10 @@ flutter:
         'transformers list to be a list of Map, but element at index 0 was a String.\n',
       );
     });
-    testWithoutContext('fails when a transformers section package is not a string', () async {
-      final BufferLogger logger = BufferLogger.test();
+    test('fails when a transformers section package is not a string', () async {
+      final logger = BufferLogger.test();
 
-      const String manifest = '''
+      const manifest = '''
 name: test
 dependencies:
   flutter:
@@ -118,9 +118,9 @@ flutter:
       );
     });
 
-    testWithoutContext('fails when a transformer is missing the package field', () async {
-      final BufferLogger logger = BufferLogger.test();
-      const String manifest = '''
+    test('fails when a transformer is missing the package field', () async {
+      final logger = BufferLogger.test();
+      const manifest = '''
 name: test
 dependencies:
   flutter:
@@ -141,11 +141,9 @@ flutter:
       );
     });
 
-    testWithoutContext(
-      'fails when a transformer has args field that is not a list of strings',
-      () async {
-        final BufferLogger logger = BufferLogger.test();
-        const String manifest = '''
+    test('fails when a transformer has args field that is not a list of strings', () async {
+      final logger = BufferLogger.test();
+      const manifest = '''
 name: test
 dependencies:
   flutter:
@@ -158,15 +156,14 @@ flutter:
         - package: my_transformer
           args: hello
     ''';
-        FlutterManifest.createFromString(manifest, logger: logger);
-        expect(
-          logger.errorText,
-          'Unable to parse assets section.\n'
-          'In transformers section of asset "asset/hello.txt": In args section '
-          'of transformer using package "my_transformer": Expected args to be a '
-          'list of String, but got hello (String).\n',
-        );
-      },
-    );
+      FlutterManifest.createFromString(manifest, logger: logger);
+      expect(
+        logger.errorText,
+        'Unable to parse assets section.\n'
+        'In transformers section of asset "asset/hello.txt": In args section '
+        'of transformer using package "my_transformer": Expected args to be a '
+        'list of String, but got hello (String).\n',
+      );
+    });
   });
 }

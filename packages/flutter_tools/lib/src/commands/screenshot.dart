@@ -7,20 +7,24 @@ import 'package:vm_service/vm_service.dart' as vm_service;
 
 import '../base/common.dart';
 import '../base/file_system.dart';
+import '../base/logger.dart';
 import '../convert.dart';
 import '../device.dart';
-import '../globals.dart' as globals;
 import '../runner/flutter_command.dart';
+import '../version.dart';
 import '../vmservice.dart';
 
-const String _kOut = 'out';
-const String _kType = 'type';
-const String _kVmServiceUrl = 'vm-service-url';
-const String _kDeviceType = 'device';
-const String _kSkiaType = 'skia';
+const _kOut = 'out';
+const _kType = 'type';
+const _kVmServiceUrl = 'vm-service-url';
+const _kDeviceType = 'device';
+const _kSkiaType = 'skia';
 
-class ScreenshotCommand extends FlutterCommand {
-  ScreenshotCommand({required this.fs}) {
+/// The `flutter screenshot` command, which captures a screenshot from a connected device.
+class ScreenshotCommand extends FlutterCommand<TargetDevicesCommandContext>
+    with TargetDevicesCommandMixin<TargetDevicesCommandContext> {
+  ScreenshotCommand({required super.context, VMServiceConnector? vmServiceConnector})
+    : _vmServiceConnector = vmServiceConnector ?? connectToVmService {
     argParser.addOption(
       _kOut,
       abbr: 'o',
@@ -29,7 +33,6 @@ class ScreenshotCommand extends FlutterCommand {
     );
     argParser.addOption(
       _kVmServiceUrl,
-      aliases: <String>['observatory-url'], // for historical reasons
       valueHelp: 'URI',
       help:
           'The VM Service URL to which to connect.\n'
@@ -51,11 +54,12 @@ class ScreenshotCommand extends FlutterCommand {
       },
       defaultsTo: _kDeviceType,
     );
-    usesDeviceTimeoutOption();
-    usesDeviceConnectionOption();
+    registerOptionBundle(const DeviceDiscoveryOptionsBundle());
   }
 
-  final FileSystem fs;
+  final VMServiceConnector _vmServiceConnector;
+
+  FileSystem get fs => context.fs;
 
   @override
   String get name => 'screenshot';
@@ -67,10 +71,10 @@ class ScreenshotCommand extends FlutterCommand {
   final String category = FlutterCommandCategory.tools;
 
   @override
-  bool get refreshWirelessDevices => true;
+  bool get refreshWirelessDevices => argResults == null || stringArg(_kType) == _kDeviceType;
 
   @override
-  final List<String> aliases = <String>['pic'];
+  final aliases = <String>['pic'];
 
   Device? device;
 
@@ -105,12 +109,13 @@ class ScreenshotCommand extends FlutterCommand {
 
   @override
   Future<FlutterCommandResult> runCommand() async {
+    final FileSystem fs = context.fs;
     File? outputFile;
     if (argResults?.wasParsed(_kOut) ?? false) {
       outputFile = fs.file(stringArg(_kOut));
     }
 
-    bool success = true;
+    var success = true;
     switch (stringArg(_kType)) {
       case _kDeviceType:
         await runScreenshot(outputFile);
@@ -122,10 +127,14 @@ class ScreenshotCommand extends FlutterCommand {
   }
 
   Future<void> runScreenshot(File? outputFile) async {
-    outputFile ??= globals.fsUtils.getUniqueFile(fs.currentDirectory, 'flutter', 'png');
+    final FileSystem fs = context.fs;
+    final FileSystemUtils fileSystemUtils = context.fileSystemUtils;
+    outputFile ??= fileSystemUtils.getUniqueFile(fs.currentDirectory, 'flutter', 'png');
 
     try {
       await device!.takeScreenshot(outputFile);
+    } on ToolExit {
+      rethrow;
     } on Exception catch (error) {
       throwToolExit('Error taking screenshot: $error');
     }
@@ -143,20 +152,32 @@ class ScreenshotCommand extends FlutterCommand {
   }
 
   Future<bool> runSkia(File? outputFile) async {
+    final TargetDevicesCommandContext(
+      :FileSystem fs,
+      :FileSystemUtils fileSystemUtils,
+      :FlutterVersion flutterVersion,
+      :Logger logger,
+    ) = context;
     final Uri vmServiceUrl = Uri.parse(stringArg(_kVmServiceUrl)!);
-    final FlutterVmService vmService = await connectToVmService(
+    final FlutterVmService vmService = await _vmServiceConnector(
       vmServiceUrl,
-      logger: globals.logger,
+      flutterVersion: flutterVersion,
+      logger: logger,
     );
-    final vm_service.Response? skp = await vmService.screenshotSkp();
+    final vm_service.Response? skp;
+    try {
+      skp = await vmService.screenshotSkp();
+    } on vm_service.RPCError catch (error) {
+      throwToolExit('The Skia picture request failed: ${error.message}');
+    }
     if (skp == null) {
-      globals.printError(
+      logger.printError(
         'The Skia picture request failed, probably because the device was '
         'disconnected',
       );
       return false;
     }
-    outputFile ??= globals.fsUtils.getUniqueFile(fs.currentDirectory, 'flutter', 'skp');
+    outputFile ??= fileSystemUtils.getUniqueFile(fs.currentDirectory, 'flutter', 'skp');
     final IOSink sink = outputFile.openWrite();
     sink.add(base64.decode(skp.json?['skp'] as String));
     await sink.close();
@@ -188,9 +209,9 @@ class ScreenshotCommand extends FlutterCommand {
   }
 
   void _showOutputFileInfo(File outputFile) {
-    final int sizeKB = (outputFile.lengthSync()) ~/ 1024;
-    globals.printStatus(
-      'Screenshot written to ${fs.path.relative(outputFile.path)} (${sizeKB}kB).',
-    );
+    final FileSystem fs = context.fs;
+    final Logger logger = context.logger;
+    final int sizeKB = outputFile.lengthSync() ~/ 1024;
+    logger.printStatus('Screenshot written to ${fs.path.relative(outputFile.path)} (${sizeKB}kB).');
   }
 }

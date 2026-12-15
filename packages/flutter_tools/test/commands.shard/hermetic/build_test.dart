@@ -4,24 +4,68 @@
 
 import 'package:args/command_runner.dart';
 import 'package:file/memory.dart';
-import 'package:flutter_tools/src/artifacts.dart';
-import 'package:flutter_tools/src/base/file_system.dart';
+import 'package:flutter_tools/src/base/exit.dart';
 import 'package:flutter_tools/src/base/logger.dart';
-import 'package:flutter_tools/src/base/process.dart';
+import 'package:flutter_tools/src/base/platform.dart';
 import 'package:flutter_tools/src/build_system/build_system.dart';
 import 'package:flutter_tools/src/cache.dart';
 import 'package:flutter_tools/src/commands/build.dart';
 import 'package:flutter_tools/src/runner/flutter_command.dart';
 
 import '../../src/common.dart';
-import '../../src/context.dart';
+import '../../src/contexts.dart';
+import '../../src/fake_build_command.dart';
+import '../../src/fake_process_manager.dart';
 import '../../src/fakes.dart';
 import '../../src/test_build_system.dart';
 import '../../src/test_flutter_command_runner.dart';
 
 void main() {
-  testUsingContext('obfuscate requires split-debug-info', () {
-    final FakeBuildInfoCommand command = FakeBuildInfoCommand();
+  setUp(() {
+    Cache.disableLocking();
+  });
+
+  tearDown(() {
+    restoreExitFunction();
+  });
+
+  test('flutter build without arguments prints help and exits with code 1', () async {
+    int? exitCode;
+    setExitFunctionForTests((int code) {
+      exitCode = code;
+    });
+
+    final logger = BufferLogger.test();
+    final BuildCommand command = createFakeBuildCommand(
+      androidSdk: FakeAndroidSdk(),
+      buildSystem: TestBuildSystem.all(BuildResult(success: true)),
+      fileSystem: MemoryFileSystem.test(),
+      logger: logger,
+      osUtils: FakeOperatingSystemUtils(),
+      config: FakeConfig(),
+      platform: FakePlatform(),
+      fileSystemUtils: FakeFileSystemUtils(),
+      terminal: FakeTerminal(),
+      plistParser: FakePlistParser(),
+      processUtils: FakeProcessUtils(),
+      processManager: FakeProcessManager.any(),
+      templateRenderer: FakeTemplateRenderer(),
+      xcode: FakeXcode(),
+      artifacts: FakeArtifacts(),
+      cache: FakeCache(),
+      flutterVersion: FakeFlutterVersion(),
+      featureFlags: TestFeatureFlags(),
+    );
+    final CommandRunner<void> commandRunner = createTestCommandRunner(command);
+
+    await commandRunner.run(<String>['build']);
+
+    expect(exitCode, 1);
+    expect(logger.statusText, contains(command.description));
+  });
+
+  test('obfuscate requires split-debug-info', () {
+    final command = FakeBuildInfoCommand();
     final CommandRunner<void> commandRunner = createTestCommandRunner(command);
 
     expect(
@@ -38,124 +82,104 @@ void main() {
     late FakeBuildCommand command;
     late MemoryFileSystem fs;
     late BufferLogger logger;
-    late ProcessManager processManager;
-    late ProcessUtils processUtils;
-    late Artifacts artifacts;
+    late FakeProcessManager processManager;
 
     setUp(() {
       fs = MemoryFileSystem.test();
-      artifacts = Artifacts.test(fileSystem: fs);
       fs.file('/package/pubspec.yaml').createSync(recursive: true);
       fs.currentDirectory = '/package';
       Cache.disableLocking();
       logger = BufferLogger.test();
       processManager = FakeProcessManager.empty();
-      processUtils = ProcessUtils(logger: logger, processManager: processManager);
     });
 
-    testUsingContext(
-      "doesn't fail if --fatal-warnings specified and no warnings occur",
-      () async {
-        command = FakeBuildCommand(
-          artifacts: artifacts,
-          androidSdk: FakeAndroidSdk(),
+    test("doesn't fail if --fatal-warnings specified and no warnings occur", () async {
+      command = FakeBuildCommand(
+        context: TestBuildCommandContext(
           buildSystem: TestBuildSystem.all(BuildResult(success: true)),
-          fileSystem: fs,
+          fs: fs,
           logger: logger,
-          processUtils: processUtils,
-          osUtils: FakeOperatingSystemUtils(),
-        );
-        try {
-          await createTestCommandRunner(
-            command,
-          ).run(<String>['build', 'test', '--${FlutterOptions.kFatalWarnings}']);
-        } on Exception {
-          fail('Unexpected exception thrown');
-        }
-      },
-      overrides: <Type, Generator>{FileSystem: () => fs, ProcessManager: () => processManager},
-    );
+          processManager: processManager,
+          templateRenderer: FakeTemplateRenderer(),
+        ),
+      );
+      try {
+        await createTestCommandRunner(command)
+            .run(<String>['build', 'test', '--${FlutterOptions.kFatalWarnings}']);
+      } on Exception {
+        fail('Unexpected exception thrown');
+      }
+    });
 
-    testUsingContext(
-      "doesn't fail if --fatal-warnings not specified",
-      () async {
-        command = FakeBuildCommand(
-          artifacts: artifacts,
-          androidSdk: FakeAndroidSdk(),
+    test("doesn't fail if --fatal-warnings not specified", () async {
+      command = FakeBuildCommand(
+        context: TestBuildCommandContext(
           buildSystem: TestBuildSystem.all(BuildResult(success: true)),
-          fileSystem: fs,
+          fs: fs,
           logger: logger,
-          processUtils: processUtils,
-          osUtils: FakeOperatingSystemUtils(),
-        );
-        testLogger.printWarning('Warning: Mild annoyance Will Robinson!');
-        try {
-          await createTestCommandRunner(command).run(<String>['build', 'test']);
-        } on Exception {
-          fail('Unexpected exception thrown');
-        }
-      },
-      overrides: <Type, Generator>{FileSystem: () => fs, ProcessManager: () => processManager},
-    );
+          processManager: processManager,
+          templateRenderer: FakeTemplateRenderer(),
+        ),
+      );
+      logger.printWarning('Warning: Mild annoyance Will Robinson!');
+      try {
+        await createTestCommandRunner(command).run(<String>['build', 'test']);
+      } on Exception {
+        fail('Unexpected exception thrown');
+      }
+    });
 
-    testUsingContext(
-      'fails if --fatal-warnings specified and warnings emitted',
-      () async {
-        command = FakeBuildCommand(
-          artifacts: artifacts,
-          androidSdk: FakeAndroidSdk(),
+    test('fails if --fatal-warnings specified and warnings emitted', () async {
+      command = FakeBuildCommand(
+        context: TestBuildCommandContext(
           buildSystem: TestBuildSystem.all(BuildResult(success: true)),
-          fileSystem: fs,
+          fs: fs,
           logger: logger,
-          processUtils: processUtils,
-          osUtils: FakeOperatingSystemUtils(),
-        );
-        testLogger.printWarning('Warning: Mild annoyance Will Robinson!');
-        await expectLater(
-          createTestCommandRunner(
-            command,
-          ).run(<String>['build', 'test', '--${FlutterOptions.kFatalWarnings}']),
-          throwsToolExit(
-            message:
-                'Logger received warning output during the run, and "--${FlutterOptions.kFatalWarnings}" is enabled.',
-          ),
-        );
-      },
-      overrides: <Type, Generator>{FileSystem: () => fs, ProcessManager: () => processManager},
-    );
+          processManager: processManager,
+          templateRenderer: FakeTemplateRenderer(),
+        ),
+      );
+      logger.printWarning('Warning: Mild annoyance Will Robinson!');
+      await expectLater(
+        createTestCommandRunner(command)
+            .run(<String>['build', 'test', '--${FlutterOptions.kFatalWarnings}']),
+        throwsToolExit(
+          message:
+              'Logger received warning output during the run, and "--${FlutterOptions.kFatalWarnings}" is enabled.',
+        ),
+      );
+    });
 
-    testUsingContext(
-      'fails if --fatal-warnings specified and errors emitted',
-      () async {
-        command = FakeBuildCommand(
-          artifacts: artifacts,
-          androidSdk: FakeAndroidSdk(),
+    test('fails if --fatal-warnings specified and errors emitted', () async {
+      command = FakeBuildCommand(
+        context: TestBuildCommandContext(
           buildSystem: TestBuildSystem.all(BuildResult(success: true)),
-          fileSystem: fs,
+          fs: fs,
           logger: logger,
-          processUtils: processUtils,
-          osUtils: FakeOperatingSystemUtils(),
-        );
-        testLogger.printError('Error: Danger Will Robinson!');
-        await expectLater(
-          createTestCommandRunner(
-            command,
-          ).run(<String>['build', 'test', '--${FlutterOptions.kFatalWarnings}']),
-          throwsToolExit(
-            message:
-                'Logger received error output during the run, and "--${FlutterOptions.kFatalWarnings}" is enabled.',
-          ),
-        );
-      },
-      overrides: <Type, Generator>{FileSystem: () => fs, ProcessManager: () => processManager},
-    );
+          processManager: processManager,
+          templateRenderer: FakeTemplateRenderer(),
+        ),
+      );
+      logger.printError('Error: Danger Will Robinson!');
+      await expectLater(
+        createTestCommandRunner(command)
+            .run(<String>['build', 'test', '--${FlutterOptions.kFatalWarnings}']),
+        throwsToolExit(
+          message:
+              'Logger received error output during the run, and "--${FlutterOptions.kFatalWarnings}" is enabled.',
+        ),
+      );
+    });
   });
 }
 
-class FakeBuildInfoCommand extends FlutterCommand {
-  FakeBuildInfoCommand() : super() {
-    addSplitDebugInfoOption();
-    addDartObfuscationOption();
+class FakeBuildInfoCommand extends FlutterCommand<FlutterCommandContext> {
+  FakeBuildInfoCommand({FlutterCommandContext? context})
+    : super(context: context ?? TestFlutterCommandContext()) {
+    argParser.addDescriptors(const <OptionDescriptor<Object?>>[
+      BuildInfoOptions.splitDebugInfo,
+      BuildInfoOptions.obfuscate,
+    ]);
   }
 
   @override
@@ -172,17 +196,8 @@ class FakeBuildInfoCommand extends FlutterCommand {
 }
 
 class FakeBuildCommand extends BuildCommand {
-  FakeBuildCommand({
-    required super.fileSystem,
-    required super.buildSystem,
-    required super.osUtils,
-    required Logger logger,
-    required super.androidSdk,
-    required super.processUtils,
-    required super.artifacts,
-    bool verboseHelp = false,
-  }) : super(logger: logger) {
-    addSubcommand(FakeBuildSubcommand(logger: logger, verboseHelp: verboseHelp));
+  FakeBuildCommand({required super.context, super.verboseHelp = false}) {
+    addSubcommand(FakeBuildSubcommand(context: context, verboseHelp: verboseHelp));
   }
 
   @override
@@ -197,8 +212,8 @@ class FakeBuildCommand extends BuildCommand {
   }
 }
 
-class FakeBuildSubcommand extends BuildSubCommand {
-  FakeBuildSubcommand({required super.logger, required super.verboseHelp});
+class FakeBuildSubcommand extends BuildSubCommand<PubAndToolingCommandContext> {
+  FakeBuildSubcommand({required super.context, required super.verboseHelp});
 
   @override
   String get description => '';

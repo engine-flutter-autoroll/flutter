@@ -9,8 +9,8 @@
 #include <vector>
 
 #include "flutter/fml/macros.h"
+#include "flutter/shell/geometry/geometry.h"
 #include "flutter/shell/platform/common/alert_platform_node_delegate.h"
-#include "flutter/shell/platform/common/geometry.h"
 #include "flutter/shell/platform/embedder/embedder.h"
 #include "flutter/shell/platform/windows/direct_manipulation.h"
 #include "flutter/shell/platform/windows/flutter_windows_view.h"
@@ -28,6 +28,8 @@
 
 namespace flutter {
 
+class DisplayManagerWin32;
+
 // A win32 flutter child window used as implementations for flutter view.  In
 // the future, there will likely be a CoreWindow-based FlutterWindow as well.
 // At the point may make sense to dependency inject the native window rather
@@ -38,6 +40,7 @@ class FlutterWindow : public KeyboardManager::WindowDelegate,
   // Create flutter Window for use as child window
   FlutterWindow(int width,
                 int height,
+                std::shared_ptr<DisplayManagerWin32> const& display_manager,
                 std::shared_ptr<WindowsProcTable> windows_proc_table = nullptr,
                 std::unique_ptr<TextInputManager> text_input_manager = nullptr);
 
@@ -81,6 +84,9 @@ class FlutterWindow : public KeyboardManager::WindowDelegate,
                              double y,
                              FlutterPointerDeviceKind device_kind,
                              int32_t device_id,
+                             uint64_t buttons,
+                             uint32_t rotation,
+                             uint32_t pressure,
                              int modifiers_state);
 
   // Called when the a mouse button, determined by |button|, goes down.
@@ -88,7 +94,9 @@ class FlutterWindow : public KeyboardManager::WindowDelegate,
                              double y,
                              FlutterPointerDeviceKind device_kind,
                              int32_t device_id,
-                             UINT button);
+                             uint64_t buttons,
+                             uint32_t rotation,
+                             uint32_t pressure);
 
   // Called when the a mouse button, determined by |button|, goes from
   // down to up
@@ -96,16 +104,13 @@ class FlutterWindow : public KeyboardManager::WindowDelegate,
                            double y,
                            FlutterPointerDeviceKind device_kind,
                            int32_t device_id,
-                           UINT button);
+                           uint64_t buttons);
 
   // Called when the mouse leaves the window.
   virtual void OnPointerLeave(double x,
                               double y,
                               FlutterPointerDeviceKind device_kind,
                               int32_t device_id);
-
-  // Called when the cursor should be set for the client area.
-  virtual void OnSetCursor();
 
   // |WindowBindingHandlerDelegate|
   virtual void OnText(const std::u16string& text) override;
@@ -162,12 +167,6 @@ class FlutterWindow : public KeyboardManager::WindowDelegate,
   virtual PhysicalWindowBounds GetPhysicalWindowBounds() override;
 
   // |FlutterWindowBindingHandler|
-  virtual void UpdateFlutterCursor(const std::string& cursor_name) override;
-
-  // |FlutterWindowBindingHandler|
-  virtual void SetFlutterCursor(HCURSOR cursor) override;
-
-  // |FlutterWindowBindingHandler|
   virtual bool OnBitmapSurfaceCleared() override;
 
   // |FlutterWindowBindingHandler|
@@ -178,6 +177,9 @@ class FlutterWindow : public KeyboardManager::WindowDelegate,
   // |FlutterWindowBindingHandler|
   virtual PointerLocation GetPrimaryPointerLocation() override;
 
+  // [FlutterWindowBindingHandler]
+  virtual FlutterEngineDisplayId GetDisplayId() override;
+
   // Called when a theme change message is issued.
   virtual void OnThemeChange();
 
@@ -187,11 +189,18 @@ class FlutterWindow : public KeyboardManager::WindowDelegate,
   // |WindowBindingHandler|
   virtual ui::AXPlatformNodeWin* GetAlert() override;
 
+  // [WindowBindingHandler]
+  virtual bool Focus() override;
+
   // Called to obtain a pointer to the fragment root delegate.
   virtual ui::AXFragmentRootDelegateWin* GetAxFragmentRootDelegate();
 
   // Called on a resize or focus event.
   virtual void OnWindowStateEvent(WindowStateEvent event);
+
+  // Enables or disables gesture polling. Called on the platform thread by its
+  // interaction event handler.
+  void SetDirectManipulationNeedsUpdate(bool needs_update);
 
  protected:
   // Base constructor for mocks.
@@ -298,6 +307,9 @@ class FlutterWindow : public KeyboardManager::WindowDelegate,
   // Timer identifier for DirectManipulation gesture polling.
   static const int kDirectManipulationTimer = 1;
 
+  // Also guards against WM_TIMER messages queued before KillTimer was called.
+  bool direct_manipulation_timer_running_ = false;
+
   // Release OS resources associated with the window.
   void Destroy();
 
@@ -322,12 +334,19 @@ class FlutterWindow : public KeyboardManager::WindowDelegate,
   // Once set, they are not reset to nullptr.
   void CreateAxFragmentRoot();
 
+  // Returns true if the next WM_IME_COMPOSITION message queued for this window
+  // carries a result string (GCS_RESULTSTR).
+  bool HasQueuedImeResult();
+
+  // Begins an IME composition.
+  void BeginImeComposition();
+
+  // Ends the current IME composition.
+  void EndImeComposition();
+
   // A pointer to a FlutterWindowsView that can be used to update engine
   // windowing and input state.
   WindowBindingHandlerDelegate* binding_handler_delegate_ = nullptr;
-
-  // The last cursor set by Flutter. Defaults to the arrow cursor.
-  HCURSOR current_cursor_;
 
   // The cursor rect set by Flutter.
   RECT cursor_rect_;
@@ -358,12 +377,27 @@ class FlutterWindow : public KeyboardManager::WindowDelegate,
   // message.
   int keycode_for_char_message_ = 0;
 
+  // True while an IME composition is in progress.
+  bool ime_composing_ = false;
+
+  // True if the composition in progress was begun by a WM_IME_COMPOSITION
+  // message that arrived without WM_IME_STARTCOMPOSITION.
+  bool ime_composing_implicitly_ = false;
+
+  // True if WM_IME_ENDCOMPOSITION arrived while the WM_IME_COMPOSITION message
+  // carrying the result string was still queued. The composition ends once
+  // that message has been processed.
+  bool ime_end_composition_deferred_ = false;
+
   // Keeps track of the last mouse coordinates by a WM_MOUSEMOVE message.
   double mouse_x_ = 0;
   double mouse_y_ = 0;
 
   // Generates touch point IDs for touch events.
   SequentialIdGenerator touch_id_generator_;
+
+  // Provides access to the list of available displays.
+  std::shared_ptr<DisplayManagerWin32> display_manager_;
 
   // Abstracts Windows APIs that may not be available on all supported versions
   // of Windows.

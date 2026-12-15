@@ -33,11 +33,8 @@ void main() {
         mockCmakeProject = FakeCmakeProject(managedCmakeFile);
       });
 
-      testWithoutContext('skipped if files are missing', () async {
-        final CmakeCustomCommandMigration cmakeProjectMigration = CmakeCustomCommandMigration(
-          mockCmakeProject,
-          testLogger,
-        );
+      test('skipped if files are missing', () async {
+        final cmakeProjectMigration = CmakeCustomCommandMigration(mockCmakeProject, testLogger);
         await cmakeProjectMigration.migrate();
         expect(managedCmakeFile.existsSync(), isFalse);
 
@@ -48,15 +45,12 @@ void main() {
         expect(testLogger.statusText, isEmpty);
       });
 
-      testWithoutContext('skipped if nothing to migrate', () async {
-        const String contents = 'Nothing to migrate';
+      test('skipped if nothing to migrate', () async {
+        const contents = 'Nothing to migrate';
         managedCmakeFile.writeAsStringSync(contents);
         final DateTime projectLastModified = managedCmakeFile.lastModifiedSync();
 
-        final CmakeCustomCommandMigration cmakeProjectMigration = CmakeCustomCommandMigration(
-          mockCmakeProject,
-          testLogger,
-        );
+        final cmakeProjectMigration = CmakeCustomCommandMigration(mockCmakeProject, testLogger);
         await cmakeProjectMigration.migrate();
 
         expect(managedCmakeFile.lastModifiedSync(), projectLastModified);
@@ -65,8 +59,8 @@ void main() {
         expect(testLogger.statusText, isEmpty);
       });
 
-      testWithoutContext('skipped if already migrated', () async {
-        const String contents = r'''
+      test('skipped if already migrated', () async {
+        const contents = r'''
 add_custom_command(
   OUTPUT ${FLUTTER_LIBRARY} ${FLUTTER_LIBRARY_HEADERS}
     ${CMAKE_CURRENT_BINARY_DIR}/_phony_
@@ -80,10 +74,7 @@ add_custom_command(
         managedCmakeFile.writeAsStringSync(contents);
         final DateTime projectLastModified = managedCmakeFile.lastModifiedSync();
 
-        final CmakeCustomCommandMigration cmakeProjectMigration = CmakeCustomCommandMigration(
-          mockCmakeProject,
-          testLogger,
-        );
+        final cmakeProjectMigration = CmakeCustomCommandMigration(mockCmakeProject, testLogger);
         await cmakeProjectMigration.migrate();
 
         expect(managedCmakeFile.lastModifiedSync(), projectLastModified);
@@ -92,7 +83,7 @@ add_custom_command(
         expect(testLogger.statusText, isEmpty);
       });
 
-      testWithoutContext('is migrated to use VERBATIM', () async {
+      test('is migrated to use VERBATIM', () async {
         managedCmakeFile.writeAsStringSync(r'''
 add_custom_command(
   OUTPUT ${FLUTTER_LIBRARY} ${FLUTTER_LIBRARY_HEADERS}
@@ -104,10 +95,7 @@ add_custom_command(
 )
 ''');
 
-        final CmakeCustomCommandMigration cmakeProjectMigration = CmakeCustomCommandMigration(
-          mockCmakeProject,
-          testLogger,
-        );
+        final cmakeProjectMigration = CmakeCustomCommandMigration(mockCmakeProject, testLogger);
         await cmakeProjectMigration.migrate();
 
         expect(managedCmakeFile.readAsStringSync(), r'''
@@ -128,7 +116,7 @@ add_custom_command(
         );
       });
 
-      testWithoutContext('is migrated to use FLUTTER_TARGET_PLATFORM', () async {
+      test('is migrated to use FLUTTER_TARGET_PLATFORM', () async {
         managedCmakeFile.writeAsStringSync(r'''
 add_custom_command(
   OUTPUT ${FLUTTER_LIBRARY} ${FLUTTER_LIBRARY_HEADERS}
@@ -141,10 +129,7 @@ add_custom_command(
 )
 ''');
 
-        final CmakeCustomCommandMigration cmakeProjectMigration = CmakeCustomCommandMigration(
-          mockCmakeProject,
-          testLogger,
-        );
+        final cmakeProjectMigration = CmakeCustomCommandMigration(mockCmakeProject, testLogger);
         await cmakeProjectMigration.migrate();
 
         expect(managedCmakeFile.readAsStringSync(), r'''
@@ -184,8 +169,8 @@ add_custom_command(
         mockCmakeProject = FakeCmakeProject(managedCmakeFile);
       });
 
-      testWithoutContext('skipped if files are missing', () async {
-        final CmakeNativeAssetsMigration cmakeProjectMigration = CmakeNativeAssetsMigration(
+      test('skipped if files are missing', () async {
+        final cmakeProjectMigration = CmakeNativeAssetsMigration(
           mockCmakeProject,
           'linux',
           testLogger,
@@ -200,12 +185,12 @@ add_custom_command(
         expect(testLogger.statusText, isEmpty);
       });
 
-      testWithoutContext('skipped if nothing to migrate', () async {
-        const String contents = 'Nothing to migrate';
+      test('skipped if nothing to migrate', () async {
+        const contents = 'Nothing to migrate';
         managedCmakeFile.writeAsStringSync(contents);
         final DateTime projectLastModified = managedCmakeFile.lastModifiedSync();
 
-        final CmakeNativeAssetsMigration cmakeProjectMigration = CmakeNativeAssetsMigration(
+        final cmakeProjectMigration = CmakeNativeAssetsMigration(
           mockCmakeProject,
           'linux',
           testLogger,
@@ -218,9 +203,9 @@ add_custom_command(
         expect(testLogger.statusText, isEmpty);
       });
 
-      testWithoutContext('skipped if already migrated', () async {
-        const String contents = r'''
-# Copy the native assets provided by the build.dart from all packages.
+      test('skipped if already migrated', () async {
+        const contents = r'''
+# Copy the native assets provided by the hook/build.dart from all packages.
 set(NATIVE_ASSETS_DIR "${PROJECT_BUILD_DIR}native_assets/linux/")
 install(DIRECTORY "${NATIVE_ASSETS_DIR}"
    DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
@@ -229,7 +214,7 @@ install(DIRECTORY "${NATIVE_ASSETS_DIR}"
         managedCmakeFile.writeAsStringSync(contents);
         final DateTime projectLastModified = managedCmakeFile.lastModifiedSync();
 
-        final CmakeNativeAssetsMigration cmakeProjectMigration = CmakeNativeAssetsMigration(
+        final cmakeProjectMigration = CmakeNativeAssetsMigration(
           mockCmakeProject,
           'linux',
           testLogger,
@@ -242,8 +227,8 @@ install(DIRECTORY "${NATIVE_ASSETS_DIR}"
         expect(testLogger.statusText, isEmpty);
       });
 
-      for (final String os in <String>['linux', 'windows']) {
-        testWithoutContext('is migrated to copy native assets', () async {
+      for (final os in <String>['linux', 'windows']) {
+        test('is migrated to copy native assets', () async {
           managedCmakeFile.writeAsStringSync(r'''
 foreach(bundled_library ${PLUGIN_BUNDLED_LIBRARIES})
   install(FILES "${bundled_library}"
@@ -261,7 +246,7 @@ install(DIRECTORY "${PROJECT_BUILD_DIR}/${FLUTTER_ASSET_DIR_NAME}"
   DESTINATION "${INSTALL_BUNDLE_DATA_DIR}" COMPONENT Runtime)
 ''');
 
-          final CmakeNativeAssetsMigration cmakeProjectMigration = CmakeNativeAssetsMigration(
+          final cmakeProjectMigration = CmakeNativeAssetsMigration(
             mockCmakeProject,
             os,
             testLogger,
@@ -275,7 +260,7 @@ foreach(bundled_library \${PLUGIN_BUNDLED_LIBRARIES})
     COMPONENT Runtime)
 endforeach(bundled_library)
 
-# Copy the native assets provided by the build.dart from all packages.
+# Copy the native assets provided by the hook/build.dart from all packages.
 set(NATIVE_ASSETS_DIR "\${PROJECT_BUILD_DIR}native_assets/$os/")
 install(DIRECTORY "\${NATIVE_ASSETS_DIR}"
   DESTINATION "\${INSTALL_BUNDLE_LIB_DIR}"

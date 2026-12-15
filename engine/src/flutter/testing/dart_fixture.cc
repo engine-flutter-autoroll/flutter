@@ -5,7 +5,6 @@
 #include "flutter/testing/dart_fixture.h"
 
 #include <utility>
-#include "flutter/fml/paths.h"
 
 namespace flutter::testing {
 
@@ -30,8 +29,10 @@ DartFixture::DartFixture(std::string kernel_filename,
 Settings DartFixture::CreateSettingsForFixture() {
   Settings settings;
   settings.leak_vm = false;
-  settings.task_observer_add = [](intptr_t, const fml::closure&) {};
-  settings.task_observer_remove = [](intptr_t) {};
+  settings.task_observer_add = [](intptr_t, const fml::closure&) {
+    return fml::TaskQueueId::Invalid();
+  };
+  settings.task_observer_remove = [](fml::TaskQueueId, intptr_t) {};
   settings.isolate_create_callback = [this]() {
     native_resolver_->SetNativeResolverForIsolate();
   };
@@ -52,10 +53,6 @@ void DartFixture::SetSnapshotsAndAssets(Settings& settings) {
   // snapshots will be present in the application AOT dylib.
   if (DartVM::IsRunningPrecompiledCode()) {
     FML_CHECK(PrepareSettingsForAOTWithSymbols(settings, aot_symbols_));
-#if FML_OS_LINUX
-    settings.vmservice_snapshot_library_path.emplace_back(fml::paths::JoinPaths(
-        {GetTestingAssetsPath(), "libvmservice_snapshot.so"}));
-#endif  // FML_OS_LINUX
   } else {
     settings.application_kernels = [this]() -> Mappings {
       std::vector<std::unique_ptr<const fml::Mapping>> kernel_mappings;

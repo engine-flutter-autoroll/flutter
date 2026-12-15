@@ -13,9 +13,11 @@
 #include "flutter/display_list/dl_color.h"
 #include "flutter/display_list/dl_paint.h"
 #include "flutter/display_list/effects/dl_color_filter.h"
+#include "flutter/display_list/geometry/dl_path_builder.h"
 #include "flutter/testing/testing.h"
 #include "impeller/display_list/dl_image_impeller.h"
 #include "impeller/playground/widgets.h"
+#include "impeller/tessellator/path_tessellator.h"
 
 namespace impeller {
 namespace testing {
@@ -46,10 +48,11 @@ TEST_P(AiksTest, RotateColorFilteredPath) {
   paint.setColorFilter(filter);
   paint.setColor(DlColor::kBlack());
 
-  builder.DrawPath(DlPath(arrow_stem), paint);
-  builder.DrawPath(DlPath(arrow_head), paint);
+  builder.DrawPath(arrow_stem.TakePath(), paint);
+  builder.DrawPath(arrow_head.TakePath(), paint);
 
-  ASSERT_TRUE(OpenPlaygroundHere(builder.Build()));
+  auto dl = builder.Build();
+  ASSERT_TRUE(OpenPlaygroundHere(dl));
 }
 
 TEST_P(AiksTest, CanRenderStrokes) {
@@ -129,7 +132,7 @@ TEST_P(AiksTest, CanRenderStrokePathWithCubicLine) {
   path_builder.CubicCurveTo(DlPoint(50, 400), DlPoint(350, 0),
                             DlPoint(400, 200));
 
-  builder.DrawPath(DlPath(path_builder), paint);
+  builder.DrawPath(path_builder.TakePath(), paint);
   ASSERT_TRUE(OpenPlaygroundHere(builder.Build()));
 }
 
@@ -148,7 +151,290 @@ TEST_P(AiksTest, CanRenderQuadraticStrokeWithInstantTurn) {
   path_builder.MoveTo(DlPoint(250, 250));
   path_builder.QuadraticCurveTo(DlPoint(100, 100), DlPoint(250, 250));
 
-  builder.DrawPath(DlPath(path_builder), paint);
+  builder.DrawPath(path_builder.TakePath(), paint);
+
+  ASSERT_TRUE(OpenPlaygroundHere(builder.Build()));
+}
+
+TEST_P(AiksTest, CanRenderFilledConicPaths) {
+  DisplayListBuilder builder;
+  builder.Scale(GetContentScale().x, GetContentScale().y);
+
+  DlPaint paint;
+  paint.setColor(DlColor::kRed());
+  paint.setDrawStyle(DlDrawStyle::kFill);
+
+  DlPaint reference_paint;
+  reference_paint.setColor(DlColor::kGreen());
+  reference_paint.setDrawStyle(DlDrawStyle::kFill);
+
+  DlPathBuilder path_builder;
+  DlPathBuilder reference_builder;
+
+  // weight of 1.0 is just a quadratic bezier
+  path_builder.MoveTo(DlPoint(100, 100));
+  path_builder.ConicCurveTo(DlPoint(150, 150), DlPoint(200, 100), 1.0f);
+  reference_builder.MoveTo(DlPoint(300, 100));
+  reference_builder.QuadraticCurveTo(DlPoint(350, 150), DlPoint(400, 100));
+
+  // weight of sqrt(2)/2 is a circular section
+  path_builder.MoveTo(DlPoint(100, 200));
+  path_builder.ConicCurveTo(DlPoint(150, 250), DlPoint(200, 200), kSqrt2Over2);
+  reference_builder.MoveTo(DlPoint(300, 200));
+  auto magic = DlPathBuilder::kArcApproximationMagic;
+  reference_builder.CubicCurveTo(DlPoint(300, 200) + DlPoint(50, 50) * magic,
+                                 DlPoint(400, 200) + DlPoint(-50, 50) * magic,
+                                 DlPoint(400, 200));
+
+  // weight of .01 is nearly a straight line
+  path_builder.MoveTo(DlPoint(100, 300));
+  path_builder.ConicCurveTo(DlPoint(150, 350), DlPoint(200, 300), 0.01f);
+  reference_builder.MoveTo(DlPoint(300, 300));
+  reference_builder.LineTo(DlPoint(350, 300.5));
+  reference_builder.LineTo(DlPoint(400, 300));
+
+  // weight of 100.0 is nearly a triangle
+  path_builder.MoveTo(DlPoint(100, 400));
+  path_builder.ConicCurveTo(DlPoint(150, 450), DlPoint(200, 400), 100.0f);
+  reference_builder.MoveTo(DlPoint(300, 400));
+  reference_builder.LineTo(DlPoint(350, 450));
+  reference_builder.LineTo(DlPoint(400, 400));
+
+  builder.DrawPath(path_builder.TakePath(), paint);
+  builder.DrawPath(reference_builder.TakePath(), reference_paint);
+
+  ASSERT_TRUE(OpenPlaygroundHere(builder.Build()));
+}
+
+TEST_P(AiksTest, CanRenderStrokedConicPaths) {
+  DisplayListBuilder builder;
+  builder.Scale(GetContentScale().x, GetContentScale().y);
+
+  DlPaint paint;
+  paint.setColor(DlColor::kRed());
+  paint.setStrokeWidth(10);
+  paint.setDrawStyle(DlDrawStyle::kStroke);
+  paint.setStrokeCap(DlStrokeCap::kRound);
+  paint.setStrokeJoin(DlStrokeJoin::kRound);
+
+  DlPaint reference_paint;
+  reference_paint.setColor(DlColor::kGreen());
+  reference_paint.setStrokeWidth(10);
+  reference_paint.setDrawStyle(DlDrawStyle::kStroke);
+  reference_paint.setStrokeCap(DlStrokeCap::kRound);
+  reference_paint.setStrokeJoin(DlStrokeJoin::kRound);
+
+  DlPathBuilder path_builder;
+  DlPathBuilder reference_builder;
+
+  // weight of 1.0 is just a quadratic bezier
+  path_builder.MoveTo(DlPoint(100, 100));
+  path_builder.ConicCurveTo(DlPoint(150, 150), DlPoint(200, 100), 1.0f);
+  reference_builder.MoveTo(DlPoint(300, 100));
+  reference_builder.QuadraticCurveTo(DlPoint(350, 150), DlPoint(400, 100));
+
+  // weight of sqrt(2)/2 is a circular section
+  path_builder.MoveTo(DlPoint(100, 200));
+  path_builder.ConicCurveTo(DlPoint(150, 250), DlPoint(200, 200), kSqrt2Over2);
+  reference_builder.MoveTo(DlPoint(300, 200));
+  auto magic = DlPathBuilder::kArcApproximationMagic;
+  reference_builder.CubicCurveTo(DlPoint(300, 200) + DlPoint(50, 50) * magic,
+                                 DlPoint(400, 200) + DlPoint(-50, 50) * magic,
+                                 DlPoint(400, 200));
+
+  // weight of .0 is a straight line
+  path_builder.MoveTo(DlPoint(100, 300));
+  path_builder.ConicCurveTo(DlPoint(150, 350), DlPoint(200, 300), 0.0f);
+  reference_builder.MoveTo(DlPoint(300, 300));
+  reference_builder.LineTo(DlPoint(400, 300));
+
+  // weight of 100.0 is nearly a triangle
+  path_builder.MoveTo(DlPoint(100, 400));
+  path_builder.ConicCurveTo(DlPoint(150, 450), DlPoint(200, 400), 100.0f);
+  reference_builder.MoveTo(DlPoint(300, 400));
+  reference_builder.LineTo(DlPoint(350, 450));
+  reference_builder.LineTo(DlPoint(400, 400));
+
+  builder.DrawPath(path_builder.TakePath(), paint);
+  builder.DrawPath(reference_builder.TakePath(), reference_paint);
+
+  ASSERT_TRUE(OpenPlaygroundHere(builder.Build()));
+}
+
+namespace {
+using DrawLinesCallback = std::function<void(DisplayListBuilder& builder,
+                                             const DlPaint& paint,
+                                             const Point& p0,
+                                             const Point& p1,
+                                             Scalar width)>;
+
+static void DrawLinesTest(AiksTest* test, const DrawLinesCallback& draw_fn) {
+  Scalar scale = 1.f;
+  Scalar rotation = 0.f;
+  Scalar offset = 0.f;
+  Scalar width_adjustment = 0.f;
+  bool invert_colors = false;
+
+  auto callback = [=]() mutable -> sk_sp<DisplayList> {
+    if (test->IsPlaygroundEnabled()) {
+      ImGui::Begin("Controls", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
+      ImGui::SliderFloat("Scale", &scale, 0, 6);
+      ImGui::SliderFloat("Rotate", &rotation, 0, 90);
+      ImGui::SliderFloat("Offset", &offset, 0, 2);
+      ImGui::SliderFloat("Width Adjustment", &width_adjustment, -1, 2);
+      ImGui::Checkbox("Invert colors", &invert_colors);
+      ImGui::End();
+    }
+
+    DisplayListBuilder builder;
+
+    // Most tests scale the builder with
+    // builder.Scale(GetContentScale().x, GetContentScale().y) in order to
+    // maintain the same visual size on different screens.
+    // These DrawLines tests explicitly don't invoke this scaling, because they
+    // are testing specific line widths relative to a device pixel size.
+
+    builder.DrawPaint(
+        DlPaint(invert_colors ? DlColor(0xffeeeeee) : DlColor(0xff111111)));
+
+    DlPaint paint;
+    paint.setColor(invert_colors ? DlColor::kBlack() : DlColor::kWhite());
+
+    std::vector<Scalar> widths = {0.0f, 0.3f, 1.0f};
+    std::vector<Scalar> angles = {0.0f, 3.0f, 45.0f, 87.0f, 90.0f};
+
+    const Scalar column_spacing = 1024.0f / widths.size();
+    const Scalar row_spacing = 768.0f / angles.size();
+
+    for (size_t col = 0; col < widths.size(); ++col) {
+      Scalar col_x = (col + 0.5f) * column_spacing;
+      Scalar width = std::max(0.0f, widths[col] + width_adjustment);
+      for (size_t row = 0; row < angles.size(); ++row) {
+        Scalar row_y = (row + 0.5f) * row_spacing;
+        builder.Save();
+        builder.Translate(col_x, row_y);
+        builder.Scale(scale, scale);
+        builder.Rotate(angles[row] + rotation);
+
+        // Draw 4 parallel lines centered around y = 0. Each line is spaced 8px
+        // apart (-12, -4, +4, +12), plus a 0.25px increment per line to test
+        // fractional subpixel alignment (0.0, 0.25, 0.5, 0.75).
+        for (int i = 0; i < 4; ++i) {
+          Scalar base_y = i * 8.0f - 12.0f;
+          Scalar subpixel_y = i * 0.25f;
+          Scalar line_y = base_y + subpixel_y + offset;
+          Point p0 = Point(-60.0f, line_y);
+          Point p1 = Point(60.0f, line_y);
+          draw_fn(builder, paint, p0, p1, width);
+        }
+
+        builder.Restore();
+      }
+    }
+
+    return builder.Build();
+  };
+
+  ASSERT_TRUE(test->OpenPlaygroundHere(callback));
+}
+}  // namespace
+
+TEST_P(AiksTest, DrawLinesWithPath) {
+  DrawLinesTest(this, [](DisplayListBuilder& builder, const DlPaint& paint,
+                         Point p0, Point p1, Scalar width) {
+    DlPaint stroke_paint = paint;
+    stroke_paint.setDrawStyle(DlDrawStyle::kStroke);
+    stroke_paint.setStrokeWidth(width);
+    DlPathBuilder path_builder;
+    path_builder.MoveTo(p0);
+    path_builder.LineTo(p1);
+    builder.DrawPath(path_builder.TakePath(), stroke_paint);
+  });
+}
+
+TEST_P(AiksTest, DrawLinesWithDrawLine) {
+  DrawLinesTest(this, [](DisplayListBuilder& builder, const DlPaint& paint,
+                         Point p0, Point p1, Scalar width) {
+    DlPaint stroke_paint = paint;
+    stroke_paint.setDrawStyle(DlDrawStyle::kStroke);
+    stroke_paint.setStrokeWidth(width);
+    builder.DrawLine(p0, p1, stroke_paint);
+  });
+}
+
+TEST_P(AiksTest, DrawLinesWithFilledRects) {
+  DrawLinesTest(this, [](DisplayListBuilder& builder, const DlPaint& paint,
+                         Point p0, Point p1, Scalar width) {
+    DlPaint fill_paint = paint;
+    fill_paint.setDrawStyle(DlDrawStyle::kFill);
+    Scalar length = p0.GetDistance(p1);
+    Point center = {(p0.x + p1.x) * 0.5f, (p0.y + p1.y) * 0.5f};
+    builder.DrawRect(
+        DlRect::MakeEllipseBounds(center, Size(length, width) * 0.5f),
+        fill_paint);
+  });
+}
+
+TEST_P(AiksTest, DrawLinesWithFilledRoundRects) {
+  DrawLinesTest(this, [](DisplayListBuilder& builder, const DlPaint& paint,
+                         Point p0, Point p1, Scalar width) {
+    DlPaint fill_paint = paint;
+    fill_paint.setDrawStyle(DlDrawStyle::kFill);
+    Scalar length = p0.GetDistance(p1);
+    Point center = {(p0.x + p1.x) * 0.5f, (p0.y + p1.y) * 0.5f};
+    builder.DrawRoundRect(
+        DlRoundRect::MakeRectRadius(
+            DlRect::MakeEllipseBounds(center, Size(length, width) * 0.5f),
+            width * 0.5f),
+        fill_paint);
+  });
+}
+
+TEST_P(AiksTest, CanRenderTightConicPath) {
+  DisplayListBuilder builder;
+  builder.Scale(GetContentScale().x, GetContentScale().y);
+
+  DlPaint paint;
+  paint.setColor(DlColor::kRed());
+  paint.setDrawStyle(DlDrawStyle::kFill);
+
+  DlPaint reference_paint;
+  reference_paint.setColor(DlColor::kGreen());
+  reference_paint.setDrawStyle(DlDrawStyle::kFill);
+
+  DlPathBuilder path_builder;
+
+  path_builder.MoveTo(DlPoint(100, 100));
+  path_builder.ConicCurveTo(DlPoint(150, 450), DlPoint(200, 100), 5.0f);
+
+  DlPathBuilder reference_builder;
+  PathTessellator::Conic component{DlPoint(300, 100),  //
+                                   DlPoint(350, 450),  //
+                                   DlPoint(400, 100),  //
+                                   5.0f};
+  reference_builder.MoveTo(component.p1);
+  constexpr int N = 100;
+  for (int i = 1; i < N; i++) {
+    reference_builder.LineTo(component.Solve(static_cast<Scalar>(i) / N));
+  }
+  reference_builder.LineTo(component.p2);
+
+  DlPaint line_paint;
+  line_paint.setColor(DlColor::kYellow());
+  line_paint.setDrawStyle(DlDrawStyle::kStroke);
+  line_paint.setStrokeWidth(1.0f);
+
+  // Draw some lines to provide a spacial reference for the curvature of
+  // the tips of the direct rendering and the manually tessellated versions.
+  builder.DrawLine(DlPoint(145, 100), DlPoint(145, 450), line_paint);
+  builder.DrawLine(DlPoint(155, 100), DlPoint(155, 450), line_paint);
+  builder.DrawLine(DlPoint(345, 100), DlPoint(345, 450), line_paint);
+  builder.DrawLine(DlPoint(355, 100), DlPoint(355, 450), line_paint);
+  builder.DrawLine(DlPoint(100, 392.5f), DlPoint(400, 392.5f), line_paint);
+
+  // Draw the two paths (direct and manually tessellated) on top of the lines.
+  builder.DrawPath(path_builder.TakePath(), paint);
+  builder.DrawPath(reference_builder.TakePath(), reference_paint);
 
   ASSERT_TRUE(OpenPlaygroundHere(builder.Build()));
 }
@@ -165,14 +451,15 @@ TEST_P(AiksTest, CanRenderDifferencePaths) {
       .bottom_left = {25, 50},
       .bottom_right = {50, 25},
   };
-  PathBuilder path_builder;
+  DlPathBuilder path_builder;
   DlRoundRect rrect =
       DlRoundRect::MakeRectRadii(DlRect::MakeXYWH(100, 100, 200, 200), radii);
   // We use the factory method to convert the rrect and circle to a path so
   // that they use the legacy conics for legacy golden output.
-  path_builder.AddPath(DlPath::MakeRoundRect(rrect).GetPath());
-  path_builder.AddPath(DlPath::MakeCircle(DlPoint(200, 200), 50).GetPath());
-  DlPath path(path_builder, DlPathFillType::kOdd);
+  path_builder.AddPath(DlPath::MakeRoundRect(rrect));
+  path_builder.AddPath(DlPath::MakeCircle(DlPoint(200, 200), 50));
+  path_builder.SetFillType(DlPathFillType::kOdd);
+  DlPath path = path_builder.TakePath();
 
   builder.DrawImage(
       DlImageImpeller::Make(CreateTextureForFixture("boston.jpg")),
@@ -203,7 +490,7 @@ TEST_P(AiksTest, CanDrawAnOpenPath) {
   paint.setDrawStyle(DlDrawStyle::kStroke);
   paint.setStrokeWidth(10);
 
-  builder.DrawPath(DlPath(path_builder), paint);
+  builder.DrawPath(path_builder.TakePath(), paint);
 
   ASSERT_TRUE(OpenPlaygroundHere(builder.Build()));
 }
@@ -225,7 +512,7 @@ TEST_P(AiksTest, CanDrawAnOpenPathThatIsntARect) {
   paint.setDrawStyle(DlDrawStyle::kStroke);
   paint.setStrokeWidth(10);
 
-  builder.DrawPath(DlPath(path_builder), paint);
+  builder.DrawPath(path_builder.TakePath(), paint);
 
   ASSERT_TRUE(OpenPlaygroundHere(builder.Build()));
 }
@@ -237,8 +524,8 @@ TEST_P(AiksTest, SolidStrokesRenderCorrectly) {
     static float scale = 3;
     static bool add_circle_clip = true;
 
-    if (AiksTest::ImGuiBegin("Controls", nullptr,
-                             ImGuiWindowFlags_AlwaysAutoResize)) {
+    if (IsPlaygroundEnabled()) {
+      ImGui::Begin("Controls", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
       ImGui::ColorEdit4("Color", reinterpret_cast<float*>(&color));
       ImGui::SliderFloat("Scale", &scale, 0, 6);
       ImGui::Checkbox("Circle clip", &add_circle_clip);
@@ -263,7 +550,7 @@ TEST_P(AiksTest, SolidStrokesRenderCorrectly) {
     path_builder.Close();
     path_builder.MoveTo(DlPoint(60, 20));
     path_builder.QuadraticCurveTo(DlPoint(60, 60), DlPoint(20, 60));
-    DlPath path(path_builder);
+    DlPath path = path_builder.TakePath();
 
     builder.Scale(scale, scale);
 
@@ -417,7 +704,7 @@ TEST_P(AiksTest, CanDrawMultiContourConvexPath) {
       // uses the legacy conics for legacy golden output.
       DlPath circle =
           DlPath::MakeCircle(DlPoint(100 + 50 * i, 100 + 50 * i), 100);
-      path_builder.AddPath(circle.GetPath());
+      path_builder.AddPath(circle);
       path_builder.Close();
     } else {
       path_builder.MoveTo(DlPoint(100.f + 50.f * i - 100, 100.f + 50.f * i));
@@ -427,7 +714,7 @@ TEST_P(AiksTest, CanDrawMultiContourConvexPath) {
       path_builder.Close();
     }
   }
-  DlPath path(path_builder);
+  DlPath path = path_builder.TakePath();
 
   DisplayListBuilder builder;
   DlPaint paint;
@@ -456,7 +743,7 @@ TEST_P(AiksTest, ArcWithZeroSweepAndBlur) {
   DlPathBuilder path_builder;
   path_builder.AddArc(DlRect::MakeXYWH(10, 10, 100, 100),  //
                       DlDegrees(0), DlDegrees(0));
-  builder.DrawPath(DlPath(path_builder), paint);
+  builder.DrawPath(path_builder.TakePath(), paint);
 
   // Check that this empty picture can be created without crashing.
   builder.Build();
@@ -479,8 +766,8 @@ TEST_P(AiksTest, FatStrokeArc) {
   DlScalar start_angle = 0;
   DlScalar end_angle = 90;
   auto callback = [&]() -> sk_sp<DisplayList> {
-    if (AiksTest::ImGuiBegin("Controls", nullptr,
-                             ImGuiWindowFlags_AlwaysAutoResize)) {
+    if (IsPlaygroundEnabled()) {
+      ImGui::Begin("Controls", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
       ImGui::SliderFloat("Stroke Width", &stroke_width, 1, 300);
       ImGui::SliderFloat("Aspect", &aspect, 0.5, 2.0);
       ImGui::SliderFloat("Start Angle", &start_angle, 0, 360);
@@ -527,10 +814,7 @@ TEST_P(AiksTest, CanRenderOverlappingMultiContourPath) {
 
   const Scalar kTriangleHeight = 100;
   DlRoundRect rrect = DlRoundRect::MakeRectRadii(
-      DlRect::MakeXYWH(-kTriangleHeight / 2.0f, -kTriangleHeight / 2.0f,
-                       kTriangleHeight, kTriangleHeight),
-      radii  //
-  );
+      DlRect::MakeCircleBounds({0, 0}, kTriangleHeight * 0.5f), radii);
   // We use the factory method to convert the rrect to a path so that it
   // uses the legacy conics for legacy golden output.
   DlPath rrect_path = DlPath::MakeRoundRect(rrect);
@@ -544,9 +828,9 @@ TEST_P(AiksTest, CanRenderOverlappingMultiContourPath) {
     path_builder.LineTo(DlPoint(-kTriangleHeight / 2.0f, 0));
     path_builder.LineTo(DlPoint(kTriangleHeight / 2.0f, 0));
     path_builder.Close();
-    path_builder.AddPath(rrect_path.GetPath());
+    path_builder.AddPath(rrect_path);
 
-    builder.DrawPath(DlPath(path_builder), paint);
+    builder.DrawPath(path_builder.TakePath(), paint);
   }
   builder.Translate(100, 0);
 
@@ -557,10 +841,165 @@ TEST_P(AiksTest, CanRenderOverlappingMultiContourPath) {
     path_builder.LineTo(DlPoint(0, -10));
     path_builder.LineTo(DlPoint(kTriangleHeight / 2.0f, 0));
     path_builder.Close();
-    path_builder.AddPath(rrect_path.GetPath());
+    path_builder.AddPath(rrect_path);
 
-    builder.DrawPath(DlPath(path_builder), paint);
+    builder.DrawPath(path_builder.TakePath(), paint);
   }
+
+  ASSERT_TRUE(OpenPlaygroundHere(builder.Build()));
+}
+
+TEST_P(AiksTest, TwoContourPathWithSinglePointContour) {
+  DisplayListBuilder builder;
+
+  DlPaint paint;
+  paint.setColor(DlColor::kRed());
+  paint.setDrawStyle(DlDrawStyle::kStroke);
+  paint.setStrokeWidth(15.0);
+  paint.setStrokeCap(DlStrokeCap::kRound);
+
+  DlPathBuilder path_builder;
+  path_builder.MoveTo(DlPoint(100, 100));
+  path_builder.LineTo(DlPoint(150, 150));
+  path_builder.MoveTo(DlPoint(200, 200));
+  path_builder.LineTo(DlPoint(200, 200));
+
+  builder.DrawPath(path_builder.TakePath(), paint);
+
+  ASSERT_TRUE(OpenPlaygroundHere(builder.Build()));
+}
+
+TEST_P(AiksTest, TwoContourPathWithConnectingLines) {
+  DisplayListBuilder builder;
+
+  DlPaint paint;
+  paint.setColor(DlColor::kRed());
+  paint.setDrawStyle(DlDrawStyle::kStroke);
+  paint.setStrokeWidth(15.0);
+
+  builder.Translate(100, 0);
+  for (auto join : std::vector<DlStrokeJoin>{
+           DlStrokeJoin::kMiter, DlStrokeJoin::kRound, DlStrokeJoin::kBevel}) {
+    builder.Translate(0, 100);
+    paint.setStrokeJoin(join);
+
+    DlPathBuilder path_builder;
+    path_builder.MoveTo(DlPoint(0, 0));
+    path_builder.LineTo(DlPoint(50, 50));
+    path_builder.MoveTo(DlPoint(50, 50));
+    path_builder.LineTo(DlPoint(100, 0));
+
+    builder.DrawPath(path_builder.TakePath(), paint);
+  }
+
+  ASSERT_TRUE(OpenPlaygroundHere(builder.Build()));
+}
+
+TEST_P(AiksTest, StrokeCapsAndJoins) {
+  DisplayListBuilder builder;
+  builder.Scale(GetContentScale().x, GetContentScale().y);
+
+  builder.Translate(100, 0);
+
+  builder.Save();
+  for (auto cap : std::vector<DlStrokeCap>{
+           DlStrokeCap::kButt, DlStrokeCap::kRound, DlStrokeCap::kSquare}) {
+    DlPathBuilder path_builder;
+    path_builder.MoveTo({20, 50});
+    path_builder.LineTo({50, 50});
+    path_builder.MoveTo({120, 50});
+    path_builder.LineTo({120, 80});
+    path_builder.MoveTo({180, 50});
+    path_builder.LineTo({180, 50});
+    DlPath path = path_builder.TakePath();
+
+    DlPaint paint;
+    paint.setColor(DlColor::kRed());
+    paint.setDrawStyle(DlDrawStyle::kStroke);
+    paint.setStrokeWidth(20.0f);
+    paint.setStrokeCap(cap);
+    paint.setStrokeJoin(DlStrokeJoin::kBevel);
+
+    builder.DrawPath(path, paint);
+
+    paint.setColor(DlColor::kYellow());
+    paint.setStrokeWidth(1.0f);
+    paint.setStrokeCap(DlStrokeCap::kButt);
+
+    builder.DrawPath(path, paint);
+
+    builder.Translate(250, 0);
+  }
+  builder.Restore();
+
+  builder.Translate(0, 100);
+
+  builder.Save();
+  for (auto join : std::vector<DlStrokeJoin>{
+           DlStrokeJoin::kBevel, DlStrokeJoin::kRound, DlStrokeJoin::kMiter}) {
+    DlPathBuilder path_builder;
+    path_builder.MoveTo({20, 50});  // 0 degree right turn
+    path_builder.LineTo({50, 50});
+    path_builder.LineTo({80, 50});
+    path_builder.MoveTo({20, 150});  // 90 degree right turn
+    path_builder.LineTo({50, 150});
+    path_builder.LineTo({50, 180});
+    path_builder.MoveTo({20, 250});  // 45 degree right turn
+    path_builder.LineTo({50, 250});
+    path_builder.LineTo({70, 270});
+    path_builder.MoveTo({20, 350});  // 135 degree right turn
+    path_builder.LineTo({50, 350});
+    path_builder.LineTo({30, 370});
+    path_builder.MoveTo({20, 450});  // 180 degree right turn
+    path_builder.LineTo({50, 450});
+    path_builder.LineTo({20, 450});
+    path_builder.MoveTo({120, 80});  // 0 degree left turn
+    path_builder.LineTo({150, 80});
+    path_builder.LineTo({180, 80});
+    path_builder.MoveTo({120, 180});  // 90 degree left turn
+    path_builder.LineTo({150, 180});
+    path_builder.LineTo({150, 150});
+    path_builder.MoveTo({120, 280});  // 45 degree left turn
+    path_builder.LineTo({150, 280});
+    path_builder.LineTo({170, 260});
+    path_builder.MoveTo({120, 380});  // 135 degree left turn
+    path_builder.LineTo({150, 380});
+    path_builder.LineTo({130, 360});
+    path_builder.MoveTo({120, 480});  // 180 degree left turn
+    path_builder.LineTo({150, 480});
+    path_builder.LineTo({120, 480});
+    DlPath path = path_builder.TakePath();
+
+    DlPaint paint;
+
+    paint.setColor(DlColor::kRed());
+    paint.setDrawStyle(DlDrawStyle::kStroke);
+    paint.setStrokeWidth(20.0f);
+    paint.setStrokeCap(DlStrokeCap::kSquare);
+    paint.setStrokeJoin(join);
+    builder.DrawPath(path, paint);
+
+    paint.setColor(DlColor::kYellow());
+    paint.setStrokeWidth(1.0f);
+    paint.setStrokeCap(DlStrokeCap::kButt);
+    builder.DrawPath(path, paint);
+
+    builder.Translate(250, 0);
+  }
+  builder.Restore();
+
+  ASSERT_TRUE(OpenPlaygroundHere(builder.Build()));
+}
+
+TEST_P(AiksTest, BlurredCircleWithStrokeWidth) {
+  DisplayListBuilder builder;
+  DlPaint paint;
+  paint.setColor(DlColor::kGreen());
+  paint.setDrawStyle(DlDrawStyle::kStroke);
+  paint.setStrokeWidth(30);
+  paint.setMaskFilter(DlBlurMaskFilter::Make(DlBlurStyle::kNormal, 5));
+
+  builder.DrawCircle(DlPoint(200, 200), 100, paint);
 
   ASSERT_TRUE(OpenPlaygroundHere(builder.Build()));
 }

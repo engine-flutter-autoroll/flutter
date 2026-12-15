@@ -5,330 +5,363 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:ui/src/engine.dart';
 import 'package:ui/ui.dart' as ui;
-
-import '../color_filter.dart';
-import '../display.dart';
-import 'canvaskit_api.dart';
-import 'color_filter.dart';
-import 'image.dart';
-import 'image_filter.dart';
-import 'painting.dart';
-import 'path.dart';
-import 'picture.dart';
-import 'text.dart';
-import 'util.dart';
-import 'vertices.dart';
 
 /// Memoized value for ClipOp.Intersect, so we don't have to hit JS-interop
 /// every time we need it.
 final SkClipOp _clipOpIntersect = canvasKit.ClipOp.Intersect;
 
-/// A Dart wrapper around Skia's [SkCanvas].
+/// The CanvasKit [BackendCanvas]: translates canvas operations into calls on
+/// an [SkCanvas].
+///
+/// This class is stateless apart from the [SkCanvas] it wraps. Validation,
+/// image tracking and paint lifetimes are handled by [EngineCanvas].
 ///
 /// This is intentionally not memory-managing the underlying [SkCanvas]. See
 /// the docs on [SkCanvas], which explain the reason.
-class CkCanvas {
-  CkCanvas(this.skCanvas);
+class CkCanvas implements BackendCanvas {
+  /// Creates a backend canvas that draws into [skCanvas].
+  CkCanvas(SkCanvas skCanvas) : _skCanvas = skCanvas;
 
   // Cubic equation coefficients recommended by Mitchell & Netravali
   // in their paper on cubic interpolation.
   static const double _kMitchellNetravali_B = 1.0 / 3.0;
   static const double _kMitchellNetravali_C = 1.0 / 3.0;
 
-  final SkCanvas skCanvas;
+  final SkCanvas _skCanvas;
 
-  int? get saveCount => skCanvas.getSaveCount().toInt();
-
-  void clear(ui.Color color) {
-    skCanvas.clear(toSharedSkColor1(color));
+  static SkImage _getSkImage(BackendImage image) {
+    if (image is CkImageDelegate) {
+      return image.skImage;
+    }
+    throw ArgumentError('The image being drawn must be a CanvasKit image.');
   }
 
-  void clipPath(CkPath path, bool doAntiAlias) {
-    skCanvas.clipPath(path.skiaObject, _clipOpIntersect, doAntiAlias);
+  @override
+  void save() {
+    _skCanvas.save();
   }
 
-  void clipRRect(ui.RRect rrect, bool doAntiAlias) {
-    skCanvas.clipRRect(toSkRRect(rrect), _clipOpIntersect, doAntiAlias);
-  }
-
-  void clipRect(ui.Rect rect, ui.ClipOp clipOp, bool doAntiAlias) {
-    skCanvas.clipRect(toSkRect(rect), toSkClipOp(clipOp), doAntiAlias);
-  }
-
-  ui.Rect getDeviceClipBounds() {
-    return rectFromSkIRect(skCanvas.getDeviceClipBounds());
-  }
-
-  void drawArc(ui.Rect oval, double startAngle, double sweepAngle, bool useCenter, CkPaint paint) {
-    const double toDegrees = 180 / math.pi;
-
-    final skPaint = paint.toSkPaint();
-    skCanvas.drawArc(
-      toSkRect(oval),
-      startAngle * toDegrees,
-      sweepAngle * toDegrees,
-      useCenter,
-      skPaint,
+  @override
+  void saveLayer(ui.Rect? bounds, BackendPaint paint) {
+    _skCanvas.saveLayer(
+      (paint as CkPaint).skiaObject,
+      bounds == null ? null : toSkRect(bounds),
+      null,
+      0,
+      canvasKit.TileMode.Clamp,
     );
-    skPaint.delete();
   }
 
-  // TODO(flar): CanvasKit does not expose sampling options available on SkCanvas.drawAtlas
-  void drawAtlasRaw(
-    CkPaint paint,
-    CkImage atlas,
-    Float32List rstTransforms,
-    Float32List rects,
-    Uint32List? colors,
-    ui.BlendMode blendMode,
+  @override
+  void saveLayerWithFilter(
+    ui.Rect? bounds,
+    BackendPaint paint,
+    BackendImageFilter backdropFilter,
+    ui.TileMode backdropTileMode,
   ) {
-    final skPaint = paint.toSkPaint(defaultBlurTileMode: ui.TileMode.clamp);
-    skCanvas.drawAtlas(
-      atlas.skImage,
-      rects,
-      rstTransforms,
-      skPaint,
-      toSkBlendMode(blendMode),
-      colors,
-    );
-    skPaint.delete();
-  }
-
-  void drawCircle(ui.Offset c, double radius, CkPaint paint) {
-    final skPaint = paint.toSkPaint();
-    skCanvas.drawCircle(c.dx, c.dy, radius, skPaint);
-    skPaint.delete();
-  }
-
-  void drawColor(ui.Color color, ui.BlendMode blendMode) {
-    skCanvas.drawColorInt(color.value.toDouble(), toSkBlendMode(blendMode));
-  }
-
-  void drawDRRect(ui.RRect outer, ui.RRect inner, CkPaint paint) {
-    final skPaint = paint.toSkPaint();
-    skCanvas.drawDRRect(toSkRRect(outer), toSkRRect(inner), skPaint);
-    skPaint.delete();
-  }
-
-  void drawImage(CkImage image, ui.Offset offset, CkPaint paint) {
-    final ui.FilterQuality filterQuality = paint.filterQuality;
-    final skPaint = paint.toSkPaint(defaultBlurTileMode: ui.TileMode.clamp);
-    if (filterQuality == ui.FilterQuality.high) {
-      skCanvas.drawImageCubic(
-        image.skImage,
-        offset.dx,
-        offset.dy,
-        _kMitchellNetravali_B,
-        _kMitchellNetravali_C,
-        skPaint,
-      );
-    } else {
-      skCanvas.drawImageOptions(
-        image.skImage,
-        offset.dx,
-        offset.dy,
-        toSkFilterMode(filterQuality),
-        toSkMipmapMode(filterQuality),
-        skPaint,
-      );
-    }
-    skPaint.delete();
-  }
-
-  void drawImageRect(CkImage image, ui.Rect src, ui.Rect dst, CkPaint paint) {
-    final ui.FilterQuality filterQuality = paint.filterQuality;
-    final skPaint = paint.toSkPaint(defaultBlurTileMode: ui.TileMode.clamp);
-    if (filterQuality == ui.FilterQuality.high) {
-      skCanvas.drawImageRectCubic(
-        image.skImage,
-        toSkRect(src),
-        toSkRect(dst),
-        _kMitchellNetravali_B,
-        _kMitchellNetravali_C,
-        skPaint,
-      );
-    } else {
-      skCanvas.drawImageRectOptions(
-        image.skImage,
-        toSkRect(src),
-        toSkRect(dst),
-        toSkFilterMode(filterQuality),
-        toSkMipmapMode(filterQuality),
-        skPaint,
-      );
-    }
-    skPaint.delete();
-  }
-
-  void drawImageNine(CkImage image, ui.Rect center, ui.Rect dst, CkPaint paint) {
-    final skPaint = paint.toSkPaint(defaultBlurTileMode: ui.TileMode.clamp);
-    skCanvas.drawImageNine(
-      image.skImage,
-      toSkRect(center),
-      toSkRect(dst),
-      toSkFilterMode(paint.filterQuality),
-      skPaint,
-    );
-    skPaint.delete();
-  }
-
-  void drawLine(ui.Offset p1, ui.Offset p2, CkPaint paint) {
-    final skPaint = paint.toSkPaint();
-    skCanvas.drawLine(p1.dx, p1.dy, p2.dx, p2.dy, skPaint);
-    skPaint.delete();
-  }
-
-  void drawOval(ui.Rect rect, CkPaint paint) {
-    final skPaint = paint.toSkPaint();
-    skCanvas.drawOval(toSkRect(rect), skPaint);
-    skPaint.delete();
-  }
-
-  void drawPaint(CkPaint paint) {
-    final skPaint = paint.toSkPaint();
-    skCanvas.drawPaint(skPaint);
-    skPaint.delete();
-  }
-
-  void drawParagraph(CkParagraph paragraph, ui.Offset offset) {
-    skCanvas.drawParagraph(paragraph.skiaObject, offset.dx, offset.dy);
-  }
-
-  void drawPath(CkPath path, CkPaint paint) {
-    final skPaint = paint.toSkPaint();
-    skCanvas.drawPath(path.skiaObject, skPaint);
-    skPaint.delete();
-  }
-
-  void drawPicture(CkPicture picture) {
-    assert(picture.debugCheckNotDisposed('Failed to draw picture.'));
-    skCanvas.drawPicture(picture.skiaObject);
-  }
-
-  void drawPoints(CkPaint paint, ui.PointMode pointMode, Float32List points) {
-    final skPaint = paint.toSkPaint();
-    skCanvas.drawPoints(toSkPointMode(pointMode), points, skPaint);
-    skPaint.delete();
-  }
-
-  void drawRRect(ui.RRect rrect, CkPaint paint) {
-    final skPaint = paint.toSkPaint();
-    skCanvas.drawRRect(toSkRRect(rrect), skPaint);
-    skPaint.delete();
-  }
-
-  void drawRect(ui.Rect rect, CkPaint paint) {
-    final skPaint = paint.toSkPaint();
-    skCanvas.drawRect(toSkRect(rect), skPaint);
-    skPaint.delete();
-  }
-
-  void drawShadow(CkPath path, ui.Color color, double elevation, bool transparentOccluder) {
-    drawSkShadow(
-      skCanvas,
-      path,
-      color,
-      elevation,
-      transparentOccluder,
-      EngineFlutterDisplay.instance.devicePixelRatio,
+    _skCanvas.saveLayer(
+      (paint as CkPaint).skiaObject,
+      bounds == null ? null : toSkRect(bounds),
+      (backdropFilter as CkImageFilter).nativeFilter,
+      0,
+      toSkTileMode(backdropTileMode),
     );
   }
 
-  void drawVertices(CkVertices vertices, ui.BlendMode blendMode, CkPaint paint) {
-    if (vertices.hasNoPoints) {
-      return;
-    }
-    final skPaint = paint.toSkPaint();
-    skCanvas.drawVertices(vertices.skiaObject, toSkBlendMode(blendMode), skPaint);
-    skPaint.delete();
-  }
-
+  @override
   void restore() {
-    skCanvas.restore();
+    _skCanvas.restore();
   }
 
+  @override
   void restoreToCount(int count) {
-    skCanvas.restoreToCount(count.toDouble());
+    _skCanvas.restoreToCount(count.toDouble());
   }
 
-  void rotate(double radians) {
-    skCanvas.rotate(radians * 180.0 / math.pi, 0.0, 0.0);
+  @override
+  int getSaveCount() {
+    return _skCanvas.getSaveCount().toInt();
   }
 
-  int save() {
-    return skCanvas.save().toInt();
-  }
-
-  void saveLayer(ui.Rect bounds, CkPaint? paint) {
-    final skPaint = paint?.toSkPaint();
-    skCanvas.saveLayer(skPaint, toSkRect(bounds), null, null, canvasKit.TileMode.Clamp);
-    skPaint?.delete();
-  }
-
-  void saveLayerWithoutBounds(CkPaint? paint) {
-    final skPaint = paint?.toSkPaint();
-    skCanvas.saveLayer(skPaint, null, null, null, canvasKit.TileMode.Clamp);
-    skPaint?.delete();
-  }
-
-  void saveLayerWithFilter(ui.Rect bounds, ui.ImageFilter filter, [CkPaint? paint]) {
-    final CkManagedSkImageFilterConvertible convertible;
-    if (filter is ui.ColorFilter) {
-      convertible = createCkColorFilter(filter as EngineColorFilter)!;
-    } else {
-      convertible = filter as CkManagedSkImageFilterConvertible;
-    }
-    // There are 2 ImageFilter objects applied here. The filter in the paint
-    // object is applied to the contents and its default tile mode is decal
-    // (automatically applied by toSkPaint).
-    // The filter supplied as an argument to this function [convertible] will
-    // be applied to the backdrop and its default tile mode will be mirror.
-    // We also pass in the blur tile mode as an argument to saveLayer because
-    // that operation will not adopt the tile mode from the backdrop filter
-    // and instead needs it supplied to the saveLayer call itself as a
-    // separate argument.
-    convertible.withSkImageFilter((SkImageFilter filter) {
-      final skPaint = paint?.toSkPaint(/*ui.TileMode.decal*/);
-      skCanvas.saveLayer(
-        skPaint,
-        toSkRect(bounds),
-        filter,
-        0,
-        toSkTileMode(convertible.backdropTileMode ?? ui.TileMode.mirror),
-      );
-      skPaint?.delete();
-    }, defaultBlurTileMode: ui.TileMode.mirror);
-  }
-
-  void scale(double sx, double sy) {
-    skCanvas.scale(sx, sy);
-  }
-
-  void skew(double sx, double sy) {
-    skCanvas.skew(sx, sy);
-  }
-
-  void transform(Float32List matrix4) {
-    skCanvas.concat(toSkM44FromFloat32(matrix4));
-  }
-
+  @override
   void translate(double dx, double dy) {
-    skCanvas.translate(dx, dy);
+    _skCanvas.translate(dx, dy);
   }
 
-  bool quickReject(ui.Rect rect) {
-    return skCanvas.quickReject(toSkRect(rect));
+  @override
+  void scale(double sx, double sy) {
+    _skCanvas.scale(sx, sy);
   }
 
-  Float32List getLocalToDevice() {
-    final List<dynamic> list = skCanvas.getLocalToDevice();
-    final Float32List matrix4 = Float32List(16);
-    for (int r = 0; r < 4; r++) {
-      for (int c = 0; c < 4; c++) {
+  @override
+  void rotate(double radians) {
+    _skCanvas.rotate(radians * 180.0 / math.pi, 0.0, 0.0);
+  }
+
+  @override
+  void skew(double sx, double sy) {
+    _skCanvas.skew(sx, sy);
+  }
+
+  @override
+  void transform(Float64List matrix4) {
+    _skCanvas.concat(toSkM44FromFloat32(toMatrix32(matrix4)));
+  }
+
+  @override
+  Float64List getTransform() {
+    return toMatrix64(_getLocalToDevice());
+  }
+
+  Float32List _getLocalToDevice() {
+    final List<dynamic> list = _skCanvas.getLocalToDevice();
+    final matrix4 = Float32List(16);
+    for (var r = 0; r < 4; r++) {
+      for (var c = 0; c < 4; c++) {
         matrix4[c * 4 + r] = (list[r * 4 + c] as num).toDouble();
       }
     }
     return matrix4;
+  }
+
+  @override
+  void clipRect(ui.Rect rect, ui.ClipOp clipOp, bool doAntiAlias) {
+    _skCanvas.clipRect(toSkRect(rect), toSkClipOp(clipOp), doAntiAlias);
+  }
+
+  @override
+  void clipRRect(ui.RRect rrect, bool doAntiAlias) {
+    _skCanvas.clipRRect(toSkRRect(rrect), _clipOpIntersect, doAntiAlias);
+  }
+
+  @override
+  void clipPath(BackendPath path, bool doAntiAlias) {
+    _skCanvas.clipPath((path as CkPath).skiaObject, _clipOpIntersect, doAntiAlias);
+  }
+
+  @override
+  ui.Rect getDestinationClipBounds() {
+    return rectFromSkIRect(_skCanvas.getDeviceClipBounds());
+  }
+
+  @override
+  void clear(ui.Color color) {
+    _skCanvas.clear(toSharedSkColor1(color));
+  }
+
+  @override
+  bool quickReject(ui.Rect rect) {
+    return _skCanvas.quickReject(toSkRect(rect));
+  }
+
+  @override
+  void drawColor(ui.Color color, ui.BlendMode blendMode) {
+    _skCanvas.drawColorInt(color.value.toDouble(), toSkBlendMode(blendMode));
+  }
+
+  @override
+  void drawLine(ui.Offset p1, ui.Offset p2, BackendPaint paint) {
+    _skCanvas.drawLine(p1.dx, p1.dy, p2.dx, p2.dy, (paint as CkPaint).skiaObject);
+  }
+
+  @override
+  void drawPaint(BackendPaint paint) {
+    _skCanvas.drawPaint((paint as CkPaint).skiaObject);
+  }
+
+  @override
+  void drawRect(ui.Rect rect, BackendPaint paint) {
+    _skCanvas.drawRect(toSkRect(rect), (paint as CkPaint).skiaObject);
+  }
+
+  @override
+  void drawRRect(ui.RRect rrect, BackendPaint paint) {
+    _skCanvas.drawRRect(toSkRRect(rrect), (paint as CkPaint).skiaObject);
+  }
+
+  @override
+  void drawDRRect(ui.RRect outer, ui.RRect inner, BackendPaint paint) {
+    _skCanvas.drawDRRect(toSkRRect(outer), toSkRRect(inner), (paint as CkPaint).skiaObject);
+  }
+
+  @override
+  void drawOval(ui.Rect rect, BackendPaint paint) {
+    _skCanvas.drawOval(toSkRect(rect), (paint as CkPaint).skiaObject);
+  }
+
+  @override
+  void drawCircle(ui.Offset center, double radius, BackendPaint paint) {
+    _skCanvas.drawCircle(center.dx, center.dy, radius, (paint as CkPaint).skiaObject);
+  }
+
+  @override
+  void drawArc(
+    ui.Rect rect,
+    double startAngle,
+    double sweepAngle,
+    bool useCenter,
+    BackendPaint paint,
+  ) {
+    const double toDegrees = 180 / math.pi;
+    _skCanvas.drawArc(
+      toSkRect(rect),
+      startAngle * toDegrees,
+      sweepAngle * toDegrees,
+      useCenter,
+      (paint as CkPaint).skiaObject,
+    );
+  }
+
+  @override
+  void drawPath(BackendPath path, BackendPaint paint) {
+    _skCanvas.drawPath((path as CkPath).skiaObject, (paint as CkPaint).skiaObject);
+  }
+
+  @override
+  void drawImage(
+    BackendImage image,
+    ui.Offset offset,
+    BackendPaint paint,
+    ui.FilterQuality filterQuality,
+  ) {
+    final SkImage skImage = _getSkImage(image);
+    final SkPaint skPaint = (paint as CkPaint).skiaObject;
+    if (filterQuality == ui.FilterQuality.high) {
+      _skCanvas.drawImageCubic(
+        skImage,
+        offset.dx,
+        offset.dy,
+        _kMitchellNetravali_B,
+        _kMitchellNetravali_C,
+        skPaint,
+      );
+    } else {
+      _skCanvas.drawImageOptions(
+        skImage,
+        offset.dx,
+        offset.dy,
+        toSkFilterMode(filterQuality),
+        toSkMipmapMode(filterQuality),
+        skPaint,
+      );
+    }
+  }
+
+  @override
+  void drawImageRect(
+    BackendImage image,
+    ui.Rect src,
+    ui.Rect dst,
+    BackendPaint paint,
+    ui.FilterQuality filterQuality,
+  ) {
+    final SkImage skImage = _getSkImage(image);
+    final SkPaint skPaint = (paint as CkPaint).skiaObject;
+    if (filterQuality == ui.FilterQuality.high) {
+      _skCanvas.drawImageRectCubic(
+        skImage,
+        toSkRect(src),
+        toSkRect(dst),
+        _kMitchellNetravali_B,
+        _kMitchellNetravali_C,
+        skPaint,
+      );
+    } else {
+      _skCanvas.drawImageRectOptions(
+        skImage,
+        toSkRect(src),
+        toSkRect(dst),
+        toSkFilterMode(filterQuality),
+        toSkMipmapMode(filterQuality),
+        skPaint,
+      );
+    }
+  }
+
+  @override
+  void drawImageNine(
+    BackendImage image,
+    Int32List center,
+    ui.Rect dst,
+    BackendPaint paint,
+    ui.FilterQuality filterQuality,
+  ) {
+    _skCanvas.drawImageNine(
+      _getSkImage(image),
+      center,
+      toSkRect(dst),
+      toSkFilterMode(filterQuality),
+      (paint as CkPaint).skiaObject,
+    );
+  }
+
+  @override
+  void drawPicture(BackendPicture picture) {
+    _skCanvas.drawPicture((picture as CkPicture).skiaObject);
+  }
+
+  @override
+  void drawParagraph(BackendParagraph paragraph, ui.Offset offset) {
+    _skCanvas.drawParagraph((paragraph as CkParagraph).skiaObject, offset.dx, offset.dy);
+  }
+
+  @override
+  void drawPoints(ui.PointMode pointMode, Float32List points, BackendPaint paint) {
+    _skCanvas.drawPoints(toSkPointMode(pointMode), points, (paint as CkPaint).skiaObject);
+  }
+
+  @override
+  void drawVertices(BackendVertices vertices, ui.BlendMode blendMode, BackendPaint paint) {
+    _skCanvas.drawVertices(
+      (vertices as CkVertices).skiaObject,
+      toSkBlendMode(blendMode),
+      (paint as CkPaint).skiaObject,
+    );
+  }
+
+  /// Draws sprites from [atlas].
+  ///
+  /// [cullRect] is ignored, because the CanvasKit API has no such parameter.
+  /// It is only a hint, so ignoring it doesn't change what is drawn.
+  @override
+  void drawAtlas(
+    BackendImage atlas,
+    Float32List rstTransforms,
+    Float32List rects,
+    Uint32List? colors,
+    ui.BlendMode blendMode,
+    ui.Rect? cullRect,
+    BackendPaint paint,
+    ui.FilterQuality filterQuality,
+  ) {
+    _skCanvas.drawAtlas(
+      _getSkImage(atlas),
+      rects,
+      rstTransforms,
+      (paint as CkPaint).skiaObject,
+      toSkBlendMode(blendMode),
+      colors,
+      toSkFilterOptions(filterQuality),
+    );
+  }
+
+  @override
+  void drawShadow(
+    BackendPath path,
+    ui.Color color,
+    double elevation,
+    bool transparentOccluder,
+    double devicePixelRatio,
+  ) {
+    drawSkShadow(
+      _skCanvas,
+      (path as CkPath).skiaObject,
+      color,
+      elevation,
+      transparentOccluder,
+      devicePixelRatio,
+    );
   }
 }

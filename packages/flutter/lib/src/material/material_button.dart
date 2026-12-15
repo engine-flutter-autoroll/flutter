@@ -4,6 +4,8 @@
 
 /// @docImport 'elevated_button.dart';
 /// @docImport 'elevated_button_theme.dart';
+/// @docImport 'filled_button.dart';
+/// @docImport 'filled_button_theme.dart';
 /// @docImport 'icon_button.dart';
 /// @docImport 'outlined_button.dart';
 /// @docImport 'outlined_button_theme.dart';
@@ -11,8 +13,6 @@
 /// @docImport 'text_button_theme.dart';
 /// @docImport 'text_theme.dart';
 library;
-
-import 'dart:ui';
 
 import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
@@ -33,7 +33,8 @@ import 'theme_data.dart';
 ///
 ///  * [TextButton], [TextButtonTheme], [TextButtonThemeData],
 ///  * [ElevatedButton], [ElevatedButtonTheme], [ElevatedButtonThemeData],
-///  * [OutlinedButton], [OutlinedButtonTheme], [OutlinedButtonThemeData]
+///  * [OutlinedButton], [OutlinedButtonTheme], [OutlinedButtonThemeData],
+///  * [FilledButton], [FilledButtonTheme], [FilledButtonThemeData]
 ///
 /// The button's size will expand to fit the child widget, if necessary.
 ///
@@ -124,7 +125,7 @@ class MaterialButton extends StatelessWidget {
 
   /// {@macro flutter.material.RawMaterialButton.mouseCursor}
   ///
-  /// If this property is null, [WidgetStateMouseCursor.clickable] will be used.
+  /// If this property is null, [WidgetStateMouseCursor.adaptiveClickable] will be used.
   final MouseCursor? mouseCursor;
 
   /// Defines the button's base colors, and the defaults for the button's minimum

@@ -3,7 +3,9 @@
 // found in the LICENSE file.
 
 import 'dart:ui' as ui;
+
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -13,9 +15,9 @@ void main() {
   const TextTheme defaultGeometryThemeM3 = Typography.englishLike2021;
 
   test('ThemeDataTween control test', () {
-    final ThemeData light = ThemeData.light();
-    final ThemeData dark = ThemeData.dark();
-    final ThemeDataTween tween = ThemeDataTween(begin: light, end: dark);
+    final light = ThemeData();
+    final dark = ThemeData.dark();
+    final tween = ThemeDataTween(begin: light, end: dark);
     expect(tween.lerp(0.25), equals(ThemeData.lerp(light, dark, 0.25)));
   });
 
@@ -47,12 +49,104 @@ void main() {
     expect(Theme.of(tester.element(find.text('menuItem'))).brightness, equals(Brightness.dark));
   });
 
+  group('Theme.brightnessOf', () {
+    testWidgets('return correct brightness when just media query is given', (
+      WidgetTester tester,
+    ) async {
+      await tester.pumpWidget(
+        const MediaQuery(
+          data: MediaQueryData(platformBrightness: Brightness.dark),
+          child: SizedBox(),
+        ),
+      );
+
+      expect(Theme.brightnessOf(tester.element(find.byType(SizedBox))), equals(Brightness.dark));
+    });
+
+    testWidgets('return correct brightness with overriding theme brightness over media query', (
+      WidgetTester tester,
+    ) async {
+      await tester.pumpWidget(
+        MediaQuery(
+          data: const MediaQueryData(platformBrightness: Brightness.dark),
+          child: Theme(
+            data: ThemeData(brightness: Brightness.light),
+            child: const SizedBox(),
+          ),
+        ),
+      );
+
+      expect(Theme.brightnessOf(tester.element(find.byType(SizedBox))), equals(Brightness.light));
+    });
+
+    testWidgets('returns Brightness.light when no theme or media query is present', (
+      WidgetTester tester,
+    ) async {
+      // Prevent the implicitly added View from adding a MediaQuery
+      await tester.pumpWidget(
+        RawView(view: FakeFlutterView(tester.view, viewId: 77), child: const SizedBox()),
+        wrapWithView: false,
+      );
+
+      expect(Theme.brightnessOf(tester.element(find.byType(SizedBox))), equals(Brightness.light));
+    });
+  });
+
+  group('Theme.maybeBrightnessOf', () {
+    testWidgets('return correct brightness when just media query is given', (
+      WidgetTester tester,
+    ) async {
+      await tester.pumpWidget(
+        const MediaQuery(
+          data: MediaQueryData(platformBrightness: Brightness.dark),
+          child: SizedBox(),
+        ),
+      );
+
+      expect(
+        Theme.maybeBrightnessOf(tester.element(find.byType(SizedBox))),
+        equals(Brightness.dark),
+      );
+    });
+
+    testWidgets('return correct brightness with overriding theme brightness over media query', (
+      WidgetTester tester,
+    ) async {
+      await tester.pumpWidget(
+        MediaQuery(
+          data: const MediaQueryData(platformBrightness: Brightness.dark),
+          child: Theme(
+            data: ThemeData(brightness: Brightness.light),
+            child: const SizedBox(),
+          ),
+        ),
+      );
+
+      expect(
+        Theme.maybeBrightnessOf(tester.element(find.byType(SizedBox))),
+        equals(Brightness.light),
+      );
+    });
+
+    testWidgets('returns null when no theme or media query is present', (
+      WidgetTester tester,
+    ) async {
+      // Prevent the implicitly added View from adding a MediaQuery
+      await tester.pumpWidget(
+        RawView(view: FakeFlutterView(tester.view, viewId: 77), child: const SizedBox()),
+        wrapWithView: false,
+      );
+
+      expect(Theme.maybeBrightnessOf(tester.element(find.byType(SizedBox))), isNull);
+    });
+  });
+
   testWidgets('Theme overrides selection style', (WidgetTester tester) async {
     final Key key = UniqueKey();
-    const Color defaultSelectionColor = Color(0x11111111);
-    const Color defaultCursorColor = Color(0x22222222);
-    const Color themeSelectionColor = Color(0x33333333);
-    const Color themeCursorColor = Color(0x44444444);
+    const defaultSelectionColor = Color(0x11111111);
+    const defaultCursorColor = Color(0x22222222);
+    const themeSelectionColor = Color(0x33333333);
+    const themeCursorColor = Color(0x44444444);
     await tester.pumpWidget(
       MaterialApp(
         theme: ThemeData(brightness: Brightness.dark),
@@ -119,7 +213,7 @@ void main() {
     late BuildContext capturedContextM3;
     await tester.pumpWidget(
       Theme(
-        data: ThemeData(useMaterial3: true),
+        data: ThemeData(),
         child: Builder(
           builder: (BuildContext context) {
             capturedContextM3 = context;
@@ -131,13 +225,29 @@ void main() {
 
     expect(
       Theme.of(capturedContextM3),
-      equals(ThemeData.localize(ThemeData.fallback(useMaterial3: true), defaultGeometryThemeM3)),
+      equals(ThemeData.localize(ThemeData.fallback(), defaultGeometryThemeM3)),
     );
   });
 
+  testWidgets('Fallback theme updates platform when defaultTargetPlatform changes', (
+    WidgetTester tester,
+  ) async {
+    late BuildContext capturedContext;
+    await tester.pumpWidget(
+      Builder(
+        builder: (BuildContext context) {
+          capturedContext = context;
+          return Container();
+        },
+      ),
+    );
+
+    expect(Theme.of(capturedContext).platform, defaultTargetPlatform);
+  }, variant: TargetPlatformVariant.all());
+
   testWidgets('ThemeData.localize memoizes the result', (WidgetTester tester) async {
-    final ThemeData light = ThemeData.light();
-    final ThemeData dark = ThemeData.dark();
+    final light = ThemeData();
+    final dark = ThemeData.dark();
 
     // Same input, same output.
     expect(
@@ -161,14 +271,14 @@ void main() {
   testWidgets('Material2 - ThemeData with null typography uses proper defaults', (
     WidgetTester tester,
   ) async {
-    final ThemeData m2Theme = ThemeData(useMaterial3: false);
+    final m2Theme = ThemeData(useMaterial3: false);
     expect(m2Theme.typography, Typography.material2014());
   });
 
   testWidgets('Material3 - ThemeData with null typography uses proper defaults', (
     WidgetTester tester,
   ) async {
-    final ThemeData m3Theme = ThemeData(useMaterial3: true);
+    final m3Theme = ThemeData();
     expect(m3Theme.typography, Typography.material2021(colorScheme: m3Theme.colorScheme));
   });
 
@@ -271,7 +381,7 @@ void main() {
   });
 
   testWidgets('Dialog inherits shadowed app theme', (WidgetTester tester) async {
-    final GlobalKey<ScaffoldState> scaffoldKey = GlobalKey<ScaffoldState>();
+    final scaffoldKey = GlobalKey<ScaffoldState>();
     await tester.pumpWidget(
       MaterialApp(
         theme: ThemeData(brightness: Brightness.dark),
@@ -305,7 +415,7 @@ void main() {
   });
 
   testWidgets("Scaffold inherits theme's scaffoldBackgroundColor", (WidgetTester tester) async {
-    const Color green = Color(0xFF00FF00);
+    const green = Color(0xFF00FF00);
 
     await tester.pumpWidget(
       MaterialApp(
@@ -378,7 +488,7 @@ void main() {
     WidgetTester tester,
   ) async {
     testBuildCalled = 0;
-    ThemeData themeData = ThemeData(primaryColor: const Color(0xFF000000));
+    var themeData = ThemeData(primaryColor: const Color(0xFF000000));
 
     Widget buildTheme() {
       return Theme(data: themeData, child: const Test());
@@ -408,8 +518,8 @@ void main() {
   testWidgets('Text geometry set in Theme has higher precedence than that of Localizations', (
     WidgetTester tester,
   ) async {
-    const double kMagicFontSize = 4321.0;
-    final ThemeData fallback = ThemeData.fallback();
+    const kMagicFontSize = 4321.0;
+    final fallback = ThemeData.fallback();
     final ThemeData customTheme = fallback.copyWith(
       primaryTextTheme: fallback.primaryTextTheme.copyWith(
         bodyMedium: fallback.primaryTextTheme.bodyMedium!.copyWith(fontSize: kMagicFontSize),
@@ -475,7 +585,7 @@ void main() {
       ];
     }
 
-    for (final TextTheme textTheme in <TextTheme>[theme.textTheme, theme.primaryTextTheme]) {
+    for (final textTheme in <TextTheme>[theme.textTheme, theme.primaryTextTheme]) {
       for (final TextStyle style in extractStyles(
         textTheme,
       ).map<TextStyle>((TextStyle style) => _TextStyleProxy(style))) {
@@ -510,7 +620,7 @@ void main() {
     late ThemeData theme;
     await tester.pumpWidget(
       Theme(
-        data: ThemeData(useMaterial3: true),
+        data: ThemeData(),
         child: Directionality(
           textDirection: TextDirection.ltr,
           child: Builder(
@@ -541,7 +651,7 @@ void main() {
       ];
     }
 
-    for (final TextTheme textTheme in <TextTheme>[theme.textTheme, theme.primaryTextTheme]) {
+    for (final textTheme in <TextTheme>[theme.textTheme, theme.primaryTextTheme]) {
       for (final TextStyle style in extractStyles(
         textTheme,
       ).map<TextStyle>((TextStyle style) => _TextStyleProxy(style))) {
@@ -610,7 +720,7 @@ void main() {
     });
 
     testWidgets('Material3 - Default light theme has defaults', (WidgetTester tester) async {
-      final CupertinoThemeData themeM3 = await testTheme(tester, ThemeData(useMaterial3: true));
+      final CupertinoThemeData themeM3 = await testTheme(tester, ThemeData());
 
       expect(themeM3.brightness, Brightness.light);
       expect(themeM3.primaryColor, const Color(0xff6750a4));
@@ -635,10 +745,7 @@ void main() {
     });
 
     testWidgets('Material3 - Dark theme has defaults', (WidgetTester tester) async {
-      final CupertinoThemeData themeM3 = await testTheme(
-        tester,
-        ThemeData.dark(useMaterial3: true),
-      );
+      final CupertinoThemeData themeM3 = await testTheme(tester, ThemeData.dark());
 
       expect(themeM3.brightness, Brightness.dark);
       expect(themeM3.primaryColor, const Color(0xffd0bcff));
@@ -652,7 +759,7 @@ void main() {
       await testTheme(tester, ThemeData.dark());
       expect(CupertinoTheme.brightnessOf(context!), Brightness.dark);
 
-      await testTheme(tester, ThemeData.light());
+      await testTheme(tester, ThemeData());
       expect(CupertinoTheme.brightnessOf(context!), Brightness.light);
 
       // Overridable by cupertinoOverrideTheme.
@@ -673,6 +780,30 @@ void main() {
         ),
       );
       expect(CupertinoTheme.brightnessOf(context!), Brightness.light);
+    });
+
+    testWidgets('Cupertino widgets correctly get the right text theme in dark mode', (
+      WidgetTester tester,
+    ) async {
+      final GlobalKey textFieldKey = GlobalKey();
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData.dark(),
+          home: Scaffold(body: CupertinoTextField(key: textFieldKey)),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final EditableTextState state = tester.state<EditableTextState>(find.byType(EditableText));
+
+      // Default CupertinoTextStyle color is a CupertinoDynamicColor.
+      final CupertinoThemeData cupertinoThemeData = CupertinoTheme.of(textFieldKey.currentContext!);
+      expect(cupertinoThemeData.textTheme.textStyle.color, isA<CupertinoDynamicColor>());
+      final themeTextStyleColor =
+          cupertinoThemeData.textTheme.textStyle.color! as CupertinoDynamicColor;
+
+      // The value of the textfield's color should resolve to the theme's dark color.
+      expect(state.widget.style.color?.value, equals(themeTextStyleColor.darkColor.value));
     });
 
     testWidgets('Material2 - Can override material theme', (WidgetTester tester) async {
@@ -703,7 +834,6 @@ void main() {
           cupertinoOverrideTheme: const CupertinoThemeData(
             scaffoldBackgroundColor: CupertinoColors.lightBackgroundGray,
           ),
-          useMaterial3: true,
         ),
       );
 
@@ -746,7 +876,6 @@ void main() {
             // The bar colors ignore all things material except brightness.
             barBackgroundColor: CupertinoColors.black,
           ),
-          useMaterial3: true,
         ),
       );
 
@@ -780,7 +909,7 @@ void main() {
     ) async {
       CupertinoThemeData themeM3 = await testTheme(
         tester,
-        ThemeData(useMaterial3: true, colorScheme: const ColorScheme.light(primary: Colors.red)),
+        ThemeData(colorScheme: const ColorScheme.light(primary: Colors.red)),
       );
 
       expect(buildCount, 1);
@@ -788,7 +917,7 @@ void main() {
 
       themeM3 = await testTheme(
         tester,
-        ThemeData(useMaterial3: true, colorScheme: const ColorScheme.light(primary: Colors.orange)),
+        ThemeData(colorScheme: const ColorScheme.light(primary: Colors.orange)),
       );
 
       expect(buildCount, 2);
@@ -912,7 +1041,6 @@ void main() {
         CupertinoThemeData theme = await testTheme(
           tester,
           ThemeData(
-            useMaterial3: true,
             colorScheme: const ColorScheme.light(primary: Colors.purple),
             cupertinoOverrideTheme: const CupertinoThemeData(
               primaryContrastingColor: CupertinoColors.destructiveRed,
@@ -927,7 +1055,6 @@ void main() {
         theme = await testTheme(
           tester,
           ThemeData(
-            useMaterial3: true,
             colorScheme: const ColorScheme.light(primary: Colors.green),
             cupertinoOverrideTheme: const CupertinoThemeData(
               primaryContrastingColor: CupertinoColors.destructiveRed,
@@ -980,7 +1107,6 @@ void main() {
         final CupertinoThemeData originalTheme = await testTheme(
           tester,
           ThemeData(
-            useMaterial3: true,
             colorScheme: const ColorScheme.light(primary: Colors.purple),
             cupertinoOverrideTheme: const CupertinoThemeData(
               primaryContrastingColor: CupertinoColors.activeOrange,
@@ -995,7 +1121,6 @@ void main() {
         final CupertinoThemeData theme = await testTheme(
           tester,
           ThemeData(
-            useMaterial3: true,
             colorScheme: const ColorScheme.light(primary: Colors.blue),
             cupertinoOverrideTheme: copiedTheme,
           ),
@@ -1037,7 +1162,7 @@ void main() {
     ) async {
       final CupertinoThemeData originalTheme = await testTheme(
         tester,
-        ThemeData(useMaterial3: true, colorScheme: const ColorScheme.light(primary: Colors.purple)),
+        ThemeData(colorScheme: const ColorScheme.light(primary: Colors.purple)),
       );
 
       final CupertinoThemeData copiedTheme = originalTheme.copyWith(
@@ -1047,7 +1172,6 @@ void main() {
       final CupertinoThemeData theme = await testTheme(
         tester,
         ThemeData(
-          useMaterial3: true,
           colorScheme: const ColorScheme.light(primary: Colors.blue),
           cupertinoOverrideTheme: copiedTheme,
         ),
@@ -1228,6 +1352,7 @@ class _TextStyleProxy implements TextStyle {
     String? ellipsis,
     int? maxLines,
     ui.TextHeightBehavior? textHeightBehavior,
+    Hyphens? hyphens,
     Locale? locale,
     String? fontFamily,
     double? fontSize,
@@ -1251,4 +1376,12 @@ class _TextStyleProxy implements TextStyle {
   TextStyle merge(TextStyle? other) {
     throw UnimplementedError();
   }
+}
+
+class FakeFlutterView extends TestFlutterView {
+  FakeFlutterView(TestFlutterView view, {required this.viewId})
+    : super(view: view, display: view.display, platformDispatcher: view.platformDispatcher);
+
+  @override
+  final int viewId;
 }

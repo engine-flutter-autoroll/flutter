@@ -4,23 +4,16 @@
 
 #include "impeller/renderer/backend/vulkan/pipeline_library_vk.h"
 
-#include <chrono>
 #include <cstdint>
-#include <optional>
-#include <sstream>
 
 #include "flutter/fml/container.h"
 #include "flutter/fml/trace_event.h"
 #include "impeller/base/promise.h"
-#include "impeller/base/timing.h"
 #include "impeller/base/validation.h"
 #include "impeller/renderer/backend/vulkan/context_vk.h"
 #include "impeller/renderer/backend/vulkan/formats_vk.h"
 #include "impeller/renderer/backend/vulkan/pipeline_vk.h"
 #include "impeller/renderer/backend/vulkan/shader_function_vk.h"
-#include "impeller/renderer/backend/vulkan/vertex_descriptor_vk.h"
-#include "vulkan/vulkan_core.h"
-#include "vulkan/vulkan_enums.hpp"
 
 namespace impeller {
 
@@ -33,7 +26,8 @@ PipelineLibraryVK::PipelineLibraryVK(
       pso_cache_(std::make_shared<PipelineCacheVK>(std::move(caps),
                                                    device_holder,
                                                    std::move(cache_directory))),
-      worker_task_runner_(std::move(worker_task_runner)) {
+      worker_task_runner_(std::move(worker_task_runner)),
+      compile_queue_(PipelineCompileQueueVulkan::Create(worker_task_runner_)) {
   FML_DCHECK(worker_task_runner_);
   if (!pso_cache_->IsValid() || !worker_task_runner_) {
     return;
@@ -50,7 +44,8 @@ bool PipelineLibraryVK::IsValid() const {
 }
 
 std::unique_ptr<ComputePipelineVK> PipelineLibraryVK::CreateComputePipeline(
-    const ComputePipelineDescriptor& desc) {
+    const ComputePipelineDescriptor& desc,
+    PipelineKey pipeline_key) {
   TRACE_EVENT0("flutter", __FUNCTION__);
   vk::ComputePipelineCreateInfo pipeline_info;
 
@@ -67,29 +62,25 @@ std::unique_ptr<ComputePipelineVK> PipelineLibraryVK::CreateComputePipeline(
   if (!strong_device) {
     return nullptr;
   }
-  auto device_properties = strong_device->GetPhysicalDevice().getProperties();
-  auto max_wg_size = device_properties.limits.maxComputeWorkGroupSize;
 
-  // Give all compute shaders a specialization constant entry for the
-  // workgroup/threadgroup size.
-  vk::SpecializationMapEntry specialization_map_entry[1];
-
-  uint32_t workgroup_size_x = max_wg_size[0];
-  specialization_map_entry[0].constantID = 0;
-  specialization_map_entry[0].offset = 0;
-  specialization_map_entry[0].size = sizeof(uint32_t);
-
-  vk::SpecializationInfo specialization_info;
-  specialization_info.mapEntryCount = 1;
-  specialization_info.pMapEntries = &specialization_map_entry[0];
-  specialization_info.dataSize = sizeof(uint32_t);
-  specialization_info.pData = &workgroup_size_x;
+  // The workgroup size is baked into the shader module. Check it against the
+  // device limits here so that an oversized workgroup fails with a clear error
+  // rather than as undefined behavior in the driver.
+  const vk::PhysicalDeviceLimits limits =
+      strong_device->GetPhysicalDevice().getProperties().limits;
+  if (absl::Status status = desc.ValidateWorkgroupSize(
+          {limits.maxComputeWorkGroupSize[0], limits.maxComputeWorkGroupSize[1],
+           limits.maxComputeWorkGroupSize[2]},
+          limits.maxComputeWorkGroupInvocations);
+      !status.ok()) {
+    VALIDATION_LOG << status.message();
+    return nullptr;
+  }
 
   vk::PipelineShaderStageCreateInfo info;
   info.setStage(vk::ShaderStageFlagBits::eCompute);
   info.setPName("main");
   info.setModule(ShaderFunctionVK::Cast(entrypoint.get())->GetModule());
-  info.setPSpecializationInfo(&specialization_info);
   pipeline_info.setStage(info);
 
   //----------------------------------------------------------------------------
@@ -151,20 +142,20 @@ std::unique_ptr<ComputePipelineVK> PipelineLibraryVK::CreateComputePipeline(
       desc,                              //
       std::move(pipeline),               //
       std::move(pipeline_layout.value),  //
-      std::move(descs_layout)            //
-  );
+      std::move(descs_layout),           //
+      pipeline_key);
 }
 
 // |PipelineLibrary|
 PipelineFuture<PipelineDescriptor> PipelineLibraryVK::GetPipeline(
     PipelineDescriptor descriptor,
-    bool async) {
+    bool async,
+    bool threadsafe) {
   Lock lock(pipelines_mutex_);
   if (auto found = pipelines_.find(descriptor); found != pipelines_.end()) {
     return found->second;
   }
 
-  cache_dirty_ = true;
   if (!IsValid()) {
     return {
         descriptor,
@@ -173,30 +164,37 @@ PipelineFuture<PipelineDescriptor> PipelineLibraryVK::GetPipeline(
 
   auto promise = std::make_shared<
       NoExceptionPromise<std::shared_ptr<Pipeline<PipelineDescriptor>>>>();
-  auto pipeline_future =
-      PipelineFuture<PipelineDescriptor>{descriptor, promise->get_future()};
+  auto pipeline_future = PipelineFuture<PipelineDescriptor>{
+      descriptor, promise->get_future(), weak_from_this()};
   pipelines_[descriptor] = pipeline_future;
 
   auto weak_this = weak_from_this();
 
-  auto generation_task = [descriptor, weak_this, promise]() {
+  PipelineKey next_key = pipeline_key_++;
+  auto generation_task = [descriptor, weak_this, promise, next_key]() {
     auto thiz = weak_this.lock();
     if (!thiz) {
       promise->set_value(nullptr);
-      VALIDATION_LOG << "Pipeline library was collected before the pipeline "
-                        "could be created.";
       return;
     }
 
-    promise->set_value(PipelineVK::Create(
+    auto pipeline = PipelineVK::Create(
         descriptor,                                            //
         PipelineLibraryVK::Cast(*thiz).device_holder_.lock(),  //
-        weak_this                                              //
-        ));
+        weak_this,                                             //
+        next_key                                               //
+    );
+    if (pipeline) {
+      // Only mark the cache dirty once the pipeline has been created, as that
+      // is when it is added to the Vulkan pipeline cache.
+      PipelineLibraryVK::Cast(*thiz).cache_dirty_ = true;
+    }
+    promise->set_value(std::move(pipeline));
   };
 
   if (async) {
-    worker_task_runner_->PostTask(generation_task);
+    compile_queue_->PostJobForDescriptor(descriptor,
+                                         std::move(generation_task));
   } else {
     generation_task();
   }
@@ -208,13 +206,12 @@ PipelineFuture<PipelineDescriptor> PipelineLibraryVK::GetPipeline(
 PipelineFuture<ComputePipelineDescriptor> PipelineLibraryVK::GetPipeline(
     ComputePipelineDescriptor descriptor,
     bool async) {
-  Lock lock(compute_pipelines_mutex_);
+  Lock lock(pipelines_mutex_);
   if (auto found = compute_pipelines_.find(descriptor);
       found != compute_pipelines_.end()) {
     return found->second;
   }
 
-  cache_dirty_ = true;
   if (!IsValid()) {
     return {
         descriptor,
@@ -230,7 +227,8 @@ PipelineFuture<ComputePipelineDescriptor> PipelineLibraryVK::GetPipeline(
 
   auto weak_this = weak_from_this();
 
-  auto generation_task = [descriptor, weak_this, promise]() {
+  PipelineKey next_key = pipeline_key_++;
+  auto generation_task = [descriptor, weak_this, promise, next_key]() {
     auto self = weak_this.lock();
     if (!self) {
       promise->set_value(nullptr);
@@ -239,14 +237,17 @@ PipelineFuture<ComputePipelineDescriptor> PipelineLibraryVK::GetPipeline(
       return;
     }
 
-    auto pipeline =
-        PipelineLibraryVK::Cast(*self).CreateComputePipeline(descriptor);
+    auto pipeline = PipelineLibraryVK::Cast(*self).CreateComputePipeline(
+        descriptor, next_key);
     if (!pipeline) {
       promise->set_value(nullptr);
       VALIDATION_LOG << "Could not create pipeline: " << descriptor.GetLabel();
       return;
     }
 
+    // Only mark the cache dirty once the pipeline has been created, as that is
+    // when it is added to the Vulkan pipeline cache.
+    PipelineLibraryVK::Cast(*self).cache_dirty_ = true;
     promise->set_value(std::move(pipeline));
   };
 
@@ -270,23 +271,32 @@ void PipelineLibraryVK::RemovePipelinesWithEntryPoint(
     std::shared_ptr<const ShaderFunction> function) {
   Lock lock(pipelines_mutex_);
 
+  // Skip pipelines without an entry point for the function's stage: render
+  // pipelines have none for the compute stage. Compute pipelines are cached
+  // separately.
   fml::erase_if(pipelines_, [&](auto item) {
-    return item->first.GetEntrypointForStage(function->GetStage())
-        ->IsEqual(*function);
+    const std::shared_ptr<const ShaderFunction> entrypoint =
+        item->first.GetEntrypointForStage(function->GetStage());
+    return entrypoint && entrypoint->IsEqual(*function);
+  });
+  fml::erase_if(compute_pipelines_, [&](auto item) {
+    const std::shared_ptr<const ShaderFunction> entrypoint =
+        item->first.GetStageEntrypoint();
+    return entrypoint && entrypoint->IsEqual(*function);
   });
 }
 
 void PipelineLibraryVK::DidAcquireSurfaceFrame() {
   if (++frames_acquired_ == 50u) {
-    if (cache_dirty_) {
-      cache_dirty_ = false;
-      PersistPipelineCacheToDisk();
-    }
+    PersistPipelineCacheToDisk();
     frames_acquired_ = 0;
   }
 }
 
 void PipelineLibraryVK::PersistPipelineCacheToDisk() {
+  if (!cache_dirty_.exchange(false)) {
+    return;
+  }
   worker_task_runner_->PostTask(
       [weak_cache = decltype(pso_cache_)::weak_type(pso_cache_)]() {
         auto cache = weak_cache.lock();
@@ -304,6 +314,11 @@ const std::shared_ptr<PipelineCacheVK>& PipelineLibraryVK::GetPSOCache() const {
 const std::shared_ptr<fml::ConcurrentTaskRunner>&
 PipelineLibraryVK::GetWorkerTaskRunner() const {
   return worker_task_runner_;
+}
+
+// |PipelineLibrary|
+void PipelineLibraryVK::PerformEagerly(const PipelineDescriptor& descriptor) {
+  compile_queue_->PerformJobEagerly(descriptor);
 }
 
 }  // namespace impeller

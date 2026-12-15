@@ -34,7 +34,7 @@ class RecordingRenderPass : public RenderPass {
   void SetViewport(Viewport viewport) override;
 
   // |RenderPass|
-  void SetScissor(IRect scissor) override;
+  void SetScissor(IRect32 scissor) override;
 
   // |RenderPass|
   void SetInstanceCount(size_t count) override;
@@ -43,7 +43,7 @@ class RecordingRenderPass : public RenderPass {
   bool SetVertexBuffer(VertexBuffer buffer) override;
 
   // |RenderPass|
-  fml::Status Draw() override;
+  absl::Status Draw() override;
 
   bool BindResource(ShaderStage stage,
                     DescriptorType type,

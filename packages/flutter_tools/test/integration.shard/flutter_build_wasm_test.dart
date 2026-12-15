@@ -38,8 +38,9 @@ void main() {
     final Directory appBuildDir = fileSystem.directory(
       fileSystem.path.join(exampleAppDir.path, 'build', 'web'),
     );
-    for (final String filename in const <String>[
+    for (final filename in const <String>[
       'flutter.js',
+      'flutter_bootstrap.js',
       'flutter_service_worker.js',
       'index.html',
       'main.dart.wasm',

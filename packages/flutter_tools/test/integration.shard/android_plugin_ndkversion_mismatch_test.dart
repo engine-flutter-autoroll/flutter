@@ -5,7 +5,6 @@
 import 'package:file_testing/file_testing.dart';
 import 'package:flutter_tools/src/base/file_system.dart';
 import 'package:flutter_tools/src/base/io.dart';
-import 'package:flutter_tools/src/cache.dart';
 
 import '../src/common.dart';
 import 'test_utils.dart';
@@ -14,7 +13,6 @@ void main() {
   late Directory tempDir;
 
   setUp(() {
-    Cache.flutterRoot = getFlutterRoot();
     tempDir = createResolvedTempDirectorySync('flutter_plugin_test.');
   });
 
@@ -40,7 +38,7 @@ void main() {
     final String pluginBuildGradle = pluginGradleFile.readAsStringSync();
 
     // Bump up plugin ndkVersion to 21.4.7075529.
-    final RegExp androidNdkVersionRegExp = RegExp(
+    final androidNdkVersionRegExp = RegExp(
       r'ndkVersion = (\"[0-9\.]+\"|flutter.ndkVersion|android.ndkVersion)',
     );
     final String newPluginGradleFile = pluginBuildGradle.replaceAll(

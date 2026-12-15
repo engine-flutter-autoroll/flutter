@@ -3,12 +3,18 @@
 // found in the LICENSE file.
 
 import 'package:args/args.dart';
+import 'package:flutter_tools_core/flutter_tools_core.dart' show ExtensionAssembleTarget;
 import 'package:meta/meta.dart';
+import 'package:process/process.dart';
 import 'package:unified_analytics/unified_analytics.dart';
 
+import '../android/android_sdk.dart';
 import '../artifacts.dart';
 import '../base/common.dart';
 import '../base/file_system.dart';
+import '../base/logger.dart';
+import '../base/platform.dart';
+import '../base/process.dart';
 import '../build_info.dart';
 import '../build_system/build_system.dart';
 import '../build_system/depfile.dart';
@@ -16,19 +22,22 @@ import '../build_system/targets/android.dart';
 import '../build_system/targets/assets.dart';
 import '../build_system/targets/common.dart';
 import '../build_system/targets/deferred_components.dart';
+import '../build_system/targets/extension.dart';
 import '../build_system/targets/ios.dart';
 import '../build_system/targets/linux.dart';
 import '../build_system/targets/macos.dart';
 import '../build_system/targets/windows.dart';
 import '../cache.dart';
 import '../convert.dart';
-import '../globals.dart' as globals;
+import '../experimental/extension_build_manager.dart';
+import '../macos/xcode.dart';
 import '../project.dart';
-import '../reporting/reporting.dart';
 import '../runner/flutter_command.dart';
+import '../version.dart';
+import '../windows/visual_studio.dart';
 
 /// All currently implemented targets.
-List<Target> _kDefaultTargets = <Target>[
+var _kDefaultTargets = <Target>[
   // Shared targets
   const CopyAssets(),
   const KernelSnapshot(),
@@ -44,13 +53,17 @@ List<Target> _kDefaultTargets = <Target>[
   const DebugUnpackMacOS(),
   const ProfileUnpackMacOS(),
   const ReleaseUnpackMacOS(),
+  const UnpackMacOSVmService(),
   // Linux targets
   const DebugBundleLinuxAssets(TargetPlatform.linux_x64),
   const DebugBundleLinuxAssets(TargetPlatform.linux_arm64),
+  const DebugBundleLinuxAssets(TargetPlatform.linux_riscv64),
   const ProfileBundleLinuxAssets(TargetPlatform.linux_x64),
   const ProfileBundleLinuxAssets(TargetPlatform.linux_arm64),
+  const ProfileBundleLinuxAssets(TargetPlatform.linux_riscv64),
   const ReleaseBundleLinuxAssets(TargetPlatform.linux_x64),
   const ReleaseBundleLinuxAssets(TargetPlatform.linux_arm64),
+  const ReleaseBundleLinuxAssets(TargetPlatform.linux_riscv64),
   const ReleaseAndroidApplication(),
   // This is a one-off rule for bundle and aot compat.
   const CopyFlutterBundle(),
@@ -78,6 +91,7 @@ List<Target> _kDefaultTargets = <Target>[
   const DebugUnpackIOS(),
   const ProfileUnpackIOS(),
   const ReleaseUnpackIOS(),
+  const UnpackIosVmService(),
   // Windows targets
   const UnpackWindows(TargetPlatform.windows_x64),
   const UnpackWindows(TargetPlatform.windows_arm64),
@@ -89,70 +103,100 @@ List<Target> _kDefaultTargets = <Target>[
   const ReleaseBundleWindowsAssets(TargetPlatform.windows_arm64),
 ];
 
+/// Dependencies required by [AssembleCommand].
+abstract interface class AssembleCommandContext
+    implements
+        AndroidSdkLocatorProvider,
+        ArtifactsProvider,
+        BuildSystemProvider,
+        ExtensionBuildManagerProvider,
+        FlutterCommandContext,
+        ProcessManagerProvider,
+        VisualStudioProvider,
+        XcodeProvider {}
+
 /// Assemble provides a low level API to interact with the flutter tool build
 /// system.
-class AssembleCommand extends FlutterCommand {
-  AssembleCommand({bool verboseHelp = false, required BuildSystem buildSystem})
-    : _buildSystem = buildSystem {
-    argParser.addMultiOption(
-      'define',
-      abbr: 'd',
-      valueHelp: 'target=key=value',
-      help: 'Allows passing configuration to a target, as in "--define=target=key=value".',
-    );
-    argParser.addOption(
-      'performance-measurement-file',
-      help: 'Output individual target performance to a JSON file.',
-    );
-    argParser.addMultiOption(
-      'input',
-      abbr: 'i',
-      help:
-          'Allows passing additional inputs with "--input=key=value". Unlike '
-          'defines, additional inputs do not generate a new configuration; instead '
-          'they are treated as dependencies of the targets that use them.',
-    );
-    argParser.addOption(
-      'depfile',
-      help:
-          'A file path where a depfile will be written. '
-          'This contains all build inputs and outputs in a Make-style syntax.',
-    );
-    argParser.addOption(
-      'build-inputs',
-      help:
-          'A file path where a newline-separated '
-          'file containing all inputs used will be written after a build. '
-          'This file is not included as a build input or output. This file is not '
-          'written if the build fails for any reason.',
-    );
-    argParser.addOption(
-      'build-outputs',
-      help:
-          'A file path where a newline-separated '
-          'file containing all outputs created will be written after a build. '
-          'This file is not included as a build input or output. This file is not '
-          'written if the build fails for any reason.',
-    );
-    argParser.addOption(
-      'output',
-      abbr: 'o',
-      help:
-          'A directory where output '
-          'files will be written. Must be either absolute or relative from the '
-          'root of the current Flutter project.',
-    );
-    usesExtraDartFlagOptions(verboseHelp: verboseHelp);
-    usesDartDefineOption();
-    argParser.addOption(
-      'resource-pool-size',
-      help: 'The maximum number of concurrent tasks the build system will run.',
-    );
+class AssembleCommand extends FlutterCommand<AssembleCommandContext> {
+  AssembleCommand({required super.context, super.verboseHelp = false}) {
+    requiresPubspecYaml();
+    argParser.addDescriptors(const <OptionDescriptor<Object?>>[
+      _define,
+      CommonOptions.dartDefines,
+      CommonOptions.dartDefineFromFile,
+      BuildInfoOptions.performanceMeasurementFile,
+      _input,
+      _depfile,
+      _buildInputs,
+      _buildOutputs,
+      _output,
+      BuildInfoOptions.extraFrontEndOptions,
+      BuildInfoOptions.extraGenSnapshotOptions,
+      _resourcePoolSize,
+    ], verboseHelp: verboseHelp);
   }
 
-  final BuildSystem _buildSystem;
+  static const _define = MultiOptionDescriptor(
+    name: 'define',
+    abbr: 'd',
+    valueHelp: 'target=key=value',
+    verboseOnly: true,
+    help:
+        'DEPRECATED. Use "--dart-define" or "-D" instead for consistency.\n'
+        '\n'
+        'Allows passing configuration to a target, as in "--define=target=key=value".',
+  );
 
-  late final FlutterProject _flutterProject = FlutterProject.current();
+  static const _input = MultiOptionDescriptor(
+    name: 'input',
+    abbr: 'i',
+    help:
+        'Allows passing additional inputs with "--input=key=value". Unlike '
+        'defines, additional inputs do not generate a new configuration; instead '
+        'they are treated as dependencies of the targets that use them.',
+  );
+
+  static const _depfile = StringOptionDescriptor(
+    name: 'depfile',
+    help:
+        'A file path where a depfile will be written. '
+        'This contains all build inputs and outputs in a Make-style syntax.',
+  );
+
+  static const _buildInputs = StringOptionDescriptor(
+    name: 'build-inputs',
+    help:
+        'A file path where a newline-separated '
+        'file containing all inputs used will be written after a build. '
+        'This file is not included as a build input or output. This file is not '
+        'written if the build fails for any reason.',
+  );
+
+  static const _buildOutputs = StringOptionDescriptor(
+    name: 'build-outputs',
+    help:
+        'A file path where a newline-separated '
+        'file containing all outputs created will be written after a build. '
+        'This file is not included as a build input or output. This file is not '
+        'written if the build fails for any reason.',
+  );
+
+  static const _output = StringOptionDescriptor(
+    name: 'output',
+    abbr: 'o',
+    help:
+        'A directory where output '
+        'files will be written. Must be either absolute or relative from the '
+        'root of the current Flutter project.',
+  );
+
+  static const _resourcePoolSize = StringOptionDescriptor(
+    name: 'resource-pool-size',
+    help: 'The maximum number of concurrent tasks the build system will run.',
+  );
+
+  @override
+  bool get hidden => !verboseHelp;
 
   @override
   String get description => 'Assemble and build Flutter resources.';
@@ -164,17 +208,11 @@ class AssembleCommand extends FlutterCommand {
   String get category => FlutterCommandCategory.project;
 
   @override
-  Future<CustomDimensions> get usageValues async => CustomDimensions(
-    commandBuildBundleTargetPlatform: _environment.defines[kTargetPlatform],
-    commandBuildBundleIsModule: _flutterProject.isModule,
-  );
-
-  @override
   Future<Event> unifiedAnalyticsUsageValues(String commandPath) async => Event.commandUsageValues(
     workflow: commandPath,
     commandHasTerminal: hasTerminal,
     buildBundleTargetPlatform: _environment.defines[kTargetPlatform],
-    buildBundleIsModule: _flutterProject.isModule,
+    buildBundleIsModule: project.isModule,
   );
 
   @override
@@ -184,8 +222,11 @@ class AssembleCommand extends FlutterCommand {
       return super.requiredArtifacts;
     }
 
-    final TargetPlatform targetPlatform = getTargetPlatformForName(platform);
-    final DevelopmentArtifact? artifact = artifactFromTargetPlatform(targetPlatform);
+    final targetPlatform = TargetPlatform.fromName(platform);
+    final DevelopmentArtifact? artifact = artifactFromTargetPlatform(
+      targetPlatform,
+      context.featureFlags,
+    );
     if (artifact != null) {
       return <DevelopmentArtifact>{artifact};
     }
@@ -193,16 +234,44 @@ class AssembleCommand extends FlutterCommand {
   }
 
   /// The target(s) we are building.
-  List<Target> createTargets() {
+  Future<List<Target>> createTargets() async {
     final ArgResults argumentResults = argResults!;
     if (argumentResults.rest.isEmpty) {
       throwToolExit('missing target name for flutter assemble.');
     }
     final String name = argumentResults.rest.first;
-    final Map<String, Target> targetMap = <String, Target>{
+    final targetMap = <String, Target>{
       for (final Target target in _kDefaultTargets) target.name: target,
     };
-    final List<Target> results = <Target>[
+    if (argumentResults.rest.any((String targetName) => !targetMap.containsKey(targetName))) {
+      final ExtensionBuildManager extensionBuildManager = context.extensionBuildManager;
+      for (final ExtensionAssembleTarget target
+          in await extensionBuildManager.getAssembleTargets()) {
+        final String extensionName = extensionBuildManager.extensionNameForAssembleTarget(
+          target.name,
+        );
+        if (targetMap.containsKey(target.name)) {
+          context.logger.printWarning(
+            'Skipping custom assemble target "${target.name}" from extension "$extensionName" because a target with that name already exists.',
+          );
+          continue;
+        }
+        targetMap[target.name] = ExtensionTarget(
+          assembleTarget: target,
+          buildManager: extensionBuildManager,
+          dependencyResolver: (String dependencyName) {
+            final Target? dependency = targetMap[dependencyName];
+            if (dependency == null) {
+              throwToolExit(
+                'Target "$dependencyName" required by "${target.name}" from extension "$extensionName" not found. It might not be registered.',
+              );
+            }
+            return dependency;
+          },
+        );
+      }
+    }
+    final results = <Target>[
       for (final String targetName in argumentResults.rest)
         if (targetMap.containsKey(targetName)) targetMap[targetName]!,
     ];
@@ -234,41 +303,69 @@ class AssembleCommand extends FlutterCommand {
 
   /// The environmental configuration for a build invocation.
   Environment _createEnvironment() {
-    String? output = stringArg('output');
+    final AssembleCommandContext(
+      :Artifacts artifacts,
+      :Cache cache,
+      :FileSystem fs,
+      :FlutterVersion flutterVersion,
+      :Logger logger,
+      :Platform platform,
+      :ProcessManager processManager,
+      :FlutterProjectFactory projectFactory,
+    ) = context;
+    final FlutterProject project = this.project;
+    String? output = getValue(_output);
     if (output == null) {
       throwToolExit('--output directory is required for assemble.');
     }
     // If path is relative, make it absolute from flutter project.
-    if (globals.fs.path.isRelative(output)) {
-      output = globals.fs.path.join(_flutterProject.directory.path, output);
+    if (fs.path.isRelative(output)) {
+      output = fs.path.join(project.directory.path, output);
     }
-    final Artifacts artifacts = globals.artifacts!;
-    final Environment result = Environment(
-      outputDir: globals.fs.directory(output),
-      buildDir: _flutterProject.directory
-          .childDirectory('.dart_tool')
-          .childDirectory('flutter_build'),
-      projectDir: _flutterProject.directory,
+
+    List<String> decodedDefines;
+    try {
+      decodedDefines = decodeDartDefines({
+        'dart-define': getValue(CommonOptions.dartDefines).join(','),
+      }, 'dart-define');
+    } on FormatException {
+      throwToolExit(
+        'Error parsing assemble command: The -Pdart-defines argument contains non-base64 encoded data. '
+        'Check your build command and try again.',
+      );
+    }
+
+    return Environment(
+      outputDir: fs.directory(output),
+      buildDir: project.directory.childDirectory('.dart_tool').childDirectory('flutter_build'),
+      projectDir: project.directory,
       packageConfigPath: packageConfigPath(),
-      defines: _parseDefines(stringsArg('define')),
-      inputs: _parseDefines(stringsArg('input')),
-      cacheDir: globals.cache.getRoot(),
-      flutterRootDir: globals.fs.directory(Cache.flutterRoot),
+      defines: _parseDefines([...getValue(_define), ...decodedDefines]),
+      inputs: _parseDefines(getValue(_input)),
+      cacheDir: cache.getRoot(),
+      flutterRootDir: fs.directory(cache.flutterRoot),
       artifacts: artifacts,
-      fileSystem: globals.fs,
-      logger: globals.logger,
-      processManager: globals.processManager,
-      analytics: globals.analytics,
-      platform: globals.platform,
-      engineVersion: artifacts.usesLocalArtifacts ? null : globals.flutterVersion.engineRevision,
+      fileSystem: fs,
+      logger: logger,
+      processManager: processManager,
+      analytics: analytics,
+      androidSdkBuilder: () => context.androidSdkLocator.androidSdk,
+      featureFlags: context.featureFlags,
+      platform: platform,
+      projectFactory: projectFactory,
+      visualStudio: context.visualStudio,
+      xcode: context.xcode,
+      engineVersion: artifacts.usesLocalArtifacts ? null : flutterVersion.engineRevision,
       generateDartPluginRegistry: true,
     );
-    return result;
   }
 
   Map<String, String> _parseDefines(List<String> values) {
-    final Map<String, String> results = <String, String>{};
-    for (final String chunk in values) {
+    final results = <String, String>{};
+    for (final chunk in values) {
+      if (chunk.isEmpty) {
+        continue;
+      }
       final int indexEquals = chunk.indexOf('=');
       if (indexEquals == -1) {
         throwToolExit('Improperly formatted define flag: $chunk');
@@ -277,10 +374,9 @@ class AssembleCommand extends FlutterCommand {
       final String value = chunk.substring(indexEquals + 1);
       results[key] = value;
     }
-    final ArgResults argumentResults = argResults!;
-    if (argumentResults.wasParsed(FlutterOptions.kExtraGenSnapshotOptions)) {
-      results[kExtraGenSnapshotOptions] =
-          (argumentResults[FlutterOptions.kExtraGenSnapshotOptions] as List<String>).join(',');
+    if (wasParsed(BuildInfoOptions.extraGenSnapshotOptions)) {
+      results[kExtraGenSnapshotOptions] = getValue(BuildInfoOptions.extraGenSnapshotOptions)
+          .join(',');
     }
 
     final Map<String, Object?> defineConfigJsonMap = extractDartDefineConfigJsonMap();
@@ -290,24 +386,24 @@ class AssembleCommand extends FlutterCommand {
     }
 
     results[kDeferredComponents] = 'false';
-    if (_flutterProject.manifest.deferredComponents != null &&
+    if (project.manifest.deferredComponents != null &&
         isDeferredComponentsTargets() &&
         !isDebug()) {
       results[kDeferredComponents] = 'true';
     }
-    if (argumentResults.wasParsed(FlutterOptions.kExtraFrontEndOptions)) {
-      results[kExtraFrontEndOptions] =
-          (argumentResults[FlutterOptions.kExtraFrontEndOptions] as List<String>).join(',');
+    if (wasParsed(BuildInfoOptions.extraFrontEndOptions)) {
+      results[kExtraFrontEndOptions] = getValue(BuildInfoOptions.extraFrontEndOptions).join(',');
     }
     return results;
   }
 
   @override
   Future<FlutterCommandResult> runCommand() async {
-    final List<Target> targets = createTargets();
-    final List<Target> nonDeferredTargets = <Target>[];
+    final AssembleCommandContext(:FileSystem fs, :Logger logger) = context;
+    final List<Target> targets = await createTargets();
+    final nonDeferredTargets = <Target>[];
     final List<Target> deferredTargets = <AndroidAotDeferredComponentsBundle>[];
-    for (final Target target in targets) {
+    for (final target in targets) {
       if (deferredComponentsTargets.contains(target.name)) {
         deferredTargets.add(target);
       } else {
@@ -315,18 +411,9 @@ class AssembleCommand extends FlutterCommand {
       }
     }
     Target? target;
-    List<String> decodedDefines;
-    try {
-      decodedDefines = decodeDartDefines(_environment.defines, kDartDefines);
-    } on FormatException {
-      throwToolExit(
-        'Error parsing assemble command: your generated configuration may be out of date. '
-        "Try re-running 'flutter build ios' or the appropriate build command.",
-      );
-    }
     if (deferredTargets.isNotEmpty) {
       // Record to analytics that DeferredComponents is being used.
-      globals.analytics.send(
+      analytics.send(
         Event.flutterBuildInfo(
           label: 'assemble-deferred-components',
           buildType: 'android',
@@ -334,8 +421,8 @@ class AssembleCommand extends FlutterCommand {
         ),
       );
     }
-    if (_flutterProject.manifest.deferredComponents != null &&
-        decodedDefines.contains('validate-deferred-components=true') &&
+    if (project.manifest.deferredComponents != null &&
+        _environment.defines['validate-deferred-components'] == 'true' &&
         deferredTargets.isNotEmpty &&
         !isDebug()) {
       // Add deferred components validation target that require loading units.
@@ -349,58 +436,56 @@ class AssembleCommand extends FlutterCommand {
     } else if (targets.isNotEmpty) {
       target = targets.single;
     }
-    final ArgResults argumentResults = argResults!;
-    final BuildResult result = await _buildSystem.build(
+    final BuildResult result = await context.buildSystem.build(
       target!,
       _environment,
       buildSystemConfig: BuildSystemConfig(
-        resourcePoolSize:
-            argumentResults.wasParsed('resource-pool-size')
-                ? int.tryParse(stringArg('resource-pool-size')!)
-                : null,
+        resourcePoolSize: wasParsed(_resourcePoolSize)
+            ? int.tryParse(getValue(_resourcePoolSize)!)
+            : null,
       ),
     );
     if (!result.success) {
       for (final ExceptionMeasurement measurement in result.exceptions.values) {
-        if (measurement.fatal || globals.logger.isVerbose) {
-          globals.printError(
+        if (measurement.fatal || logger.isVerbose) {
+          logger.printError(
             'Target ${measurement.target} failed: ${measurement.exception}',
-            stackTrace: globals.logger.isVerbose ? measurement.stackTrace : null,
+            stackTrace: logger.isVerbose ? measurement.stackTrace : null,
           );
         }
       }
       throwToolExit('');
     }
-    globals.printTrace('build succeeded.');
+    logger.printTrace('build succeeded.');
 
-    if (argumentResults.wasParsed('build-inputs')) {
-      writeListIfChanged(result.inputFiles, stringArg('build-inputs')!);
+    if (wasParsed(_buildInputs)) {
+      writeListIfChanged(result.inputFiles, getValue(_buildInputs)!, fs: fs);
     }
-    if (argumentResults.wasParsed('build-outputs')) {
-      writeListIfChanged(result.outputFiles, stringArg('build-outputs')!);
+    if (wasParsed(_buildOutputs)) {
+      writeListIfChanged(result.outputFiles, getValue(_buildOutputs)!, fs: fs);
     }
-    if (argumentResults.wasParsed('performance-measurement-file')) {
-      final File outFile = globals.fs.file(argumentResults['performance-measurement-file']);
+    if (wasParsed(BuildInfoOptions.performanceMeasurementFile)) {
+      final File outFile = fs.file(getValue(BuildInfoOptions.performanceMeasurementFile));
       writePerformanceData(result.performance.values, outFile);
     }
-    if (argumentResults.wasParsed('depfile')) {
-      final File depfileFile = globals.fs.file(stringArg('depfile'));
-      final Depfile depfile = Depfile(result.inputFiles, result.outputFiles);
-      _environment.depFileService.writeToFile(depfile, globals.fs.file(depfileFile));
+    if (wasParsed(_depfile)) {
+      final File depfileFile = fs.file(getValue(_depfile));
+      final depfile = Depfile(result.inputFiles, result.outputFiles);
+      _environment.depFileService.writeToFile(depfile, depfileFile);
     }
     return FlutterCommandResult.success();
   }
 }
 
 @visibleForTesting
-void writeListIfChanged(List<File> files, String path) {
-  final File file = globals.fs.file(path);
-  final StringBuffer buffer = StringBuffer();
+void writeListIfChanged(List<File> files, String path, {required FileSystem fs}) {
+  final File file = fs.file(path);
+  final buffer = StringBuffer();
   // These files are already sorted.
-  for (final File file in files) {
+  for (final file in files) {
     buffer.writeln(file.path);
   }
-  final String newContents = buffer.toString();
+  final newContents = buffer.toString();
   if (!file.existsSync()) {
     file.writeAsStringSync(newContents);
   }
@@ -413,7 +498,7 @@ void writeListIfChanged(List<File> files, String path) {
 /// Output performance measurement data in [outFile].
 @visibleForTesting
 void writePerformanceData(Iterable<PerformanceMeasurement> measurements, File outFile) {
-  final Map<String, Object> jsonData = <String, Object>{
+  final jsonData = <String, Object>{
     'targets': <Object>[
       for (final PerformanceMeasurement measurement in measurements)
         <String, Object>{

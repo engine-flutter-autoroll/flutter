@@ -13,6 +13,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+
 import '../widgets/clipboard_utils.dart';
 
 void main() {
@@ -69,8 +70,8 @@ void main() {
     currentMode = initialEntryMode;
   });
 
-  const Size wideWindowSize = Size(1920.0, 1080.0);
-  const Size narrowWindowSize = Size(1070.0, 1770.0);
+  const wideWindowSize = Size(1920.0, 1080.0);
+  const narrowWindowSize = Size(1070.0, 1770.0);
 
   Future<void> prepareDatePicker(
     WidgetTester tester,
@@ -156,8 +157,8 @@ void main() {
         await prepareDatePicker(tester, (Future<DateTime?> date) async {}, useMaterial3: true);
       }
 
-      const Size calendarLandscapeDialogSize = Size(496.0, 346.0);
-      const Size calendarPortraitDialogSizeM3 = Size(328.0, 512.0);
+      const calendarLandscapeDialogSize = Size(496.0, 346.0);
+      const calendarPortraitDialogSizeM3 = Size(360.0, 568.0);
 
       // Test landscape layout.
       await showPicker(tester, wideWindowSize);
@@ -177,7 +178,7 @@ void main() {
     });
 
     testWidgets('Default dialog properties', (WidgetTester tester) async {
-      final ThemeData theme = ThemeData(useMaterial3: true);
+      final theme = ThemeData();
       await prepareDatePicker(tester, (Future<DateTime?> date) async {
         final Material dialogMaterial = tester.widget<Material>(
           find.descendant(of: find.byType(Dialog), matching: find.byType(Material)).first,
@@ -376,14 +377,13 @@ void main() {
                   builder: (BuildContext context) {
                     return ElevatedButton(
                       child: const Text('X'),
-                      onPressed:
-                          () => showDatePicker(
-                            context: context,
-                            initialDate: DateTime.now(),
-                            firstDate: DateTime(2018),
-                            lastDate: DateTime(2030),
-                            builder: (BuildContext context, Widget? child) => const SizedBox(),
-                          ),
+                      onPressed: () => showDatePicker(
+                        context: context,
+                        initialDate: DateTime.now(),
+                        firstDate: DateTime(2018),
+                        lastDate: DateTime(2030),
+                        builder: (BuildContext context, Widget? child) => const SizedBox(),
+                      ),
                     );
                   },
                 ),
@@ -415,15 +415,14 @@ void main() {
                   builder: (BuildContext context) {
                     return ElevatedButton(
                       child: const Text('X'),
-                      onPressed:
-                          () => showDatePicker(
-                            context: context,
-                            initialDate: DateTime.now(),
-                            firstDate: DateTime(2018),
-                            lastDate: DateTime(2030),
-                            barrierDismissible: false,
-                            builder: (BuildContext context, Widget? child) => const SizedBox(),
-                          ),
+                      onPressed: () => showDatePicker(
+                        context: context,
+                        initialDate: DateTime.now(),
+                        firstDate: DateTime(2018),
+                        lastDate: DateTime(2030),
+                        barrierDismissible: false,
+                        builder: (BuildContext context, Widget? child) => const SizedBox(),
+                      ),
                     );
                   },
                 ),
@@ -453,14 +452,13 @@ void main() {
                 builder: (BuildContext context) {
                   return ElevatedButton(
                     child: const Text('X'),
-                    onPressed:
-                        () => showDatePicker(
-                          context: context,
-                          initialDate: DateTime.now(),
-                          firstDate: DateTime(2018),
-                          lastDate: DateTime(2030),
-                          builder: (BuildContext context, Widget? child) => const SizedBox(),
-                        ),
+                    onPressed: () => showDatePicker(
+                      context: context,
+                      initialDate: DateTime.now(),
+                      firstDate: DateTime(2018),
+                      lastDate: DateTime(2030),
+                      builder: (BuildContext context, Widget? child) => const SizedBox(),
+                    ),
                   );
                 },
               ),
@@ -485,15 +483,14 @@ void main() {
                 builder: (BuildContext context) {
                   return ElevatedButton(
                     child: const Text('X'),
-                    onPressed:
-                        () => showDatePicker(
-                          context: context,
-                          barrierColor: Colors.pink,
-                          initialDate: DateTime.now(),
-                          firstDate: DateTime(2018),
-                          lastDate: DateTime(2030),
-                          builder: (BuildContext context, Widget? child) => const SizedBox(),
-                        ),
+                    onPressed: () => showDatePicker(
+                      context: context,
+                      barrierColor: Colors.pink,
+                      initialDate: DateTime.now(),
+                      firstDate: DateTime(2018),
+                      lastDate: DateTime(2030),
+                      builder: (BuildContext context, Widget? child) => const SizedBox(),
+                    ),
                   );
                 },
               ),
@@ -517,15 +514,14 @@ void main() {
                 builder: (BuildContext context) {
                   return ElevatedButton(
                     child: const Text('X'),
-                    onPressed:
-                        () => showDatePicker(
-                          context: context,
-                          barrierLabel: 'Custom Label',
-                          initialDate: DateTime.now(),
-                          firstDate: DateTime(2018),
-                          lastDate: DateTime(2030),
-                          builder: (BuildContext context, Widget? child) => const SizedBox(),
-                        ),
+                    onPressed: () => showDatePicker(
+                      context: context,
+                      barrierLabel: 'Custom Label',
+                      initialDate: DateTime.now(),
+                      firstDate: DateTime(2018),
+                      lastDate: DateTime(2030),
+                      builder: (BuildContext context, Widget? child) => const SizedBox(),
+                    ),
                   );
                 },
               ),
@@ -544,8 +540,8 @@ void main() {
     });
 
     testWidgets('uses nested navigator if useRootNavigator is false', (WidgetTester tester) async {
-      final _DatePickerObserver rootObserver = _DatePickerObserver();
-      final _DatePickerObserver nestedObserver = _DatePickerObserver();
+      final rootObserver = _DatePickerObserver();
+      final nestedObserver = _DatePickerObserver();
 
       await tester.pumpWidget(
         MaterialApp(
@@ -584,7 +580,7 @@ void main() {
 
     testWidgets('honors DialogTheme for shape and elevation', (WidgetTester tester) async {
       // Test that the defaults work
-      const DialogTheme datePickerDefaultDialogTheme = DialogTheme(
+      const datePickerDefaultDialogTheme = DialogTheme(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(4.0))),
         elevation: 24,
       );
@@ -619,7 +615,7 @@ void main() {
       expect(defaultDialogMaterial.elevation, datePickerDefaultDialogTheme.elevation);
 
       // Test that it honors ThemeData.dialogTheme settings
-      const DialogThemeData customDialogTheme = DialogThemeData(
+      const customDialogTheme = DialogThemeData(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(40.0))),
         elevation: 50,
       );
@@ -839,14 +835,13 @@ void main() {
       final Finder subHeaderText = find.text('January 2016');
       final Finder cancelButtonText = find.text('Cancel');
       final Finder okButtonText = find.text('OK');
-      const EdgeInsets insetPadding = EdgeInsets.symmetric(horizontal: 16.0, vertical: 24.0);
+      const insetPadding = EdgeInsets.symmetric(horizontal: 16.0, vertical: 24.0);
 
       tester.view.physicalSize = wideWindowSize;
       addTearDown(tester.view.reset);
 
       await tester.pumpWidget(
         MaterialApp(
-          theme: ThemeData(useMaterial3: true),
           home: Material(
             child: DatePickerDialog(
               initialDate: initialDate,
@@ -948,7 +943,6 @@ void main() {
 
       await tester.pumpWidget(
         MaterialApp(
-          theme: ThemeData(useMaterial3: true),
           home: Material(
             child: DatePickerDialog(
               initialDate: initialDate,
@@ -1264,7 +1258,7 @@ void main() {
       today = DateTime(2016, 1, 2);
       await prepareDatePicker(tester, (Future<DateTime?> date) async {
         await tester.pump();
-        const Color todayColor = Color(0xff2196f3); // default primary color
+        const todayColor = Color(0xff2196f3); // default primary color
         expect(
           findDayGridMaterial(tester),
           // The current day should be painted with a circle outline
@@ -1274,7 +1268,7 @@ void main() {
     });
 
     testWidgets('Date picker dayOverlayColor resolves hovered state', (WidgetTester tester) async {
-      final ThemeData theme = ThemeData();
+      final theme = ThemeData();
       await prepareDatePicker(tester, (Future<DateTime?> date) async {}, theme: theme);
 
       final Offset center = tester.getCenter(find.text('30'));
@@ -1295,7 +1289,7 @@ void main() {
 
     testWidgets('Date picker dayOverlayColor resolves focused state', (WidgetTester tester) async {
       FocusManager.instance.highlightStrategy = FocusHighlightStrategy.alwaysTraditional;
-      final ThemeData theme = ThemeData();
+      final theme = ThemeData();
       await prepareDatePicker(tester, (Future<DateTime?> date) async {}, theme: theme);
 
       // Navigate to the grid.
@@ -1320,7 +1314,7 @@ void main() {
     });
 
     testWidgets('Date picker dayOverlayColor resolves pressed state', (WidgetTester tester) async {
-      final ThemeData theme = ThemeData();
+      final theme = ThemeData();
       await prepareDatePicker(tester, (Future<DateTime?> date) async {}, theme: theme);
 
       final Offset center = tester.getCenter(find.text('30'));
@@ -1345,7 +1339,7 @@ void main() {
     testWidgets('Date picker dayOverlayColor resolves selected and hovered state', (
       WidgetTester tester,
     ) async {
-      final ThemeData theme = ThemeData();
+      final theme = ThemeData();
       await prepareDatePicker(tester, (Future<DateTime?> date) async {}, theme: theme);
 
       // Select day 30.
@@ -1374,7 +1368,7 @@ void main() {
       WidgetTester tester,
     ) async {
       FocusManager.instance.highlightStrategy = FocusHighlightStrategy.alwaysTraditional;
-      final ThemeData theme = ThemeData();
+      final theme = ThemeData();
       await prepareDatePicker(tester, (Future<DateTime?> date) async {}, theme: theme);
 
       // Select day 30.
@@ -1403,7 +1397,7 @@ void main() {
     testWidgets('Date picker dayOverlayColor resolves selected and pressed state', (
       WidgetTester tester,
     ) async {
-      final ThemeData theme = ThemeData();
+      final theme = ThemeData();
       await prepareDatePicker(tester, (Future<DateTime?> date) async {}, theme: theme);
 
       // Select day 30.
@@ -1453,9 +1447,9 @@ void main() {
       addTearDown(tester.view.reset);
       tester.view.physicalSize = const Size(400, 800);
       tester.view.devicePixelRatio = 1.0;
-      final List<double> scales = <double>[0.88, 1.0, 2.0];
+      final scales = <double>[0.88, 1.0, 2.0];
 
-      for (final double scale in scales) {
+      for (final scale in scales) {
         await tester.pumpWidget(
           MaterialApp(
             home: MediaQuery(
@@ -1491,8 +1485,9 @@ void main() {
 
     testWidgets('Default InputDecoration', (WidgetTester tester) async {
       await prepareDatePicker(tester, (Future<DateTime?> date) async {
-        final InputDecoration decoration =
-            tester.widget<TextField>(find.byType(TextField)).decoration!;
+        final InputDecoration decoration = tester
+            .widget<TextField>(find.byType(TextField))
+            .decoration!;
         expect(decoration.border, const OutlineInputBorder());
         expect(decoration.filled, false);
         expect(decoration.hintText, 'mm/dd/yyyy');
@@ -1664,6 +1659,31 @@ void main() {
       });
     });
 
+    // Regression test for https://github.com/flutter/flutter/issues/140311.
+    testWidgets('Text field stays visible when orientation is portrait and height is reduced', (
+      WidgetTester tester,
+    ) async {
+      addTearDown(tester.view.reset);
+      tester.view.physicalSize = const Size(720, 1280);
+      tester.view.devicePixelRatio = 1.0;
+      initialEntryMode = DatePickerEntryMode.input;
+
+      // Text field and header are visible by default.
+      await prepareDatePicker(tester, useMaterial3: true, (Future<DateTime?> range) async {
+        expect(find.byType(TextField), findsOneWidget);
+        expect(find.text('Select date'), findsOne);
+      });
+
+      // Simulate the portait mode on a device with a small display when the virtual
+      // keyboard is visible.
+      tester.view.viewInsets = const FakeViewPadding(bottom: 1000);
+      await tester.pumpAndSettle();
+
+      // Text field is visible and header is hidden.
+      expect(find.byType(TextField), findsOneWidget);
+      expect(find.text('Select date'), findsNothing);
+    });
+
     // This is a regression test for https://github.com/flutter/flutter/issues/139120.
     testWidgets('Dialog contents are visible - textScaler 0.88, 1.0, 2.0', (
       WidgetTester tester,
@@ -1671,9 +1691,9 @@ void main() {
       addTearDown(tester.view.reset);
       tester.view.physicalSize = const Size(400, 800);
       tester.view.devicePixelRatio = 1.0;
-      final List<double> scales = <double>[0.88, 1.0, 2.0];
+      final scales = <double>[0.88, 1.0, 2.0];
 
-      for (final double scale in scales) {
+      for (final scale in scales) {
         await tester.pumpWidget(
           MaterialApp(
             home: MediaQuery(
@@ -1715,9 +1735,12 @@ void main() {
           matchesSemantics(
             label: '3, Sunday, January 3, 2016, Today',
             isButton: true,
+            hasEnabledState: true,
             hasTapAction: true,
+            hasSelectedState: true,
             hasFocusAction: true,
             isFocusable: true,
+            isEnabled: true,
           ),
         );
 
@@ -1766,10 +1789,24 @@ void main() {
       semantics.dispose();
     });
 
+    // Regression test for https://github.com/flutter/flutter/issues/158325.
+    testWidgets('Calendar mode respects tap target guidelines in portrait orientation', (
+      WidgetTester tester,
+    ) async {
+      addTearDown(tester.view.reset);
+      tester.view.physicalSize = const Size(400, 800);
+      tester.view.devicePixelRatio = 1.0;
+
+      await prepareDatePicker(tester, useMaterial3: true, (Future<DateTime?> date) async {
+        expect(find.byType(DatePickerDialog), findsOneWidget);
+        await expectLater(tester, meetsGuideline(androidTapTargetGuideline));
+      });
+    });
+
     testWidgets('input mode', (WidgetTester tester) async {
       // Fill the clipboard so that the Paste option is available in the text
       // selection menu.
-      final MockClipboard mockClipboard = MockClipboard();
+      final mockClipboard = MockClipboard();
       tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
         SystemChannels.platform,
         mockClipboard.handleMethodCall,
@@ -1813,6 +1850,7 @@ void main() {
             isEnabled: true,
             hasEnabledState: true,
             isTextField: true,
+            isFocusable: true,
             isFocused: true,
             value: '01/15/2016',
             hasTapAction: true,
@@ -1824,6 +1862,7 @@ void main() {
             hasPasteAction: true,
             hasMoveCursorBackwardByCharacterAction: true,
             hasMoveCursorBackwardByWordAction: true,
+            validationResult: SemanticsValidationResult.valid,
           ),
         );
 
@@ -1872,7 +1911,7 @@ void main() {
 
       final SemanticsNode node = tester.semantics.find(find.byType(DatePickerDialog));
       final SemanticsData semanticsData = node.getSemanticsData();
-      expect(semanticsData.hasFlag(SemanticsFlag.isFocusable), false);
+      expect(semanticsData.flagsCollection.isFocused, Tristate.none);
     });
   });
 
@@ -2066,12 +2105,12 @@ void main() {
     // Regression tests for https://github.com/flutter/flutter/issues/17745
 
     // Common screen size roughly based on a Pixel 1
-    const Size kCommonScreenSizePortrait = Size(1070, 1770);
-    const Size kCommonScreenSizeLandscape = Size(1770, 1070);
+    const kCommonScreenSizePortrait = Size(1070, 1770);
+    const kCommonScreenSizeLandscape = Size(1770, 1070);
 
     // Small screen size based on a LG K130
-    const Size kSmallScreenSizePortrait = Size(320, 521);
-    const Size kSmallScreenSizeLandscape = Size(521, 320);
+    const kSmallScreenSizePortrait = Size(320, 521);
+    const kSmallScreenSizeLandscape = Size(521, 320);
 
     Future<void> showPicker(WidgetTester tester, Size size, [double textScaleFactor = 1.0]) async {
       tester.view.physicalSize = size;
@@ -2341,7 +2380,7 @@ void main() {
   }, skip: isBrowser); // https://github.com/flutter/flutter/issues/33615
 
   testWidgets('Test Callback on Toggle of DatePicker Mode', (WidgetTester tester) async {
-    prepareDatePicker(tester, (Future<DateTime?> date) async {
+    await prepareDatePicker(tester, (Future<DateTime?> date) async {
       await tester.tap(find.byIcon(Icons.edit));
       expect(currentMode, DatePickerEntryMode.input);
       await tester.pumpAndSettle();
@@ -2375,8 +2414,8 @@ void main() {
     // Regression test for https://github.com/flutter/flutter/issues/122056
 
     // Common screen size roughly based on a Pixel 1
-    const Size kCommonScreenSizePortrait = Size(1070, 1770);
-    const Size kCommonScreenSizeLandscape = Size(1770, 1070);
+    const kCommonScreenSizePortrait = Size(1070, 1770);
+    const kCommonScreenSizeLandscape = Size(1770, 1070);
 
     Future<void> showPicker(WidgetTester tester, Size size) async {
       addTearDown(tester.view.reset);
@@ -2415,10 +2454,10 @@ void main() {
           await prepareDatePicker(tester, (Future<DateTime?> date) async {});
         }
 
-        const Size wideWindowSize = Size(1920.0, 1080.0);
-        const Size narrowWindowSize = Size(1070.0, 1770.0);
-        const Size calendarLandscapeDialogSize = Size(496.0, 346.0);
-        const Size calendarPortraitDialogSizeM2 = Size(330.0, 518.0);
+        const wideWindowSize = Size(1920.0, 1080.0);
+        const narrowWindowSize = Size(1070.0, 1770.0);
+        const calendarLandscapeDialogSize = Size(496.0, 346.0);
+        const calendarPortraitDialogSizeM2 = Size(330.0, 518.0);
 
         // Test landscape layout.
         await showPicker(tester, wideWindowSize);
@@ -2438,7 +2477,7 @@ void main() {
       });
 
       testWidgets('Default dialog properties', (WidgetTester tester) async {
-        final ThemeData theme = ThemeData(useMaterial3: false);
+        final theme = ThemeData(useMaterial3: false);
         await prepareDatePicker(tester, (Future<DateTime?> date) async {
           final Material dialogMaterial = tester.widget<Material>(
             find.descendant(of: find.byType(Dialog), matching: find.byType(Material)).first,
@@ -2469,8 +2508,9 @@ void main() {
 
       testWidgets('Default InputDecoration', (WidgetTester tester) async {
         await prepareDatePicker(tester, (Future<DateTime?> date) async {
-          final InputDecoration decoration =
-              tester.widget<TextField>(find.byType(TextField)).decoration!;
+          final InputDecoration decoration = tester
+              .widget<TextField>(find.byType(TextField))
+              .decoration!;
           expect(decoration.border, const UnderlineInputBorder());
           expect(decoration.filled, false);
           expect(decoration.hintText, 'mm/dd/yyyy');
@@ -2481,7 +2521,7 @@ void main() {
     });
 
     testWidgets('Date picker dayOverlayColor resolves hovered state', (WidgetTester tester) async {
-      final ThemeData theme = ThemeData(useMaterial3: false);
+      final theme = ThemeData(useMaterial3: false);
       await prepareDatePicker(tester, (Future<DateTime?> date) async {}, theme: theme);
 
       final Offset center = tester.getCenter(find.text('30'));
@@ -2501,7 +2541,7 @@ void main() {
 
     testWidgets('Date picker dayOverlayColor resolves focused state', (WidgetTester tester) async {
       FocusManager.instance.highlightStrategy = FocusHighlightStrategy.alwaysTraditional;
-      final ThemeData theme = ThemeData(useMaterial3: false);
+      final theme = ThemeData(useMaterial3: false);
       await prepareDatePicker(tester, (Future<DateTime?> date) async {}, theme: theme);
 
       // Navigate to the grid.
@@ -2526,7 +2566,7 @@ void main() {
     });
 
     testWidgets('Date picker dayOverlayColor resolves pressed state', (WidgetTester tester) async {
-      final ThemeData theme = ThemeData(useMaterial3: false);
+      final theme = ThemeData(useMaterial3: false);
       await prepareDatePicker(tester, (Future<DateTime?> date) async {}, theme: theme);
 
       final Offset center = tester.getCenter(find.text('30'));
@@ -2551,7 +2591,7 @@ void main() {
     testWidgets('Date picker dayOverlayColor resolves selected and hovered state', (
       WidgetTester tester,
     ) async {
-      final ThemeData theme = ThemeData(useMaterial3: false);
+      final theme = ThemeData(useMaterial3: false);
       await prepareDatePicker(tester, (Future<DateTime?> date) async {}, theme: theme);
 
       // Select day 30.
@@ -2580,7 +2620,7 @@ void main() {
       WidgetTester tester,
     ) async {
       FocusManager.instance.highlightStrategy = FocusHighlightStrategy.alwaysTraditional;
-      final ThemeData theme = ThemeData(useMaterial3: false);
+      final theme = ThemeData(useMaterial3: false);
       await prepareDatePicker(tester, (Future<DateTime?> date) async {}, theme: theme);
 
       // Select day 30.
@@ -2609,7 +2649,7 @@ void main() {
     testWidgets('Date picker dayOverlayColor resolves selected and pressed state', (
       WidgetTester tester,
     ) async {
-      final ThemeData theme = ThemeData(useMaterial3: false);
+      final theme = ThemeData(useMaterial3: false);
       await prepareDatePicker(tester, (Future<DateTime?> date) async {}, theme: theme);
 
       // Select day 30.
@@ -2635,6 +2675,96 @@ void main() {
       );
       await gesture.up();
     });
+  });
+
+  group('Calendar Delegate', () {
+    testWidgets('Defaults to Gregorian calendar system', (WidgetTester tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Material(
+            child: DatePickerDialog(
+              initialDate: initialDate,
+              firstDate: firstDate,
+              lastDate: lastDate,
+            ),
+          ),
+        ),
+      );
+
+      final DatePickerDialog dialog = tester.widget(find.byType(DatePickerDialog));
+      expect(dialog.calendarDelegate, isA<GregorianCalendarDelegate>());
+    });
+
+    testWidgets('Using custom calendar delegate implementation', (WidgetTester tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Material(
+            child: DatePickerDialog(
+              initialDate: initialDate,
+              firstDate: firstDate,
+              lastDate: lastDate,
+              calendarDelegate: const TestCalendarDelegate(),
+            ),
+          ),
+        ),
+      );
+
+      final DatePickerDialog dialog = tester.widget(find.byType(DatePickerDialog));
+      expect(dialog.calendarDelegate, isA<TestCalendarDelegate>());
+    });
+
+    testWidgets('Displays calendar based on the calendar delegate', (WidgetTester tester) async {
+      Text getLastDayText() {
+        final Finder dayFinder = find.descendant(of: find.byType(Ink), matching: find.byType(Text));
+        return tester.widget(dayFinder.last);
+      }
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Material(
+            child: DatePickerDialog(
+              initialDate: initialDate,
+              firstDate: firstDate,
+              lastDate: lastDate,
+              calendarDelegate: const TestCalendarDelegate(),
+            ),
+          ),
+        ),
+      );
+
+      final Finder nextMonthButton = find.byIcon(Icons.chevron_right);
+
+      Text lastDayText = getLastDayText();
+      expect(find.text('January 2016'), findsOneWidget);
+      expect(lastDayText.data, equals('28'));
+
+      await tester.tap(nextMonthButton);
+      await tester.pumpAndSettle();
+
+      lastDayText = getLastDayText();
+      expect(find.text('February 2016'), findsOneWidget);
+      expect(lastDayText.data, equals('21'));
+
+      await tester.tap(nextMonthButton);
+      await tester.pumpAndSettle();
+
+      lastDayText = getLastDayText();
+      expect(find.text('March 2016'), findsOneWidget);
+      expect(lastDayText.data, equals('28'));
+    });
+  });
+
+  testWidgets('DatePickerDialog renders at zero area', (WidgetTester tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Center(
+          child: SizedBox.shrink(
+            child: DatePickerDialog(firstDate: firstDate, lastDate: lastDate),
+          ),
+        ),
+      ),
+    );
+    expect(tester.getSize(find.byType(DatePickerDialog)).isEmpty, isTrue);
   });
 }
 
@@ -2698,7 +2828,7 @@ class _RestorableDatePickerDialogTestWidgetState
     return DialogRoute<DateTime>(
       context: context,
       builder: (BuildContext context) {
-        final Map<dynamic, dynamic> args = arguments! as Map<dynamic, dynamic>;
+        final args = arguments! as Map<dynamic, dynamic>;
         return DatePickerDialog(
           restorationId: 'date_picker_dialog',
           initialEntryMode: DatePickerEntryMode.values[args['datePickerEntryMode'] as int],
@@ -2714,7 +2844,7 @@ class _RestorableDatePickerDialogTestWidgetState
   Widget build(BuildContext context) {
     final DateTime selectedDateTime = _selectedDate.value;
     // Example: "25/7/1994"
-    final String selectedDateTimeString =
+    final selectedDateTimeString =
         '${selectedDateTime.day}/${selectedDateTime.month}/${selectedDateTime.year}';
     return Scaffold(
       body: Center(
@@ -2751,5 +2881,19 @@ class _DatePickerObserver extends NavigatorObserver {
       datePickerCount--;
     }
     super.didPop(route, previousRoute);
+  }
+}
+
+class TestCalendarDelegate extends GregorianCalendarDelegate {
+  const TestCalendarDelegate();
+
+  @override
+  int getDaysInMonth(int year, int month) {
+    return month.isEven ? 21 : 28;
+  }
+
+  @override
+  int firstDayOffset(int year, int month, MaterialLocalizations localizations) {
+    return 1;
   }
 }

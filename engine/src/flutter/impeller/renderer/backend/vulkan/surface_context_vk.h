@@ -71,6 +71,10 @@ class SurfaceContextVK : public Context,
   std::shared_ptr<const IdleWaiter> GetIdleWaiter() const override;
 
   // |Context|
+  std::shared_ptr<const GpuSubmissionTracker> GetSubmissionTracker()
+      const override;
+
+  // |Context|
   RuntimeStageBackend GetRuntimeStageBackend() const override;
 
   // |Context|
@@ -96,20 +100,31 @@ class SurfaceContextVK : public Context,
   ///        recreated on the next frame.
   void UpdateSurfaceSize(const ISize& size) const;
 
+  /// @brief Can be called when the surface is destroyed to reduce memory usage.
+  void TeardownSwapchain();
+
   // |Context|
   void InitializeCommonlyUsedShadersIfNeeded() const override;
 
   // |Context|
   void DisposeThreadLocalCachedResources() override;
 
+  // |Context|
+  void ClearCachedTransients() override;
+
   const vk::Device& GetDevice() const;
 
   const std::shared_ptr<ContextVK>& GetParent() const;
 
+  // |Context|
   bool EnqueueCommandBuffer(
       std::shared_ptr<CommandBuffer> command_buffer) override;
 
+  // |Context|
   bool FlushCommandBuffers() override;
+
+  // |Context|
+  bool FinishQueue() override;
 
  private:
   std::shared_ptr<ContextVK> parent_;

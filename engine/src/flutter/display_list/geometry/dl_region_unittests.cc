@@ -3,6 +3,8 @@
 // found in the LICENSE file.
 
 #include "flutter/display_list/geometry/dl_region.h"
+
+#include "flutter/display_list/geometry/dl_geometry_conversions.h"
 #include "gtest/gtest.h"
 
 #include "third_party/skia/include/core/SkRegion.h"
@@ -341,6 +343,7 @@ TEST(DisplayListRegion, UnionEmpty) {
     std::vector<DlIRect> expected{
         DlIRect::MakeXYWH(0, 0, 20, 20),
     };
+    EXPECT_EQ(rects, expected);
   }
   {
     DlRegion region1({
@@ -353,6 +356,7 @@ TEST(DisplayListRegion, UnionEmpty) {
     std::vector<DlIRect> expected{
         DlIRect::MakeXYWH(0, 0, 20, 20),
     };
+    EXPECT_EQ(rects, expected);
   }
 }
 

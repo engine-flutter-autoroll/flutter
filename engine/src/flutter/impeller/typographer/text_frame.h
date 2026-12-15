@@ -6,40 +6,48 @@
 #define FLUTTER_IMPELLER_TYPOGRAPHER_TEXT_FRAME_H_
 
 #include <cstdint>
+#include <optional>
+
+#include "flutter/display_list/geometry/dl_path.h"
+#include "impeller/geometry/rational.h"
+#include "impeller/typographer/glyph.h"
 #include "impeller/typographer/glyph_atlas.h"
 #include "impeller/typographer/text_run.h"
+#include "third_party/abseil-cpp/absl/status/statusor.h"
 
 namespace impeller {
+
+using PathCreator = std::function<absl::StatusOr<flutter::DlPath>()>;
 
 //------------------------------------------------------------------------------
 /// @brief      Represents a collection of shaped text runs.
 ///
 ///             This object is typically the entrypoint in the Impeller type
 ///             rendering subsystem.
-///
-/// A text frame should not be reused in multiple places within a single frame,
-/// as internally it is used as a cache for various glyph properties.
 class TextFrame {
  public:
   TextFrame();
 
-  TextFrame(std::vector<TextRun>& runs, Rect bounds, bool has_color);
+  TextFrame(std::vector<TextRun>& runs,
+            Rect bounds,
+            bool has_color,
+            const PathCreator& path_creator = {});
 
   ~TextFrame();
 
-  static Point ComputeSubpixelPosition(
+  static SubpixelPosition ComputeSubpixelPosition(
       const TextRun::GlyphPosition& glyph_position,
       AxisAlignment alignment,
-      Point offset,
-      Scalar scale);
+      const Matrix& transform);
 
-  static Scalar RoundScaledFontSize(Scalar scale);
+  static Rational RoundScaledFontSize(Scalar scale);
+  static Rational RoundScaledFontSize(Rational scale);
 
   //----------------------------------------------------------------------------
   /// @brief      The conservative bounding box for this text frame.
   ///
   /// @return     The bounds rectangle. If there are no glyphs in this text
-  ///             frame and empty Rectangle is returned instead.
+  ///             frame an empty Rectangle is returned instead.
   ///
   Rect GetBounds() const;
 
@@ -58,71 +66,44 @@ class TextFrame {
   const std::vector<TextRun>& GetRuns() const;
 
   //----------------------------------------------------------------------------
-  /// @brief      Returns the paint color this text frame was recorded with.
+  /// @brief      Returns whether any glyph in any run in this TextFrame
+  ///             is colored and so would be cached with color already
+  ///             baked in to the colored glyph.
   ///
-  ///             Non-bitmap/COLR fonts always use a black text color here, but
+  ///             Non-bitmap/COLR fonts only store an alpha bitmap, but
   ///             COLR fonts can potentially use the paint color in the glyph
-  ///             atlas, so this color must be considered as part of the cache
-  ///             key.
+  ///             atlas, so the color the text is being rendered with must
+  ///             be considered as part of the cache key.
   bool HasColor() const;
 
   //----------------------------------------------------------------------------
   /// @brief      The type of atlas this run should be place in.
+  ///
+  ///             This return value depends primarily on the HasColor
+  ///             property.
   GlyphAtlas::Type GetAtlasType() const;
 
-  /// @brief Verifies that all glyphs in this text frame have computed bounds
-  ///        information.
-  bool IsFrameComplete() const;
+  absl::StatusOr<flutter::DlPath> GetPath() const;
 
-  /// @brief Retrieve the frame bounds for the glyph at [index].
+  /// @brief Toggle the platform-specific contrast and gamma correction in the
+  ///        fragment shader.
   ///
-  /// This method is only valid if [IsFrameComplete] returns true.
-  const FrameBounds& GetFrameBounds(size_t index) const;
-
-  /// @brief Store text frame scale, offset, and properties for hashing in th
-  /// glyph atlas.
-  void SetPerFrameData(Scalar scale,
-                       Point offset,
-                       std::optional<GlyphProperties> properties);
-
-  // A generation id for the glyph atlas this text run was associated
-  // with. As long as the frame generation matches the atlas generation,
-  // the contents are guaranteed to be populated and do not need to be
-  // processed.
-  std::pair<size_t, intptr_t> GetAtlasGenerationAndID() const;
-
-  TextFrame& operator=(TextFrame&& other) = default;
-
-  TextFrame(const TextFrame& other) = default;
+  ///        By default, this is true on Linux to compensate for FreeType
+  ///        rasterization in linear space, and false elsewhere. Setting a
+  ///        value overrides this default behavior.
+  void SetEnableGammaCorrection(std::optional<bool> value) {
+    enable_gamma_correction_ = value;
+  }
+  std::optional<bool> GetEnableGammaCorrection() const {
+    return enable_gamma_correction_;
+  }
 
  private:
-  friend class TypographerContextSkia;
-  friend class LazyGlyphAtlas;
-
-  Scalar GetScale() const;
-
-  Point GetOffset() const;
-
-  std::optional<GlyphProperties> GetProperties() const;
-
-  void AppendFrameBounds(const FrameBounds& frame_bounds);
-
-  void ClearFrameBounds();
-
-  void SetAtlasGeneration(size_t value, intptr_t atlas_id);
-
   std::vector<TextRun> runs_;
   Rect bounds_;
-  bool has_color_;
-
-  // Data that is cached when rendering the text frame and is only
-  // valid for the current atlas generation.
-  std::vector<FrameBounds> bound_values_;
-  Scalar scale_ = 0;
-  size_t generation_ = 0;
-  intptr_t atlas_id_ = 0;
-  Point offset_;
-  std::optional<GlyphProperties> properties_;
+  bool has_color_ = false;
+  const PathCreator path_creator_;
+  std::optional<bool> enable_gamma_correction_ = std::nullopt;
 };
 
 }  // namespace impeller

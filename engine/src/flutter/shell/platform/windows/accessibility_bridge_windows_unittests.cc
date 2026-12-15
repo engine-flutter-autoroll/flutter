@@ -91,7 +91,11 @@ class FlutterWindowsViewSpy : public FlutterWindowsView {
  public:
   FlutterWindowsViewSpy(FlutterWindowsEngine* engine,
                         std::unique_ptr<WindowBindingHandler> handler)
-      : FlutterWindowsView(kImplicitViewId, engine, std::move(handler)) {}
+      : FlutterWindowsView(kImplicitViewId,
+                           engine,
+                           std::move(handler),
+                           false,
+                           BoxConstraints()) {}
 
  protected:
   virtual std::shared_ptr<AccessibilityBridgeWindows>
@@ -111,6 +115,7 @@ std::unique_ptr<FlutterWindowsEngine> GetTestEngine() {
   properties.assets_path = L"C:\\foo\\flutter_assets";
   properties.icu_data_path = L"C:\\foo\\icudtl.dat";
   properties.aot_library_path = L"C:\\foo\\aot.so";
+  properties.impeller_switch = DefaultImpeller;
   FlutterProjectBundle project(properties);
   auto engine = std::make_unique<FlutterWindowsEngine>(project);
 
@@ -140,15 +145,18 @@ std::unique_ptr<FlutterWindowsEngine> GetTestEngine() {
 void PopulateAXTree(std::shared_ptr<AccessibilityBridge> bridge) {
   // Add node 0: root.
   FlutterSemanticsNode2 node0{sizeof(FlutterSemanticsNode2), 0};
+  auto empty_flags = FlutterSemanticsFlags{};
   std::vector<int32_t> node0_children{1, 2};
   node0.child_count = node0_children.size();
   node0.children_in_traversal_order = node0_children.data();
   node0.children_in_hit_test_order = node0_children.data();
+  node0.flags2 = &empty_flags;
 
   // Add node 1: text child of node 0.
   FlutterSemanticsNode2 node1{sizeof(FlutterSemanticsNode2), 1};
   node1.label = "prefecture";
   node1.value = "Kyoto";
+  node1.flags2 = &empty_flags;
 
   // Add node 2: subtree child of node 0.
   FlutterSemanticsNode2 node2{sizeof(FlutterSemanticsNode2), 2};
@@ -156,14 +164,17 @@ void PopulateAXTree(std::shared_ptr<AccessibilityBridge> bridge) {
   node2.child_count = node2_children.size();
   node2.children_in_traversal_order = node2_children.data();
   node2.children_in_hit_test_order = node2_children.data();
+  node2.flags2 = &empty_flags;
 
   // Add node 3: text child of node 2.
   FlutterSemanticsNode2 node3{sizeof(FlutterSemanticsNode2), 3};
   node3.label = "city";
   node3.value = "Uji";
+  node3.flags2 = &empty_flags;
 
   // Add node 4: text child (with no text) of node 2.
   FlutterSemanticsNode2 node4{sizeof(FlutterSemanticsNode2), 4};
+  node4.flags2 = &empty_flags;
 
   bridge->AddFlutterSemanticsNodeUpdate(node0);
   bridge->AddFlutterSemanticsNodeUpdate(node1);
@@ -251,6 +262,39 @@ TEST(AccessibilityBridgeWindows, GetParent) {
             node1_delegate->GetParent());
 }
 
+TEST(AccessibilityBridgeWindows, ChildLookupAfterSemanticsChildRemoval) {
+  auto engine = GetTestEngine();
+  FlutterWindowsViewSpy view{
+      engine.get(), std::make_unique<NiceMock<MockWindowBindingHandler>>()};
+  EngineModifier modifier{engine.get()};
+  modifier.SetImplicitView(&view);
+  view.OnUpdateSemanticsEnabled(true);
+
+  auto bridge = view.accessibility_bridge().lock();
+  PopulateAXTree(bridge);
+  auto root = bridge->GetFlutterPlatformNodeDelegateFromID(0).lock();
+  ASSERT_NE(root, nullptr);
+  ASSERT_EQ(root->GetChildCount(), 2);
+  ASSERT_NE(root->ChildAtIndex(1), nullptr);
+
+  FlutterSemanticsFlags flags{};
+  FlutterSemanticsNode2 update{sizeof(FlutterSemanticsNode2), 0};
+  int32_t children[] = {1};
+  update.flags2 = &flags;
+  update.child_count = 1;
+  update.children_in_traversal_order = children;
+  update.children_in_hit_test_order = children;
+  bridge->AddFlutterSemanticsNodeUpdate(update);
+  bridge->CommitUpdates();
+
+  ASSERT_EQ(root->GetChildCount(), 1);
+  auto remaining = bridge->GetFlutterPlatformNodeDelegateFromID(1).lock();
+  ASSERT_NE(remaining, nullptr);
+  ASSERT_NE(remaining->GetNativeViewAccessible(), nullptr);
+  EXPECT_EQ(root->ChildAtIndex(0), remaining->GetNativeViewAccessible());
+  EXPECT_EQ(root->ChildAtIndex(1), nullptr);
+}
+
 TEST(AccessibilityBridgeWindows, GetParentOnRootRetunsNullptr) {
   auto engine = GetTestEngine();
   FlutterWindowsViewSpy view{
@@ -278,12 +322,11 @@ TEST(AccessibilityBridgeWindows, DispatchAccessibilityAction) {
   PopulateAXTree(bridge);
 
   FlutterSemanticsAction actual_action = kFlutterSemanticsActionTap;
-  modifier.embedder_api().DispatchSemanticsAction = MOCK_ENGINE_PROC(
-      DispatchSemanticsAction,
-      ([&actual_action](FLUTTER_API_SYMBOL(FlutterEngine) engine, uint64_t id,
-                        FlutterSemanticsAction action, const uint8_t* data,
-                        size_t data_length) {
-        actual_action = action;
+  modifier.embedder_api().SendSemanticsAction = MOCK_ENGINE_PROC(
+      SendSemanticsAction,
+      ([&actual_action](FLUTTER_API_SYMBOL(FlutterEngine) engine,
+                        const FlutterSendSemanticsActionInfo* info) {
+        actual_action = info->action;
         return kSuccess;
       }));
 
@@ -391,6 +434,16 @@ TEST(AccessibilityBridgeWindows, OnDocumentSelectionChanged) {
   ExpectWinEventFromAXEventOnFocusNode(
       1, ui::AXEventGenerator::Event::DOCUMENT_SELECTION_CHANGED,
       ax::mojom::Event::kDocumentSelectionChanged, 2);
+}
+
+TEST(AccessibilityBridgeWindows, OnAccessibilityEnabledChanged) {
+  ExpectWinEventFromAXEvent(1, ui::AXEventGenerator::Event::ENABLED_CHANGED,
+                            ax::mojom::Event::kStateChanged);
+}
+
+TEST(AccessibilityBridgeWindows, OnAccessibilityReadOnlyChanged) {
+  ExpectWinEventFromAXEvent(1, ui::AXEventGenerator::Event::READONLY_CHANGED,
+                            ax::mojom::Event::kStateChanged);
 }
 
 }  // namespace testing

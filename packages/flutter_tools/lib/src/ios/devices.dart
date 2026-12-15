@@ -2,10 +2,14 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+/// @docImport '../resident_runner.dart';
+library;
+
 import 'dart:async';
 
 import 'package:meta/meta.dart';
 import 'package:process/process.dart';
+import 'package:unified_analytics/unified_analytics.dart';
 import 'package:vm_service/vm_service.dart' as vm_service;
 
 import '../application_package.dart';
@@ -16,39 +20,85 @@ import '../base/logger.dart';
 import '../base/os.dart';
 import '../base/platform.dart';
 import '../base/process.dart';
+import '../base/template.dart';
+import '../base/user_messages.dart';
 import '../base/utils.dart';
 import '../base/version.dart';
 import '../build_info.dart';
+import '../context/tool_context.dart';
 import '../convert.dart';
+import '../darwin/darwin.dart';
 import '../device.dart';
 import '../device_port_forwarder.dart';
 import '../device_vm_service_discovery_for_attach.dart';
-import '../globals.dart' as globals;
+import '../features.dart';
+import '../macos/cocoapods.dart';
 import '../macos/xcdevice.dart';
+import '../macos/xcode.dart';
 import '../mdns_discovery.dart';
 import '../project.dart';
 import '../protocol_discovery.dart';
 import '../vmservice.dart';
 import 'application_package.dart';
 import 'core_devices.dart';
+import 'device_support.dart';
 import 'ios_deploy.dart';
 import 'ios_workflow.dart';
 import 'iproxy.dart';
+import 'lldb.dart';
 import 'mac.dart';
+import 'plist_parser.dart';
 import 'xcode_build_settings.dart';
 import 'xcode_debug.dart';
 import 'xcodeproj.dart';
 
+const kJITCrashLogInterceptorIdentifier = 'jit_crash_log';
+const kJITCrashFailureMessage =
+    'Crash occurred when compiling unknown function in unoptimized JIT mode in unknown pass';
+
+@visibleForTesting
+String jitCrashFailureInstructions(String deviceVersion) =>
+    '''
+════════════════════════════════════════════════════════════════════════════════
+A change to iOS has caused a temporary break in Flutter's debug mode on
+physical devices.
+See https://github.com/flutter/flutter/issues/163984 for details.
+
+In the meantime, we recommend these temporary workarounds:
+
+* When developing with a physical device, use one running iOS 18.3 or lower.
+* Use a simulator for development rather than a physical device.
+* If you must use a device updated to $deviceVersion, use Flutter's release or
+  profile mode via --release or --profile flags.
+════════════════════════════════════════════════════════════════════════════════''';
+
+/// The error message shown when an iOS app fails to launch because it has not
+/// been migrated to the UIScene lifecycle.
+const String kUISceneMigrationRequiredError = '''
+════════════════════════════════════════════════════════════════════════════════
+Your iOS app has not been migrated to the UIScene lifecycle.
+UIScene lifecycle is required on iOS 27 and later.
+
+To migrate your app, please follow the migration guide at:
+  https://flutter.dev/to/uiscene-migration
+════════════════════════════════════════════════════════════════════════════════''';
+
+enum IOSDeploymentMethod {
+  iosDeployLaunch,
+  iosDeployLaunchAndAttach,
+  coreDeviceWithoutDebugger,
+  coreDeviceWithLLDB,
+  coreDeviceWithXcode,
+  coreDeviceWithXcodeFallback,
+}
+
 class IOSDevices extends PollingDeviceDiscovery {
   IOSDevices({
-    required Platform platform,
+    required this._platform,
     required this.xcdevice,
-    required IOSWorkflow iosWorkflow,
-    required Logger logger,
-  }) : _platform = platform,
-       _iosWorkflow = iosWorkflow,
-       _logger = logger,
-       super('iOS devices');
+    required this._iosWorkflow,
+    required this._logger,
+  }) : super('iOS devices');
 
   final Platform _platform;
   final IOSWorkflow _iosWorkflow;
@@ -73,7 +123,7 @@ class IOSDevices extends PollingDeviceDiscovery {
   ///
   /// Separate from `deviceNotifier` since `deviceNotifier` should only contain
   /// connected devices.
-  final Map<String, IOSDevice> _cachedPolledDevices = <String, IOSDevice>{};
+  final _cachedPolledDevices = <String, IOSDevice>{};
 
   /// Maps device id to a map of the device's observed connections. When the
   /// mapped connection is `true`, that means that observed events indicated
@@ -89,8 +139,7 @@ class IOSDevices extends PollingDeviceDiscovery {
   ///     wifi: false,
   ///   },
   /// }
-  final Map<String, Map<XCDeviceEventInterface, bool>> _observedConnectionsByDeviceId =
-      <String, Map<XCDeviceEventInterface, bool>>{};
+  final _observedConnectionsByDeviceId = <String, Map<XCDeviceEventInterface, bool>>{};
 
   @override
   Future<void> startPolling() async {
@@ -170,7 +219,7 @@ class IOSDevices extends PollingDeviceDiscovery {
 
   /// Adds or updates devices in cache. Does not remove devices from cache.
   void _updateCachedDevices(List<Device> devices) {
-    for (final Device device in devices) {
+    for (final device in devices) {
       if (device is! IOSDevice) {
         continue;
       }
@@ -185,14 +234,13 @@ class IOSDevices extends PollingDeviceDiscovery {
 
     // Device is connected if it has either an observed usb or wifi connection
     // or it has not been observed but was found as connected in the cache.
-    final List<Device> connectedDevices =
-        _cachedPolledDevices.values.where((Device device) {
-          final Map<XCDeviceEventInterface, bool>? deviceObservedConnections =
-              _observedConnectionsByDeviceId[device.id];
-          return (deviceObservedConnections != null &&
-                  _deviceHasObservedConnection(deviceObservedConnections)) ||
-              (deviceObservedConnections == null && device.isConnected);
-        }).toList();
+    final List<Device> connectedDevices = _cachedPolledDevices.values.where((Device device) {
+      final Map<XCDeviceEventInterface, bool>? deviceObservedConnections =
+          _observedConnectionsByDeviceId[device.id];
+      return (deviceObservedConnections != null &&
+              _deviceHasObservedConnection(deviceObservedConnections)) ||
+          (deviceObservedConnections == null && device.isConnected);
+    }).toList();
 
     notifier.updateWithNewList(connectedDevices);
   }
@@ -205,14 +253,26 @@ class IOSDevices extends PollingDeviceDiscovery {
   @override
   Future<void> stopPolling() async {
     await _observedDeviceEventsSubscription?.cancel();
+    _observedDeviceEventsSubscription = null;
+    xcdevice.cancelWirelessDiscovery();
   }
 
   @override
-  Future<List<Device>> pollingGetDevices({Duration? timeout}) async {
+  Future<void> cancelWirelessDiscovery() async {
+    xcdevice.cancelWirelessDiscovery();
+  }
+
+  @override
+  Future<List<Device>> pollingGetDevices({
+    Duration? timeout,
+    bool forWirelessDiscovery = false,
+  }) async {
     if (!_platform.isMacOS) {
       throw UnsupportedError('Control of iOS devices or simulators only supported on macOS.');
     }
-
+    if (forWirelessDiscovery) {
+      return xcdevice.getAvailableIOSDevicesForWirelessDiscovery(timeout: timeout);
+    }
     return xcdevice.getAvailableIOSDevices(timeout: timeout);
   }
 
@@ -249,47 +309,62 @@ class IOSDevices extends PollingDeviceDiscovery {
 class IOSDevice extends Device {
   IOSDevice(
     super.id, {
-    required FileSystem fileSystem,
     required this.name,
-    required this.cpuArchitecture,
+    required this._cpuArch,
+    this._cpuArchitectureString,
     required this.connectionInterface,
     required this.isConnected,
     required this.isPaired,
     required this.devModeEnabled,
     required this.isCoreDevice,
-    String? sdkVersion,
-    required Platform platform,
-    required IOSDeploy iosDeploy,
-    required IMobileDevice iMobileDevice,
-    required IOSCoreDeviceControl coreDeviceControl,
-    required XcodeDebug xcodeDebug,
+    this._sdkVersion,
+    this._modelCode,
+    this._operatingSystemVersion,
+    required this._iosDeploy,
+    required this._iMobileDevice,
+    required this._coreDeviceControl,
+    required this._coreDeviceLauncher,
+    required this._xcodeDebug,
     required IProxy iProxy,
-    required super.logger,
-  }) : _sdkVersion = sdkVersion,
-       _iosDeploy = iosDeploy,
-       _iMobileDevice = iMobileDevice,
-       _coreDeviceControl = coreDeviceControl,
-       _xcodeDebug = xcodeDebug,
-       _iproxy = iProxy,
-       _fileSystem = fileSystem,
-       _logger = logger,
-       _platform = platform,
-       super(category: Category.mobile, platformType: PlatformType.ios, ephemeral: true) {
-    if (!_platform.isMacOS) {
+    required this._analytics,
+    required this._cocoaPods,
+    required this._featureFlags,
+    required this._mdnsVmServiceDiscovery,
+    required this._plistParser,
+    required this._xcode,
+    required this._xcodeProjectInterpreter,
+    required this._templateRenderer,
+    required ToolContext super.toolContext,
+  }) : _iproxy = iProxy,
+       super(
+         category: Category.mobile,
+         platformType: PlatformType.ios,
+         ephemeral: true,
+         logger: toolContext.logger,
+       ) {
+    if (!toolContext.platform.isMacOS) {
       assert(false, 'Control of iOS devices or simulators only supported on Mac OS.');
       return;
     }
   }
 
   final String? _sdkVersion;
+  final String? _modelCode;
+  final String? _operatingSystemVersion;
   final IOSDeploy _iosDeploy;
-  final FileSystem _fileSystem;
-  final Logger _logger;
-  final Platform _platform;
+  final Analytics _analytics;
+  final CocoaPods _cocoaPods;
+  final FeatureFlags _featureFlags;
   final IMobileDevice _iMobileDevice;
   final IOSCoreDeviceControl _coreDeviceControl;
+  final IOSCoreDeviceLauncher _coreDeviceLauncher;
+  final MDnsVmServiceDiscovery _mdnsVmServiceDiscovery;
+  final PlistParser _plistParser;
   final XcodeDebug _xcodeDebug;
+  final Xcode _xcode;
+  final XcodeProjectInterpreter _xcodeProjectInterpreter;
   final IProxy _iproxy;
+  final TemplateRenderer _templateRenderer;
 
   Version? get sdkVersion {
     return Version.parse(_sdkVersion);
@@ -300,13 +375,27 @@ class IOSDevice extends Device {
     return sdkVersion?.major ?? 0;
   }
 
+  late final IOSDeviceSupport deviceSupport = IOSDeviceSupport(
+    toolContext: toolContext,
+    xcode: _xcode,
+    modelCode: _modelCode,
+    operatingSystemVersion: _operatingSystemVersion,
+    cpuArchitectureString: _cpuArchitectureString,
+    deviceId: id,
+  );
+
   @override
   final String name;
 
   @override
   bool supportsRuntimeMode(BuildMode buildMode) => buildMode != BuildMode.jitRelease;
 
-  final DarwinArch cpuArchitecture;
+  final CpuArch _cpuArch;
+
+  final String? _cpuArchitectureString;
+
+  @override
+  Future<CpuArch> get cpuArch async => _cpuArch;
 
   @override
   /// The [connectionInterface] provided from `XCDevice.getAvailableIOSDevices`
@@ -328,7 +417,7 @@ class IOSDevice extends Device {
   /// with iOS 17 or greater are CoreDevices.
   final bool isCoreDevice;
 
-  final Map<IOSApp?, DeviceLogReader> _logReaders = <IOSApp?, DeviceLogReader>{};
+  final _logReaders = <IOSApp?, DeviceLogReader>{};
 
   DevicePortForwarder? _portForwarder;
 
@@ -357,7 +446,7 @@ class IOSDevice extends Device {
         result = await _iosDeploy.isAppInstalled(bundleId: app.id, deviceId: id);
       }
     } on ProcessException catch (e) {
-      _logger.printError(e.message);
+      toolContext.logger.printError(e.message);
       return false;
     }
     return result;
@@ -368,9 +457,10 @@ class IOSDevice extends Device {
 
   @override
   Future<bool> installApp(covariant IOSApp app, {String? userIdentifier}) async {
-    final Directory bundle = _fileSystem.directory(app.deviceBundlePath);
+    final ToolContext(:FileSystem fs, :Logger logger) = toolContext;
+    final Directory bundle = fs.directory(app.deviceBundlePath);
     if (!bundle.existsSync()) {
-      _logger.printError(
+      logger.printError(
         'Could not find application bundle at ${bundle.path}; have you run "flutter build ios"?',
       );
       return false;
@@ -379,8 +469,11 @@ class IOSDevice extends Device {
     int installationResult;
     try {
       if (isCoreDevice) {
-        installationResult =
-            await _coreDeviceControl.installApp(deviceId: id, bundlePath: bundle.path) ? 0 : 1;
+        final (bool installSuccess, _) = await _coreDeviceControl.installApp(
+          deviceId: id,
+          bundlePath: bundle.path,
+        );
+        installationResult = installSuccess ? 0 : 1;
       } else {
         installationResult = await _iosDeploy.installApp(
           deviceId: id,
@@ -391,14 +484,14 @@ class IOSDevice extends Device {
         );
       }
     } on ProcessException catch (e) {
-      _logger.printError(e.message);
+      logger.printError(e.message);
       return false;
     }
     if (installationResult != 0) {
-      _logger.printError('Could not install ${bundle.path} on $id.');
-      _logger.printError('Try launching Xcode and selecting "Product > Run" to fix the problem:');
-      _logger.printError('  open ios/Runner.xcworkspace');
-      _logger.printError('');
+      logger.printError('Could not install ${bundle.path} on $id.');
+      logger.printError('Try launching Xcode and selecting "Product > Run" to fix the problem:');
+      logger.printError('  open ios/Runner.xcworkspace');
+      logger.printError('');
       return false;
     }
     return true;
@@ -406,20 +499,22 @@ class IOSDevice extends Device {
 
   @override
   Future<bool> uninstallApp(ApplicationPackage app, {String? userIdentifier}) async {
+    final Logger logger = toolContext.logger;
     int uninstallationResult;
     try {
       if (isCoreDevice) {
-        uninstallationResult =
-            await _coreDeviceControl.uninstallApp(deviceId: id, bundleId: app.id) ? 0 : 1;
+        uninstallationResult = await _coreDeviceControl.uninstallApp(deviceId: id, bundleId: app.id)
+            ? 0
+            : 1;
       } else {
         uninstallationResult = await _iosDeploy.uninstallApp(deviceId: id, bundleId: app.id);
       }
     } on ProcessException catch (e) {
-      _logger.printError(e.message);
+      logger.printError(e.message);
       return false;
     }
     if (uninstallationResult != 0) {
-      _logger.printError('Could not uninstall ${app.id} on $id.');
+      logger.printError('Could not uninstall ${app.id} on $id.');
       return false;
     }
     return true;
@@ -427,7 +522,7 @@ class IOSDevice extends Device {
 
   @override
   // 32-bit devices are not supported.
-  bool isSupported() => cpuArchitecture == DarwinArch.arm64;
+  Future<bool> isSupported() async => _cpuArch == .arm64;
 
   @override
   Future<LaunchResult> startApp(
@@ -441,6 +536,13 @@ class IOSDevice extends Device {
     @visibleForTesting Duration? discoveryTimeout,
     @visibleForTesting ShutdownHooks? shutdownHooks,
   }) async {
+    final ToolContext(
+      :FileSystem fs,
+      :FlutterProjectFactory projectFactory,
+      :Logger logger,
+      :ProcessUtils processUtils,
+      shutdownHooks: ShutdownHooks defaultShutdownHooks,
+    ) = toolContext;
     String? packageId;
     if (isWirelesslyConnected &&
         debuggingOptions.debuggingEnabled &&
@@ -450,30 +552,43 @@ class IOSDevice extends Device {
       );
     }
 
+    warnIfSlowWirelessDebugging(debuggingOptions);
+
     if (!prebuiltApplication) {
-      _logger.printTrace('Building ${package.name} for $id');
+      logger.printTrace('Building ${package.name} for $id');
 
       // Step 1: Build the precompiled/DBC application if necessary.
       final XcodeBuildResult buildResult = await buildXcodeProject(
+        analytics: _analytics,
         app: package as BuildableIOSApp,
         buildInfo: debuggingOptions.buildInfo,
+        featureFlags: _featureFlags,
+        plistParser: _plistParser,
+        templateRenderer: _templateRenderer,
+        toolContext: toolContext,
+        xcodeProjectInterpreter: _xcodeProjectInterpreter,
         targetOverride: mainPath,
-        activeArch: cpuArchitecture,
+        activeArch: _cpuArch,
         deviceID: id,
         disablePortPublication:
             debuggingOptions.usingCISystem && debuggingOptions.disablePortPublication,
+        cocoaPods: _cocoaPods,
+        xcode: _xcode,
       );
       if (!buildResult.success) {
-        _logger.printError('Could not build the precompiled application for the device.');
+        logger.printError('Could not build the precompiled application for the device.');
         await diagnoseXcodeBuildFailure(
           buildResult,
-          analytics: globals.analytics,
-          fileSystem: globals.fs,
-          logger: globals.logger,
-          platform: SupportedPlatform.ios,
+          analytics: _analytics,
+          fileSystem: fs,
+          logger: logger,
+          platform: FlutterDarwinPlatform.ios,
+          processUtils: processUtils,
           project: package.project.parent,
+          xcode: _xcode,
+          device: this,
         );
-        _logger.printError('');
+        logger.printError('');
         return LaunchResult.failed();
       }
       packageId = buildResult.xcodeBuildExecution?.buildSettings[IosProject.kProductBundleIdKey];
@@ -482,10 +597,15 @@ class IOSDevice extends Device {
     packageId ??= package.id;
 
     // Step 2: Check that the application exists at the specified path.
-    final Directory bundle = _fileSystem.directory(package.deviceBundlePath);
+    final Directory bundle = fs.directory(package.deviceBundlePath);
     if (!bundle.existsSync()) {
-      _logger.printError('Could not find the built application bundle at ${bundle.path}.');
+      logger.printError('Could not find the built application bundle at ${bundle.path}.');
       return LaunchResult.failed();
+    }
+
+    final bool shouldAttachDebugger = shouldAttachLLDBDebugger(debuggingOptions);
+    if (shouldAttachDebugger) {
+      await deviceSupport.prepareDeviceSupport();
     }
 
     // Step 3: Attempt to install the application on the device.
@@ -494,14 +614,28 @@ class IOSDevice extends Device {
       route,
       platformArgs,
       interfaceType: connectionInterface,
-      isCoreDevice: isCoreDevice,
     );
-    Status startAppStatus = _logger.startProgress('Installing and launching...');
+    Status startAppStatus = logger.startProgress('Installing and launching...');
+
+    IOSDeploymentMethod? deploymentMethod;
     try {
       ProtocolDiscovery? vmServiceDiscovery;
-      int installationResult = 1;
+      var installationResult = 1;
+
+      final DeviceLogReader deviceLogReader = getLogReader(
+        app: package,
+        usingCISystem: debuggingOptions.usingCISystem,
+      );
+
+      // This completer is used to intercept when the app crashes after the app launches but
+      // before the Dart VM service is found.
+      final appTerminatedCompleter = Completer<Uri?>();
+      if (deviceLogReader is SharedIOSDeviceLogReader) {
+        await _addLogInterceptors(deviceLogReader, appTerminatedCompleter);
+      }
+
       if (debuggingOptions.debuggingEnabled) {
-        _logger.printTrace('Debugging is enabled, connecting to vmService');
+        logger.printTrace('Debugging is enabled, connecting to vmService');
         vmServiceDiscovery = _setupDebuggerAndVmServiceDiscovery(
           package: package,
           bundle: bundle,
@@ -512,18 +646,22 @@ class IOSDevice extends Device {
       }
 
       if (isCoreDevice) {
-        installationResult =
-            await _startAppOnCoreDevice(
-                  debuggingOptions: debuggingOptions,
-                  package: package,
-                  launchArguments: launchArguments,
-                  mainPath: mainPath,
-                  discoveryTimeout: discoveryTimeout,
-                  shutdownHooks: shutdownHooks ?? globals.shutdownHooks,
-                )
-                ? 0
-                : 1;
+        final (
+          bool result,
+          IOSDeploymentMethod coreDeviceDeploymentMethod,
+        ) = await _startAppOnCoreDevice(
+          debuggingOptions: debuggingOptions,
+          package: package,
+          launchArguments: launchArguments,
+          mainPath: mainPath,
+          discoveryTimeout: discoveryTimeout,
+          shutdownHooks: shutdownHooks ?? defaultShutdownHooks,
+          shouldAttachDebugger: shouldAttachDebugger,
+        );
+        installationResult = result ? 0 : 1;
+        deploymentMethod = coreDeviceDeploymentMethod;
       } else if (iosDeployDebugger == null) {
+        deploymentMethod = IOSDeploymentMethod.iosDeployLaunch;
         installationResult = await _iosDeploy.launchApp(
           deviceId: id,
           bundlePath: bundle.path,
@@ -533,19 +671,34 @@ class IOSDevice extends Device {
           uninstallFirst: debuggingOptions.uninstallFirst,
         );
       } else {
+        deploymentMethod = IOSDeploymentMethod.iosDeployLaunchAndAttach;
         installationResult = await iosDeployDebugger!.launchAndAttach() ? 0 : 1;
       }
       if (installationResult != 0) {
+        _analytics.send(
+          Event.appleUsageEvent(
+            workflow: 'ios-physical-deployment',
+            parameter: deploymentMethod.name,
+            result: 'launch failed',
+          ),
+        );
         _printInstallError(bundle);
         await dispose();
         return LaunchResult.failed();
       }
 
       if (!debuggingOptions.debuggingEnabled) {
+        _analytics.send(
+          Event.appleUsageEvent(
+            workflow: 'ios-physical-deployment',
+            parameter: deploymentMethod.name,
+            result: 'release success',
+          ),
+        );
         return LaunchResult.succeeded();
       }
 
-      _logger.printTrace('Application launched on the device. Waiting for Dart VM Service url.');
+      logger.printTrace('Application launched on the device. Waiting for Dart VM Service url.');
 
       final int defaultTimeout;
       if (isCoreDevice && debuggingOptions.debuggingEnabled) {
@@ -558,32 +711,25 @@ class IOSDevice extends Device {
         defaultTimeout = 30;
       }
 
-      final Timer timer = Timer(discoveryTimeout ?? Duration(seconds: defaultTimeout), () {
-        _logger.printError(
+      final timer = Timer(discoveryTimeout ?? Duration(seconds: defaultTimeout), () {
+        logger.printError(
           'The Dart VM Service was not discovered after $defaultTimeout seconds. This is taking much longer than expected...',
         );
-        if (isCoreDevice && debuggingOptions.debuggingEnabled) {
-          _logger.printError(
-            'Open the Xcode window the project is opened in to ensure the app '
-            'is running. If the app is not running, try selecting "Product > Run" '
-            'to fix the problem.',
-          );
-        }
         // If debugging with a wireless device and the timeout is reached, remind the
         // user to allow local network permissions.
         if (isWirelesslyConnected) {
-          _logger.printError(
+          logger.printError(
             '\nYour debugging device seems wirelessly connected. '
             'Consider plugging it in and trying again.',
           );
-          _logger.printError(
+          logger.printError(
             '\nClick "Allow" to the prompt asking if you would like to find and connect devices on your local network. '
             'This is required for wireless debugging. If you selected "Don\'t Allow", '
             'you can turn it on in Settings > Your App Name > Local Network. '
             "If you don't see your app in the Settings, uninstall the app and rerun to see the prompt again.",
           );
         } else {
-          iosDeployDebugger?.checkForSymbolsFiles(_fileSystem);
+          iosDeployDebugger?.checkForSymbolsFiles(fs);
           iosDeployDebugger?.pauseDumpBacktraceResume();
         }
       });
@@ -594,6 +740,9 @@ class IOSDevice extends Device {
           debuggingOptions: debuggingOptions,
           packageId: packageId,
           vmServiceDiscovery: vmServiceDiscovery,
+          package: package,
+          deviceLogReader: deviceLogReader,
+          appTerminatedCompleter: appTerminatedCompleter,
         );
       } else if (isWirelesslyConnected) {
         // Wait for the Dart VM url to be discovered via logs (from `ios-deploy`)
@@ -606,6 +755,13 @@ class IOSDevice extends Device {
         if (serviceURL == null) {
           await iosDeployDebugger?.stopAndDumpBacktrace();
           await dispose();
+          _analytics.send(
+            Event.appleUsageEvent(
+              workflow: 'ios-physical-deployment',
+              parameter: deploymentMethod.name,
+              result: 'wireless debugging failed',
+            ),
+          );
           return LaunchResult.failed();
         }
 
@@ -613,15 +769,15 @@ class IOSDevice extends Device {
         // change the status message to prompt users to click Allow. Wait 5 seconds because it
         // should only show this message if they have not already approved the permissions.
         // MDnsVmServiceDiscovery usually takes less than 5 seconds to find it.
-        final Timer mDNSLookupTimer = Timer(const Duration(seconds: 5), () {
+        final mDNSLookupTimer = Timer(const Duration(seconds: 5), () {
           startAppStatus.stop();
-          startAppStatus = _logger.startProgress(
+          startAppStatus = logger.startProgress(
             'Waiting for approval of local network permissions...',
           );
         });
 
         // Get Dart VM Service URL with the device IP as the host.
-        localUri = await MDnsVmServiceDiscovery.instance!.getVMServiceUriForLaunch(
+        localUri = await _mdnsVmServiceDiscovery.getVMServiceUriForLaunch(
           packageId,
           this,
           usesIpv6: debuggingOptions.ipv6,
@@ -639,7 +795,7 @@ class IOSDevice extends Device {
             debuggingOptions.usingCISystem &&
             iosDeployDebugger != null &&
             iosDeployDebugger!.lostConnection) {
-          _logger.printStatus('Lost connection to device. Trying to connect again...');
+          logger.printStatus('Lost connection to device. Trying to connect again...');
           await dispose();
           vmServiceDiscovery = _setupDebuggerAndVmServiceDiscovery(
             package: package,
@@ -662,13 +818,36 @@ class IOSDevice extends Device {
       if (localUri == null) {
         await iosDeployDebugger?.stopAndDumpBacktrace();
         await dispose();
+        _analytics.send(
+          Event.appleUsageEvent(
+            workflow: 'ios-physical-deployment',
+            parameter: deploymentMethod.name,
+            result: 'debugging failed',
+          ),
+        );
         return LaunchResult.failed();
       }
+      _analytics.send(
+        Event.appleUsageEvent(
+          workflow: 'ios-physical-deployment',
+          parameter: deploymentMethod.name,
+          result: 'debugging success',
+        ),
+      );
       return LaunchResult.succeeded(vmServiceUri: localUri);
     } on ProcessException catch (e) {
       await iosDeployDebugger?.stopAndDumpBacktrace();
-      _logger.printError(e.message);
+      logger.printError(e.message);
       await dispose();
+      if (deploymentMethod != null) {
+        _analytics.send(
+          Event.appleUsageEvent(
+            workflow: 'ios-physical-deployment',
+            parameter: deploymentMethod.name,
+            result: 'process exception',
+          ),
+        );
+      }
       return LaunchResult.failed();
     } finally {
       startAppStatus.stop();
@@ -679,19 +858,113 @@ class IOSDevice extends Device {
         // This is to prevent confusion if the project is later ran via Xcode
         // rather than the Flutter CLI.
         await updateGeneratedXcodeProperties(
-          project: FlutterProject.current(),
+          project: projectFactory.fromDirectory(fs.currentDirectory),
           buildInfo: debuggingOptions.buildInfo,
           targetOverride: mainPath,
+          toolContext: toolContext,
         );
       }
     }
   }
 
+  @visibleForTesting
+  void warnIfSlowWirelessDebugging(DebuggingOptions debuggingOptions) {
+    // The minimum iOS version where wireless debugging is known to be slow.
+    const minSlowWirelessDebugIOSVersion = 26;
+    final Version? sdkVersion = this.sdkVersion;
+
+    if (!isWirelesslyConnected ||
+        !debuggingOptions.debuggingEnabled ||
+        sdkVersion == null ||
+        sdkVersion.major < minSlowWirelessDebugIOSVersion) {
+      return;
+    }
+
+    final warningMessage =
+        'Wireless debugging on iOS ${sdkVersion.major} may be slower than expected. '
+        'For better performance, consider using a wired (USB) connection.';
+
+    final Logger logger = toolContext.logger;
+    logger.printWarning(warningMessage);
+
+    logger.sendEvent('app.warning', <String, Object?>{
+      'warningId': 'ios-wireless-slow',
+      'warning': warningMessage,
+      'category': 'ios-wireless-performance',
+      'deviceId': id,
+      'deviceOsVersion': sdkVersion.major,
+      'actionable': true,
+    });
+  }
+
   void _printInstallError(Directory bundle) {
-    _logger.printError('Could not run ${bundle.path} on $id.');
-    _logger.printError('Try launching Xcode and selecting "Product > Run" to fix the problem:');
-    _logger.printError('  open ios/Runner.xcworkspace');
-    _logger.printError('');
+    final Logger logger = toolContext.logger;
+    logger.printError('Could not run ${bundle.path} on $id.');
+    logger.printError('Try launching Xcode and selecting "Product > Run" to fix the problem:');
+    logger.printError('  open ios/Runner.xcworkspace');
+    logger.printError('');
+  }
+
+  Future<void> _addLogInterceptors(
+    SharedIOSDeviceLogReader deviceLogReader,
+    Completer<Uri?> appTerminatedCompleter,
+  ) async {
+    final ToolContext(:Logger logger, :UserMessages userMessages) = toolContext;
+    final String? uisceneWarning = userMessages.uiSceneMigrationWarning;
+    if (uisceneWarning != null) {
+      final uisceneWarningInterceptor = LogInterceptor(
+        identifier: 'uiscene_requirement',
+        pattern: RegExp(
+          '`UIScene` lifecycle will soon be required|This process does not adopt UIScene lifecycle',
+        ),
+        action: (String message) {
+          logger.printWarning(uisceneWarning);
+        },
+        excludeFromStream: true,
+      );
+      deviceLogReader.addLogInterceptor(uisceneWarningInterceptor);
+    }
+
+    final uisceneCrashInterceptor = LogInterceptor(
+      identifier: 'uiscene_crash',
+      pattern: RegExp(r'UIScene life\s?cycle is required'),
+      action: (String message) {
+        throwToolExit(kUISceneMigrationRequiredError);
+      },
+      excludeFromStream: false,
+    );
+    deviceLogReader.addLogInterceptor(uisceneCrashInterceptor);
+
+    final LogInterceptor? jitCrashInterceptor = await _jitCrashInterceptor();
+    if (jitCrashInterceptor != null) {
+      deviceLogReader.addLogInterceptor(jitCrashInterceptor);
+    }
+
+    final appTerminatedInterceptor = LogInterceptor(
+      identifier: 'app_terminated',
+      pattern: RegExp('^App terminated due to signal'),
+      action: (String message) {
+        if (!appTerminatedCompleter.isCompleted) {
+          appTerminatedCompleter.complete();
+        }
+      },
+      excludeFromStream: false,
+    );
+    deviceLogReader.addLogInterceptor(appTerminatedInterceptor);
+
+    final missingSymbolsInterceptor = LogInterceptor(
+      identifier: 'missing_symbols',
+      pattern: LLDB.missingSymbolsPattern,
+      action: (String message) {
+        logger.printTrace(message);
+        final String? warning = deviceSupport.missingSymbolsWarning(warnWhenSymbolsExist: true);
+        if (warning != null) {
+          logger.printWarning(warning);
+        }
+      },
+      excludeFromStream: true,
+    );
+    deviceLogReader.addLogInterceptor(missingSymbolsInterceptor);
   }
 
   /// Find the Dart VM url using ProtocolDiscovery (logs from `idevicesyslog`)
@@ -702,76 +975,73 @@ class IOSDevice extends Device {
     required String packageId,
     required DebuggingOptions debuggingOptions,
     ProtocolDiscovery? vmServiceDiscovery,
+    IOSApp? package,
+    required DeviceLogReader deviceLogReader,
+    required Completer<Uri?> appTerminatedCompleter,
   }) async {
-    Timer? maxWaitForCI;
-    final Completer<Uri?> cancelCompleter = Completer<Uri?>();
+    final bool discoverVMUrlFromLogs = vmServiceDiscovery != null && !isWirelesslyConnected;
 
-    // When testing in CI, wait a max of 10 minutes for the Dart VM to be found.
-    // Afterwards, stop the app from running and upload DerivedData Logs to debug
-    // logs directory. CoreDevices are run through Xcode and launch logs are
-    // therefore found in DerivedData.
-    if (debuggingOptions.usingCISystem && debuggingOptions.debugLogsDirectoryPath != null) {
-      maxWaitForCI = Timer(const Duration(minutes: 10), () async {
-        _logger.printError('Failed to find Dart VM after 10 minutes.');
-        await _xcodeDebug.exit();
-        final String? homePath = _platform.environment['HOME'];
-        Directory? derivedData;
-        if (homePath != null) {
-          derivedData = _fileSystem.directory(
-            _fileSystem.path.join(homePath, 'Library', 'Developer', 'Xcode', 'DerivedData'),
-          );
-        }
-        if (derivedData != null && derivedData.existsSync()) {
-          final Directory debugLogsDirectory = _fileSystem.directory(
-            debuggingOptions.debugLogsDirectoryPath,
-          );
-          debugLogsDirectory.createSync(recursive: true);
-          for (final FileSystemEntity entity in derivedData.listSync()) {
-            if (entity is! Directory || !entity.childDirectory('Logs').existsSync()) {
-              continue;
-            }
-            final Directory logsToCopy = entity.childDirectory('Logs');
-            final Directory copyDestination = debugLogsDirectory
-                .childDirectory('DerivedDataLogs')
-                .childDirectory(entity.basename)
-                .childDirectory('Logs');
-            _logger.printTrace('Copying logs ${logsToCopy.path} to ${copyDestination.path}...');
-            copyDirectory(logsToCopy, copyDestination);
-          }
-        }
-        cancelCompleter.complete();
-      });
-    }
-
-    final Future<Uri?> vmUrlFromMDns = MDnsVmServiceDiscovery.instance!.getVMServiceUriForLaunch(
+    final Future<Uri?> vmUrlFromMDns = _mdnsVmServiceDiscovery.getVMServiceUriForLaunch(
       packageId,
       this,
-      usesIpv6: debuggingOptions.ipv6,
+      // If mDNS fails, don't throw if the URL may still be findable through
+      // log-based discovery (vmServiceDiscovery).
+      throwOnError: !discoverVMUrlFromLogs,
       useDeviceIPAsHost: isWirelesslyConnected,
+      usesIpv6: debuggingOptions.ipv6,
     );
 
-    final List<Future<Uri?>> discoveryOptions = <Future<Uri?>>[
+    final discoveryOptions = <Future<Uri?>>[
       vmUrlFromMDns,
       // vmServiceDiscovery uses device logs (`idevicesyslog`), which doesn't work
       // on wireless devices.
-      if (vmServiceDiscovery != null && !isWirelesslyConnected) vmServiceDiscovery.uri,
+      if (discoverVMUrlFromLogs) vmServiceDiscovery.uri,
     ];
 
-    Uri? localUri = await Future.any(<Future<Uri?>>[...discoveryOptions, cancelCompleter.future]);
+    Uri? localUri = await Future.any(<Future<Uri?>>[
+      ...discoveryOptions,
+      appTerminatedCompleter.future,
+    ]);
 
     // If the first future to return is null, wait for the other to complete
-    // unless canceled.
-    if (localUri == null && !cancelCompleter.isCompleted) {
+    // unless the app was terminated.
+    if (localUri == null && !appTerminatedCompleter.isCompleted) {
       final Future<List<Uri?>> allDiscoveryOptionsComplete = Future.wait(discoveryOptions);
-      await Future.any(<Future<Object?>>[allDiscoveryOptionsComplete, cancelCompleter.future]);
-      if (!cancelCompleter.isCompleted) {
-        // If it wasn't cancelled, that means one of the discovery options completed.
+      await Future.any(<Future<Object?>>[
+        allDiscoveryOptionsComplete,
+        appTerminatedCompleter.future,
+      ]);
+      if (!appTerminatedCompleter.isCompleted) {
+        // If it wasn't terminated, that means one of the discovery options completed.
         final List<Uri?> vmUrls = await allDiscoveryOptionsComplete;
         localUri = vmUrls.where((Uri? vmUrl) => vmUrl != null).firstOrNull;
       }
     }
-    maxWaitForCI?.cancel();
+
+    if (deviceLogReader is SharedIOSDeviceLogReader) {
+      deviceLogReader.removeLogInterceptorByIdentifier(kJITCrashLogInterceptorIdentifier);
+    }
     return localUri;
+  }
+
+  /// Listen to device logs for crash on iOS 18.4+ due to JIT restriction. If
+  /// found, give guided error and throw tool exit. Returns null and does not
+  /// listen if device is less than iOS 18.4.
+  Future<LogInterceptor?> _jitCrashInterceptor() async {
+    // Currently only checking for kJITCrashFailureMessage, which only should
+    // be checked on iOS 18.4+.
+    if (sdkVersion == null || sdkVersion! < Version(18, 4, null)) {
+      return null;
+    }
+    final String deviceSdkVersion = await sdkNameAndVersion;
+    return LogInterceptor(
+      identifier: kJITCrashLogInterceptorIdentifier,
+      pattern: kJITCrashFailureMessage,
+      action: (String message) {
+        throwToolExit(jitCrashFailureInstructions(deviceSdkVersion));
+      },
+      excludeFromStream: false,
+    );
   }
 
   ProtocolDiscovery _setupDebuggerAndVmServiceDiscovery({
@@ -786,7 +1056,6 @@ class IOSDevice extends Device {
       app: package,
       usingCISystem: debuggingOptions.usingCISystem,
     );
-
     // If the device supports syslog reading, prefer launching the app without
     // attaching the debugger to avoid the overhead of the unnecessary extra running process.
     if (majorSdkVersion >= IOSDeviceLogReader.minimumUniversalLoggingSdkVersion) {
@@ -810,25 +1079,43 @@ class IOSDevice extends Device {
       hostPort: debuggingOptions.hostVmServicePort,
       devicePort: debuggingOptions.deviceVmServicePort,
       ipv6: debuggingOptions.ipv6,
-      logger: _logger,
+      logger: toolContext.logger,
     );
   }
 
+  /// Whether the LLDB debugger should be attached.
+  ///
+  /// The LLDB debugger should only be attached in debug mode or if the user uses the
+  /// `--ios-profile-debugger` flag in profile mode.
+  bool shouldAttachLLDBDebugger(DebuggingOptions debuggingOptions) {
+    return debuggingOptions.buildInfo.isDebug ||
+        (debuggingOptions.buildInfo.isProfile && (debuggingOptions.iosProfileDebugger ?? false));
+  }
+
+  /// Uses either `devicectl` or Xcode automation to install, launch, and debug
+  /// apps on physical iOS devices.
+  ///
   /// Starting with Xcode 15 and iOS 17, `ios-deploy` stopped working due to
   /// the new CoreDevice connectivity stack. Previously, `ios-deploy` was used
   /// to install the app, launch the app, and start `debugserver`.
+  ///
   /// Xcode 15 introduced a new command line tool called `devicectl` that
   /// includes much of the functionality supplied by `ios-deploy`. However,
-  /// `devicectl` lacks the ability to start a `debugserver` and therefore `ptrace`, which are needed
-  /// for debug mode due to using a JIT Dart VM.
+  /// `devicectl` lacked the ability to start a `debugserver` and therefore `ptrace`,
+  /// which are needed for debug mode due to using a JIT Dart VM.
+  ///
+  /// Xcode 16 introduced a command to lldb that allows you to start a debugserver, which
+  /// can be used in unison with `devicectl`.
   ///
   /// Therefore, when starting an app on a CoreDevice, use `devicectl` when
-  /// debugging is not enabled. Otherwise, use Xcode automation.
-  Future<bool> _startAppOnCoreDevice({
+  /// debugging is not enabled. If using Xcode 16, use `devicectl` and `lldb`.
+  /// Otherwise use Xcode automation.
+  Future<(bool, IOSDeploymentMethod)> _startAppOnCoreDevice({
     required DebuggingOptions debuggingOptions,
     required IOSApp package,
     required List<String> launchArguments,
     required String? mainPath,
+    required bool shouldAttachDebugger,
     required ShutdownHooks shutdownHooks,
     @visibleForTesting Duration? discoveryTimeout,
   }) async {
@@ -836,103 +1123,181 @@ class IOSDevice extends Device {
       // Release mode
 
       // Install app to device
-      final bool installSuccess = await _coreDeviceControl.installApp(
+      final (bool installSuccess, _) = await _coreDeviceControl.installApp(
         deviceId: id,
         bundlePath: package.deviceBundlePath,
       );
       if (!installSuccess) {
-        return installSuccess;
+        return (installSuccess, IOSDeploymentMethod.coreDeviceWithoutDebugger);
       }
 
       // Launch app to device
-      final bool launchSuccess = await _coreDeviceControl.launchApp(
+      final IOSCoreDeviceLaunchResult? launchResult = await _coreDeviceControl.launchApp(
         deviceId: id,
         bundleId: package.id,
         launchArguments: launchArguments,
       );
+      final bool launchSuccess = launchResult != null && launchResult.outcome == 'success';
 
-      return launchSuccess;
-    } else {
-      _logger.printStatus(
-        'You may be prompted to give access to control Xcode. Flutter uses Xcode '
-        'to run your app. If access is not allowed, you can change this through '
-        'your Settings > Privacy & Security > Automation.',
-      );
-      final int launchTimeout = isWirelesslyConnected ? 45 : 30;
-      final Timer timer = Timer(discoveryTimeout ?? Duration(seconds: launchTimeout), () {
-        _logger.printError(
-          'Xcode is taking longer than expected to start debugging the app. '
-          'Ensure the project is opened in Xcode.',
-        );
-      });
-
-      XcodeDebugProject debugProject;
-      final FlutterProject flutterProject = FlutterProject.current();
-
-      if (package is PrebuiltIOSApp) {
-        debugProject = await _xcodeDebug.createXcodeProjectWithCustomBundle(
-          package.deviceBundlePath,
-          templateRenderer: globals.templateRenderer,
-          verboseLogging: _logger.isVerbose,
-        );
-      } else if (package is BuildableIOSApp) {
-        // Before installing/launching/debugging with Xcode, update the build
-        // settings to use a custom configuration build directory so Xcode
-        // knows where to find the app bundle to launch.
-        final Directory bundle = _fileSystem.directory(package.deviceBundlePath);
-        await updateGeneratedXcodeProperties(
-          project: flutterProject,
-          buildInfo: debuggingOptions.buildInfo,
-          targetOverride: mainPath,
-          configurationBuildDir: bundle.parent.absolute.path,
-        );
-
-        final IosProject project = package.project;
-        final XcodeProjectInfo? projectInfo = await project.projectInfo();
-        if (projectInfo == null) {
-          globals.printError('Xcode project not found.');
-          return false;
-        }
-        if (project.xcodeWorkspace == null) {
-          globals.printError('Unable to get Xcode workspace.');
-          return false;
-        }
-        final String? scheme = projectInfo.schemeFor(debuggingOptions.buildInfo);
-        if (scheme == null) {
-          projectInfo.reportFlavorNotFoundAndExit();
-        }
-
-        _xcodeDebug.ensureXcodeDebuggerLaunchAction(project.xcodeProjectSchemeFile(scheme: scheme));
-
-        debugProject = XcodeDebugProject(
-          scheme: scheme,
-          xcodeProject: project.xcodeProject,
-          xcodeWorkspace: project.xcodeWorkspace!,
-          hostAppProjectName: project.hostAppProjectName,
-          expectedConfigurationBuildDir: bundle.parent.absolute.path,
-          verboseLogging: _logger.isVerbose,
-        );
-      } else {
-        // This should not happen. Currently, only PrebuiltIOSApp and
-        // BuildableIOSApp extend from IOSApp.
-        _logger.printError('IOSApp type ${package.runtimeType} is not recognized.');
-        return false;
-      }
-
-      final bool debugSuccess = await _xcodeDebug.debugApp(
-        project: debugProject,
-        deviceId: id,
-        launchArguments: launchArguments,
-      );
-      timer.cancel();
-
-      // Kill Xcode on shutdown when running from CI
-      if (debuggingOptions.usingCISystem) {
-        shutdownHooks.addShutdownHook(() => _xcodeDebug.exit(force: true));
-      }
-
-      return debugSuccess;
+      return (launchSuccess, IOSDeploymentMethod.coreDeviceWithoutDebugger);
     }
+
+    final ToolContext(
+      :FileSystem fs,
+      :Logger logger,
+      shutdownHooks: ShutdownHooks defaultShutdownHooks,
+    ) = toolContext;
+    IOSDeploymentMethod? deploymentMethod;
+
+    // Xcode 16 introduced a way to start and attach to a debugserver through LLDB.
+    // However, it doesn't work reliably until Xcode 26.
+    // Use LLDB if Xcode version is greater than 26 and the feature is enabled.
+    final Version? xcodeVersion = _xcode.currentVersion;
+    if (xcodeVersion != null && xcodeVersion.major >= 26 && _featureFlags.isLLDBDebuggingEnabled) {
+      final DeviceLogReader deviceLogReader = getLogReader(
+        app: package,
+        usingCISystem: debuggingOptions.usingCISystem,
+      );
+      if (deviceLogReader is IOSDeviceLogReader) {
+        await deviceLogReader.listenToCoreDeviceLauncher(_coreDeviceLauncher);
+      }
+
+      if (shouldAttachDebugger) {
+        final bool launchSuccess = await _coreDeviceLauncher.launchAppWithLLDBDebugger(
+          deviceId: id,
+          deviceSupport: deviceSupport,
+          bundlePath: package.deviceBundlePath,
+          bundleId: package.id,
+          launchArguments: launchArguments,
+          shutdownHooks: defaultShutdownHooks,
+          mode: debuggingOptions.buildInfo.mode,
+        );
+
+        if (launchSuccess) {
+          return (launchSuccess, IOSDeploymentMethod.coreDeviceWithLLDB);
+        } else {
+          deploymentMethod = IOSDeploymentMethod.coreDeviceWithXcodeFallback;
+          _analytics.send(
+            Event.appleUsageEvent(
+              workflow: 'ios-physical-deployment',
+              parameter: IOSDeploymentMethod.coreDeviceWithLLDB.name,
+              result: 'launch failed',
+            ),
+          );
+        }
+      } else {
+        final bool launchSuccess = await _coreDeviceLauncher.launchAppAndStreamLogsWithoutDebugger(
+          deviceId: id,
+          bundlePath: package.deviceBundlePath,
+          bundleId: package.id,
+          launchArguments: launchArguments,
+          shutdownHooks: defaultShutdownHooks,
+        );
+
+        if (launchSuccess) {
+          return (launchSuccess, IOSDeploymentMethod.coreDeviceWithoutDebugger);
+        } else {
+          deploymentMethod = IOSDeploymentMethod.coreDeviceWithXcodeFallback;
+          _analytics.send(
+            Event.appleUsageEvent(
+              workflow: 'ios-physical-deployment',
+              parameter: IOSDeploymentMethod.coreDeviceWithoutDebugger.name,
+              result: 'launch failed',
+            ),
+          );
+        }
+      }
+    }
+
+    deploymentMethod ??= IOSDeploymentMethod.coreDeviceWithXcode;
+
+    // If LLDB is not available or fails, fallback to using Xcode.
+    logger.printStatus(
+      'You may be prompted to give access to control Xcode. Flutter uses Xcode '
+      'to run your app. If access is not allowed, you can change this through '
+      'your Settings > Privacy & Security > Automation.',
+    );
+    final launchTimeout = isWirelesslyConnected ? 45 : 30;
+    final timer = Timer(discoveryTimeout ?? Duration(seconds: launchTimeout), () {
+      logger.printError(
+        'Xcode is taking longer than expected to start debugging the app. '
+        'If the issue persists, try closing Xcode and re-running your Flutter command.',
+      );
+    });
+
+    XcodeDebugProject debugProject;
+
+    if (package is PrebuiltIOSApp) {
+      debugProject = await _xcodeDebug.createXcodeProjectWithCustomBundle(
+        package.deviceBundlePath,
+        templateRenderer: _templateRenderer,
+        verboseLogging: logger.isVerbose,
+      );
+    } else if (package is BuildableIOSApp) {
+      // Before installing/launching/debugging with Xcode, update the build
+      // settings to use a custom configuration build directory so Xcode
+      // knows where to find the app bundle to launch.
+      final Directory bundle = fs.directory(package.deviceBundlePath);
+      await updateGeneratedXcodeProperties(
+        project: package.project.parent,
+        buildInfo: debuggingOptions.buildInfo,
+        targetOverride: mainPath,
+        configurationBuildDir: bundle.parent.absolute.path,
+        toolContext: toolContext,
+      );
+
+      final IosProject project = package.project;
+      final XcodeProjectInfo? projectInfo = await project.projectInfo();
+      if (projectInfo == null) {
+        logger.printError('Xcode project not found.');
+        return (false, deploymentMethod);
+      }
+      if (project.xcodeWorkspace == null) {
+        logger.printError('Unable to get Xcode workspace.');
+        return (false, deploymentMethod);
+      }
+      final String? scheme = projectInfo.schemeFor(debuggingOptions.buildInfo);
+      if (scheme == null) {
+        projectInfo.reportFlavorNotFoundAndExit();
+      }
+
+      _xcodeDebug.ensureXcodeDebuggerLaunchAction(project.xcodeProjectSchemeFile(scheme: scheme));
+
+      debugProject = XcodeDebugProject(
+        scheme: scheme,
+        xcodeProject: project.xcodeProject,
+        xcodeWorkspace: project.xcodeWorkspace!,
+        hostAppProjectName: project.hostAppProjectName,
+        expectedConfigurationBuildDir: bundle.parent.absolute.path,
+        verboseLogging: logger.isVerbose,
+      );
+    } else {
+      // This should not happen. Currently, only PrebuiltIOSApp and
+      // BuildableIOSApp extend from IOSApp.
+      logger.printError('IOSApp type ${package.runtimeType} is not recognized.');
+      return (false, deploymentMethod);
+    }
+
+    // Core Devices (iOS 17 devices) are debugged through Xcode so don't
+    // include these flags, which are used to check if the app was launched
+    // via Flutter CLI and `ios-deploy`.
+    final List<String> filteredLaunchArguments = launchArguments
+        .where((String arg) => arg != '--enable-checked-mode' && arg != '--verify-entry-points')
+        .toList();
+
+    final bool debugSuccess = await _xcodeDebug.debugApp(
+      project: debugProject,
+      deviceId: id,
+      launchArguments: filteredLaunchArguments,
+    );
+    timer.cancel();
+
+    // Kill Xcode on shutdown when running from CI
+    if (debuggingOptions.usingCISystem) {
+      shutdownHooks.addShutdownHook(() => _xcodeDebug.exit(force: true));
+    }
+
+    return (debugSuccess, deploymentMethod);
   }
 
   @override
@@ -945,7 +1310,7 @@ class IOSDevice extends Device {
     if (_xcodeDebug.debugStarted) {
       return _xcodeDebug.exit();
     }
-    return false;
+    return _coreDeviceLauncher.stopApp(deviceId: id);
   }
 
   @override
@@ -968,6 +1333,7 @@ class IOSDevice extends Device {
         app: app,
         iMobileDevice: _iMobileDevice,
         usingCISystem: usingCISystem,
+        xcode: _xcode,
       ),
     );
   }
@@ -978,13 +1344,15 @@ class IOSDevice extends Device {
   }
 
   @override
-  DevicePortForwarder get portForwarder =>
-      _portForwarder ??= IOSDevicePortForwarder(
-        logger: _logger,
-        iproxy: _iproxy,
-        id: id,
-        operatingSystemUtils: globals.os,
-      );
+  DevicePortForwarder get portForwarder {
+    final ToolContext(:Logger logger, :OperatingSystemUtils os) = toolContext;
+    return _portForwarder ??= IOSDevicePortForwarder(
+      logger: logger,
+      iproxy: _iproxy,
+      id: id,
+      operatingSystemUtils: os,
+    );
+  }
 
   @visibleForTesting
   set portForwarder(DevicePortForwarder forwarder) {
@@ -1006,15 +1374,19 @@ class IOSDevice extends Device {
     final bool compatibleWithProtocolDiscovery =
         majorSdkVersion < IOSDeviceLogReader.minimumUniversalLoggingSdkVersion &&
         !isWirelesslyConnected;
-    final MdnsVMServiceDiscoveryForAttach mdnsVMServiceDiscoveryForAttach =
-        MdnsVMServiceDiscoveryForAttach(
-          device: this,
-          appId: appId,
-          deviceVmservicePort: filterDevicePort,
-          hostVmservicePort: expectedHostPort,
-          usesIpv6: ipv6,
-          useDeviceIPAsHost: isWirelesslyConnected,
-        );
+    final mdnsVMServiceDiscoveryForAttach = MdnsVMServiceDiscoveryForAttach(
+      device: this,
+      mdnsVmServiceDiscovery: _mdnsVmServiceDiscovery,
+      appId: appId,
+      deviceVmservicePort: filterDevicePort,
+      hostVmservicePort: expectedHostPort,
+      // If compatible with protocol discovery via logs, do not throw on mDNS
+      // error so DelegateVMServiceDiscoveryForAttach can fall back to log-based
+      // discovery.
+      throwOnError: !compatibleWithProtocolDiscovery,
+      useDeviceIPAsHost: isWirelesslyConnected,
+      usesIpv6: ipv6,
+    );
 
     if (compatibleWithProtocolDiscovery) {
       return DelegateVMServiceDiscoveryForAttach(<VMServiceDiscoveryForAttach>[
@@ -1035,17 +1407,42 @@ class IOSDevice extends Device {
 
   @override
   bool get supportsScreenshot {
-    if (isCoreDevice) {
-      // `idevicescreenshot` stopped working with iOS 17 / Xcode 15
-      // (https://github.com/flutter/flutter/issues/128598).
-      return false;
+    final Version? xcodeVersion = _xcode.currentVersion;
+    if (isCoreDevice && xcodeVersion != null && xcodeVersion.major >= 27) {
+      return _xcode.isDevicectlInstalled;
     }
-    return _iMobileDevice.isInstalled;
+    return false;
   }
 
   @override
   Future<void> takeScreenshot(File outputFile) async {
-    await _iMobileDevice.takeScreenshot(outputFile, id, connectionInterface);
+    final Version? xcodeVersion = _xcode.currentVersion;
+    if (isCoreDevice && xcodeVersion != null && xcodeVersion.major >= 27) {
+      var success = false;
+      try {
+        success = await _coreDeviceControl.takeScreenshot(
+          deviceId: id,
+          destination: outputFile.path,
+        );
+      } on Exception catch (error) {
+        final errorMessage = error.toString();
+        if (errorMessage.contains('CoreDeviceError error 4000') ||
+            errorMessage.contains('CoreDeviceError error 4016') ||
+            errorMessage.contains('RemotePairingError error 2') ||
+            errorMessage.contains('Connection was invalidated')) {
+          throwToolExit(
+            'Failed to establish a connection to the device. '
+            'Please make sure the device is available and try again.',
+          );
+        }
+        throwToolExit('Failed to take screenshot with devicectl: $error');
+      }
+      if (success) {
+        return;
+      }
+      throwToolExit('Failed to take screenshot with devicectl.');
+    }
+    throwToolExit('flutter screenshot requires Xcode 27 or higher.');
   }
 
   @override
@@ -1055,9 +1452,9 @@ class IOSDevice extends Device {
 
   @override
   Future<void> dispose() async {
-    for (final DeviceLogReader logReader in _logReaders.values) {
-      logReader.dispose();
-    }
+    await Future.wait(<Future<void>>[
+      for (final DeviceLogReader logReader in _logReaders.values) logReader.dispose(),
+    ]);
     _logReaders.clear();
     await _portForwarder?.dispose();
   }
@@ -1077,13 +1474,13 @@ class IOSDevice extends Device {
 /// See: [vis(3) manpage](https://www.freebsd.org/cgi/man.cgi?query=vis&sektion=3)
 String decodeSyslog(String line) {
   // UTF-8 values for \, M, -, ^.
-  const int kBackslash = 0x5c;
-  const int kM = 0x4d;
-  const int kDash = 0x2d;
-  const int kCaret = 0x5e;
+  const kBackslash = 0x5c;
+  const kM = 0x4d;
+  const kDash = 0x2d;
+  const kCaret = 0x5e;
 
   // Mask for the UTF-8 digit range.
-  const int kNum = 0x30;
+  const kNum = 0x30;
 
   // Returns true when `byte` is within the UTF-8 7-bit digit range (0x30 to 0x39).
   bool isDigit(int byte) => (byte & 0xf0) == kNum;
@@ -1093,8 +1490,8 @@ String decodeSyslog(String line) {
 
   try {
     final List<int> bytes = utf8.encode(line);
-    final List<int> out = <int>[];
-    for (int i = 0; i < bytes.length;) {
+    final out = <int>[];
+    for (var i = 0; i < bytes.length;) {
       if (bytes[i] != kBackslash || i > bytes.length - 4) {
         // Unmapped byte: copy as-is.
         out.add(bytes[i++]);
@@ -1123,8 +1520,98 @@ String decodeSyslog(String line) {
   }
 }
 
-class IOSDeviceLogReader extends DeviceLogReader {
+/// When receiving logs from a device, a [LogInterceptor] can be used to match against a log and
+/// perform an [action] if the [pattern] matches.
+class LogInterceptor {
+  LogInterceptor({
+    required this.identifier,
+    required this.pattern,
+    required this.action,
+    required this.excludeFromStream,
+  });
+
+  /// Unique identifier to make for easy removal from a list.
+  final String identifier;
+
+  /// Logs will be checked to see if they contain the [pattern].
+  final Pattern pattern;
+
+  /// If the log contain the [pattern], the [action] will be called.
+  final void Function(String message) action;
+
+  /// If `true`, the log will be excluded from being added to the stream.
+  final bool excludeFromStream;
+}
+
+/// Shared logic between iOS device log readers, such as [IOSDeviceLogReader]
+/// for physical iOS devices and _IOSSimulatorLogReader for simulators.
+abstract class SharedIOSDeviceLogReader extends DeviceLogReader {
+  @visibleForOverriding
+  /// [StreamController] for iOS device logs.
+  StreamController<String> get linesController;
+
+  /// Interceptors that should be checked with every log.
+  final List<LogInterceptor> _logInterceptors = [];
+
+  void addLogInterceptor(LogInterceptor interceptor) {
+    _logInterceptors.add(interceptor);
+  }
+
+  /// Once removed, the [LogInterceptor] will no longer intercept logs.
+  void removeLogInterceptor(LogInterceptor interceptor) {
+    _logInterceptors.remove(interceptor);
+  }
+
+  /// Remove where [LogInterceptor.identifier] matches [identifier]. Once removed, the
+  /// [LogInterceptor] will no longer intercept logs.
+  void removeLogInterceptorByIdentifier(String identifier) {
+    _logInterceptors.removeWhere((item) => item.identifier == identifier);
+  }
+
+  /// Checks if the [message] matches any [_logInterceptors] and performs the corresponding action
+  /// of the first matched interceptor.
+  ///
+  /// Returns `true` if the log should be not added to the [StreamController] to be displayed to the user.
+  bool _interceptLog(String message) {
+    for (final LogInterceptor interceptor in _logInterceptors) {
+      if (message.contains(interceptor.pattern)) {
+        interceptor.action(message);
+        if (interceptor.excludeFromStream) {
+          return true;
+        }
+        return false;
+      }
+    }
+    return false;
+  }
+
+  /// Adds [message] to the [linesController] if the [StreamController] is open and the log is not
+  /// intercepted.
+  void addLogToStream(String message) {
+    // Sometimes (race condition?) we try to send a log after the controller has
+    // been closed. See https://github.com/flutter/flutter/issues/99021 for more
+    // context.
+    if (!linesController.isClosed && !_interceptLog(message)) {
+      linesController.add(message);
+    }
+  }
+}
+
+/// Listens to multiple logging sources to get the logs from the physical iOS device.
+///
+/// Potential logging sources include:
+///   * `idevicesyslog`
+///   * `ios-deploy`
+///   * `devicectl` and `lldb`
+///   * Unified Logging (Dart VM)
+///
+/// Not all logging sources work on all devices. See [logSources] for limitations.
+///
+/// Logs are added to the [linesController] and consumed through the [logLines] stream by
+/// [FlutterDevice.startEchoingDeviceLog].
+class IOSDeviceLogReader extends SharedIOSDeviceLogReader {
   IOSDeviceLogReader._(
+    this._xcode,
     this._iMobileDevice,
     this._majorSdkVersion,
     this._deviceId,
@@ -1145,10 +1632,12 @@ class IOSDeviceLogReader extends DeviceLogReader {
     required IOSDevice device,
     IOSApp? app,
     required IMobileDevice iMobileDevice,
+    required Xcode? xcode,
     bool usingCISystem = false,
   }) {
     final String appName = app?.name?.replaceAll('.app', '') ?? '';
     return IOSDeviceLogReader._(
+      xcode,
       iMobileDevice,
       device.majorSdkVersion,
       device.id,
@@ -1163,6 +1652,7 @@ class IOSDeviceLogReader extends DeviceLogReader {
   /// Create an [IOSDeviceLogReader] for testing.
   factory IOSDeviceLogReader.test({
     required IMobileDevice iMobileDevice,
+    required Xcode? xcode,
     bool useSyslog = true,
     bool usingCISystem = false,
     int? majorSdkVersion,
@@ -1171,6 +1661,7 @@ class IOSDeviceLogReader extends DeviceLogReader {
   }) {
     final int sdkVersion = majorSdkVersion ?? (useSyslog ? 12 : 13);
     return IOSDeviceLogReader._(
+      xcode,
       iMobileDevice,
       sdkVersion,
       '1234',
@@ -1189,6 +1680,7 @@ class IOSDeviceLogReader extends DeviceLogReader {
   final bool _isWirelesslyConnected;
   final bool _isCoreDevice;
   final IMobileDevice _iMobileDevice;
+  final Xcode? _xcode;
   final bool _usingCISystem;
 
   // Matches a syslog line from the runner.
@@ -1197,36 +1689,32 @@ class IOSDeviceLogReader extends DeviceLogReader {
   // Similar to above, but allows ~arbitrary components instead of "Runner"
   // and "Flutter". The regex tries to strike a balance between not producing
   // false positives and not producing false negatives.
-  final RegExp _anyLineRegex = RegExp(r'\w+(\([^)]*\))?\[\d+\] <[A-Za-z]+>: ');
+  final _anyLineRegex = RegExp(r'\w+(\([^)]*\))?\[\d+\] <[A-Za-z]+>: ');
 
   // Logging from native code/Flutter engine is prefixed by timestamp and process metadata:
   // 2020-09-15 19:15:10.931434-0700 Runner[541:226276] Did finish launching.
   // 2020-09-15 19:15:10.931434-0700 Runner[541:226276] [Category] Did finish launching.
   //
   // Logging from the dart code has no prefixing metadata.
-  final RegExp _debuggerLoggingRegex = RegExp(r'^\S* \S* \S*\[[0-9:]*] (.*)');
+  final _debuggerLoggingRegex = RegExp(r'^\S* \S* \S*\[[0-9:]*] (.*)');
 
+  @override
   @visibleForTesting
-  late final StreamController<String> linesController = StreamController<String>.broadcast(
+  late final linesController = StreamController<String>.broadcast(
     onListen: _listenToSysLog,
     onCancel: dispose,
   );
 
-  // Sometimes (race condition?) we try to send a log after the controller has
-  // been closed. See https://github.com/flutter/flutter/issues/99021 for more
-  // context.
   @visibleForTesting
   void addToLinesController(String message, IOSDeviceLogSource source) {
-    if (!linesController.isClosed) {
-      if (_excludeLog(message, source)) {
-        return;
-      }
-      linesController.add(message);
+    if (_excludeLog(message, source)) {
+      return;
     }
+    addLogToStream(message);
   }
 
   /// Used to track messages prefixed with "flutter:" from the fallback log source.
-  final List<String> _fallbackStreamFlutterMessages = <String>[];
+  final _fallbackStreamFlutterMessages = <String>[];
 
   /// Used to track if a message prefixed with "flutter:" has been received from the primary log.
   bool primarySourceFlutterLogReceived = false;
@@ -1275,10 +1763,19 @@ class IOSDeviceLogReader extends DeviceLogReader {
     return false;
   }
 
-  final List<StreamSubscription<void>> _loggingSubscriptions = <StreamSubscription<void>>[];
+  final _loggingSubscriptions = <StreamSubscription<void>>[];
 
   @override
   Stream<String> get logLines => linesController.stream;
+
+  final _coreDeviceLoggingSource = CoreDeviceLoggingSource();
+  Future<void> listenToCoreDeviceLauncher(IOSCoreDeviceLauncher launcher) async {
+    if (!useCoreDeviceLogging) {
+      return;
+    }
+    _coreDeviceLoggingSource.coreDeviceLauncher = launcher;
+    await _coreDeviceLoggingSource.listenToLogs(addToLinesController, linesController);
+  }
 
   FlutterVmService? _connectedVmService;
 
@@ -1288,7 +1785,7 @@ class IOSDeviceLogReader extends DeviceLogReader {
     _connectedVmService = connectedVmService;
   }
 
-  static const int minimumUniversalLoggingSdkVersion = 13;
+  static const minimumUniversalLoggingSdkVersion = 13;
 
   /// Determine the primary and fallback source for device logs.
   ///
@@ -1301,6 +1798,15 @@ class IOSDeviceLogReader extends DeviceLogReader {
     // Also, `idevicesyslog` does not work with iOS 17 wireless devices, so use the
     // Dart VM for wireless devices.
     if (_isCoreDevice) {
+      // `idevicesyslog` stopped working with at least Xcode 26 (may have been before).
+      // Instead, use logging from `devicectl` and `lldb`.
+      final Version? xcodeVersion = _xcode?.currentVersion;
+      if (xcodeVersion != null && xcodeVersion.major >= 26) {
+        return _IOSDeviceLogSources(
+          primarySource: IOSDeviceLogSource.devicectlAndLldb,
+          fallbackSource: IOSDeviceLogSource.unifiedLogging,
+        );
+      }
       if (_isWirelesslyConnected) {
         return _IOSDeviceLogSources(primarySource: IOSDeviceLogSource.unifiedLogging);
       }
@@ -1368,6 +1874,13 @@ class IOSDeviceLogReader extends DeviceLogReader {
         logSources.fallbackSource == IOSDeviceLogSource.iosDeploy;
   }
 
+  /// Whether `devicectl` and `lldb` are used as the primary or fallback source for device logs.
+  @visibleForTesting
+  bool get useCoreDeviceLogging {
+    return logSources.primarySource == IOSDeviceLogSource.devicectlAndLldb ||
+        logSources.fallbackSource == IOSDeviceLogSource.devicectlAndLldb;
+  }
+
   /// Listen to Dart VM for logs on iOS 13 or greater.
   Future<void> _listenToUnifiedLoggingEvents(FlutterVmService connectedVmService) async {
     if (!useUnifiedLogging) {
@@ -1399,7 +1912,8 @@ class IOSDeviceLogReader extends DeviceLogReader {
     ]);
   }
 
-  /// Log reader will listen to [debugger.logLines] and will detach debugger on dispose.
+  /// Log reader will listen to [IOSDeployDebugger.logLines] and
+  /// will detach debugger on dispose.
   IOSDeployDebugger? get debuggerStream => _iosDeployDebugger;
 
   /// Send messages from ios-deploy debugger stream to device log reader stream.
@@ -1430,21 +1944,15 @@ class IOSDeviceLogReader extends DeviceLogReader {
   String _debuggerLineHandler(String line) =>
       _debuggerLoggingRegex.firstMatch(line)?.group(1) ?? line;
 
-  /// Start and listen to idevicesyslog to get device logs for iOS versions
-  /// prior to 13 or if [useBothLogDeviceReaders] is true.
+  /// Start and listen to `idevicesyslog` to get device logs for iOS versions
+  /// prior to 13 or if [useSyslogLogging] and [useIOSDeployLogging] are `true`.
   void _listenToSysLog() {
     if (!useSyslogLogging) {
       return;
     }
     _iMobileDevice.startLogger(_deviceId, _isWirelesslyConnected).then<void>((Process process) {
-      process.stdout
-          .transform<String>(utf8.decoder)
-          .transform<String>(const LineSplitter())
-          .listen(_newSyslogLineHandler());
-      process.stderr
-          .transform<String>(utf8.decoder)
-          .transform<String>(const LineSplitter())
-          .listen(_newSyslogLineHandler());
+      process.stdout.transform(utf8LineDecoder).listen(_newSyslogLineHandler());
+      process.stderr.transform(utf8LineDecoder).listen(_newSyslogLineHandler());
       process.exitCode.whenComplete(() {
         if (!linesController.hasListener) {
           return;
@@ -1472,7 +1980,7 @@ class IOSDeviceLogReader extends DeviceLogReader {
   // after matching a log line from the runner. When in printing mode, we print
   // all lines until we find the start of another log message (from any app).
   void Function(String line) _newSyslogLineHandler() {
-    bool printing = false;
+    var printing = false;
 
     return (String line) {
       if (printing) {
@@ -1496,12 +2004,15 @@ class IOSDeviceLogReader extends DeviceLogReader {
   }
 
   @override
-  void dispose() {
-    for (final StreamSubscription<void> loggingSubscription in _loggingSubscriptions) {
-      loggingSubscription.cancel();
-    }
+  Future<void> dispose() async {
+    final futures = <Future<void>>[
+      for (final StreamSubscription<void> loggingSubscription in _loggingSubscriptions)
+        loggingSubscription.cancel(),
+      ?_iosDeployDebugger?.detach(),
+      _coreDeviceLoggingSource.dispose(),
+    ];
     idevicesyslogProcess?.kill();
-    _iosDeployDebugger?.detach();
+    await Future.wait(futures);
   }
 }
 
@@ -1514,6 +2025,9 @@ enum IOSDeviceLogSource {
 
   /// Gets logs from the Dart VM Service.
   unifiedLogging,
+
+  /// Gets logs from `devicectl` and `lldb`
+  devicectlAndLldb,
 }
 
 class _IOSDeviceLogSources {
@@ -1523,18 +2037,73 @@ class _IOSDeviceLogSources {
   final IOSDeviceLogSource? fallbackSource;
 }
 
+@visibleForTesting
+class CoreDeviceLoggingSource {
+  IOSCoreDeviceLauncher? coreDeviceLauncher;
+  final _loggingSubscriptions = <StreamSubscription<void>>[];
+
+  Future<void> listenToLogs(
+    void Function(String, IOSDeviceLogSource) onLogMessage,
+    StreamController<String> linesController,
+  ) async {
+    final IOSCoreDeviceLogForwarder? debugger = coreDeviceLauncher?.coreDeviceLogForwarder;
+    if (debugger != null) {
+      _loggingSubscriptions.add(
+        debugger.logLines.listen(
+          (String line) =>
+              onLogMessage(_debuggerLineHandler(line), IOSDeviceLogSource.devicectlAndLldb),
+          onError: linesController.addError,
+          onDone: linesController.close,
+          cancelOnError: true,
+        ),
+      );
+    }
+
+    final LLDBLogForwarder? lldbLogForwarder = coreDeviceLauncher?.lldbLogForwarder;
+    if (lldbLogForwarder != null) {
+      _loggingSubscriptions.add(
+        lldbLogForwarder.logLines.listen(
+          (String line) =>
+              onLogMessage(_debuggerLineHandler(line), IOSDeviceLogSource.devicectlAndLldb),
+          onError: linesController.addError,
+          onDone: linesController.close,
+          cancelOnError: true,
+        ),
+      );
+    }
+  }
+
+  // Logging from native code/Flutter engine is prefixed by timestamp and process metadata:
+  // 2020-09-15 19:15:10.931434-0700 Runner[541:226276] Did finish launching.
+  // 2020-09-15 19:15:10.931434-0700 Runner[541:226276] [Category] Did finish launching.
+  //
+  // Logging from the dart code has no prefixing metadata.
+  final _debuggerLoggingRegex = RegExp(r'^\S* \S* \S*\[[0-9:]*] (.*)');
+
+  // Strip off the logging metadata (leave the category), or just echo the line.
+  String _debuggerLineHandler(String line) =>
+      _debuggerLoggingRegex.firstMatch(line)?.group(1) ?? line;
+
+  Future<void> dispose() async {
+    final futures = <Future<void>>[
+      for (final StreamSubscription<void> loggingSubscription in _loggingSubscriptions)
+        loggingSubscription.cancel(),
+      ?coreDeviceLauncher?.lldbLogForwarder.exit(),
+      ?coreDeviceLauncher?.coreDeviceLogForwarder.exit(),
+    ];
+    await Future.wait(futures);
+  }
+}
+
 /// A [DevicePortForwarder] specialized for iOS usage with iproxy.
 class IOSDevicePortForwarder extends DevicePortForwarder {
   /// Create a new [IOSDevicePortForwarder].
   IOSDevicePortForwarder({
-    required Logger logger,
-    required String id,
-    required IProxy iproxy,
-    required OperatingSystemUtils operatingSystemUtils,
-  }) : _logger = logger,
-       _id = id,
-       _iproxy = iproxy,
-       _operatingSystemUtils = operatingSystemUtils;
+    required this._logger,
+    required this._id,
+    required this._iproxy,
+    required this._operatingSystemUtils,
+  });
 
   /// Create a [IOSDevicePortForwarder] for testing.
   ///
@@ -1569,7 +2138,7 @@ class IOSDevicePortForwarder extends DevicePortForwarder {
     ports.forEach(forwardedPorts.add);
   }
 
-  static const Duration _kiProxyPortForwardTimeout = Duration(seconds: 1);
+  static const _kiProxyPortForwardTimeout = Duration(seconds: 1);
 
   @override
   Future<int> forward(int devicePort, {int? hostPort}) async {
@@ -1582,13 +2151,15 @@ class IOSDevicePortForwarder extends DevicePortForwarder {
 
     Process? process;
 
-    bool connected = false;
+    var connected = false;
     while (!connected) {
       _logger.printTrace('Attempting to forward device port $devicePort to host port $hostPort');
       process = await _iproxy.forward(devicePort, hostPort!, _id);
       // TODO(ianh): This is a flaky race condition, https://github.com/libimobiledevice/libimobiledevice/issues/674
-      connected =
-          !await process.stdout.isEmpty.timeout(_kiProxyPortForwardTimeout, onTimeout: () => false);
+      connected = !await process.stdout.isEmpty.timeout(
+        _kiProxyPortForwardTimeout,
+        onTimeout: () => false,
+      );
       if (!connected) {
         process.kill();
         if (autoselect) {
@@ -1604,7 +2175,7 @@ class IOSDevicePortForwarder extends DevicePortForwarder {
     assert(connected);
     assert(process != null);
 
-    final ForwardedPort forwardedPort = ForwardedPort.withContext(hostPort!, devicePort, process);
+    final forwardedPort = ForwardedPort.withContext(hostPort!, devicePort, process);
     _logger.printTrace('Forwarded port $forwardedPort');
     forwardedPorts.add(forwardedPort);
     return hostPort;

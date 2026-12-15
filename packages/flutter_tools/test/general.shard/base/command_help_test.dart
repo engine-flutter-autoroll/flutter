@@ -31,16 +31,15 @@ void _testMessageLength({
     wrapColumn: wrapColumn,
   );
 
-  int expectedWidth = maxTestLineLength;
+  var expectedWidth = maxTestLineLength;
 
   if (stdoutSupportsAnsi) {
-    const int ansiMetaCharactersLength = 33;
+    const ansiMetaCharactersLength = 33;
     expectedWidth += ansiMetaCharactersLength;
   }
 
   expect(commandHelp.I.toString().length, lessThanOrEqualTo(expectedWidth));
   expect(commandHelp.L.toString().length, lessThanOrEqualTo(expectedWidth));
-  expect(commandHelp.M.toString().length, lessThanOrEqualTo(expectedWidth));
   expect(commandHelp.P.toString().length, lessThanOrEqualTo(expectedWidth));
   expect(commandHelp.R.toString().length, lessThanOrEqualTo(expectedWidth));
   expect(commandHelp.S.toString().length, lessThanOrEqualTo(expectedWidth));
@@ -67,12 +66,12 @@ void _testMessageLength({
 void main() {
   group('CommandHelp', () {
     group('toString', () {
-      testWithoutContext('ends with a resetBold when it has parenthetical text', () {
+      test('ends with a resetBold when it has parenthetical text', () {
         // This is apparently required to work around bugs in some terminal clients.
         final Platform platform = FakePlatform(stdoutSupportsAnsi: true);
-        final AnsiTerminal terminal = AnsiTerminal(stdio: FakeStdio(), platform: platform);
+        final terminal = AnsiTerminal(stdio: FakeStdio(), platform: platform);
 
-        final CommandHelpOption commandHelpOption = CommandHelpOption(
+        final commandHelpOption = CommandHelpOption(
           'tester',
           'for testing',
           platform: platform,
@@ -84,12 +83,11 @@ void main() {
         expect(commandHelpOption.toString(), endsWith(AnsiTerminal.resetBold));
       });
 
-      testWithoutContext('should have a bold command key', () {
+      test('should have a bold command key', () {
         final CommandHelp commandHelp = _createCommandHelp(ansi: true, wrapColumn: maxLineWidth);
 
         expect(commandHelp.I.toString(), startsWith('\x1B[1mI\x1B[22m'));
         expect(commandHelp.L.toString(), startsWith('\x1B[1mL\x1B[22m'));
-        expect(commandHelp.M.toString(), startsWith('\x1B[1mM\x1B[22m'));
         expect(commandHelp.P.toString(), startsWith('\x1B[1mP\x1B[22m'));
         expect(commandHelp.R.toString(), startsWith('\x1B[1mR\x1B[22m'));
         expect(commandHelp.S.toString(), startsWith('\x1B[1mS\x1B[22m'));
@@ -112,7 +110,7 @@ void main() {
         expect(commandHelp.w.toString(), startsWith('\x1B[1mw\x1B[22m'));
       });
 
-      testWithoutContext('commands that should have a grey bolden parenthetical text', () {
+      test('commands that should have a grey bolden parenthetical text', () {
         final CommandHelp commandHelp = _createCommandHelp(ansi: true, wrapColumn: maxLineWidth);
 
         expect(commandHelp.I.toString(), contains('\x1B[90m(debugInvertOversizedImages)\x1B[39m'));
@@ -136,40 +134,31 @@ void main() {
         expect(commandHelp.w.toString(), contains('\x1B[90m(debugDumpApp)\x1B[39m'));
       });
 
-      testWithoutContext(
-        'should not create a help text longer than maxLineWidth without ansi support',
-        () {
-          _testMessageLength(
-            stdoutSupportsAnsi: false,
-            wrapColumn: 0,
-            maxTestLineLength: maxLineWidth,
-          );
-        },
-      );
+      test('should not create a help text longer than maxLineWidth without ansi support', () {
+        _testMessageLength(
+          stdoutSupportsAnsi: false,
+          wrapColumn: 0,
+          maxTestLineLength: maxLineWidth,
+        );
+      });
 
-      testWithoutContext(
-        'should not create a help text longer than maxLineWidth with ansi support',
-        () {
-          _testMessageLength(
-            stdoutSupportsAnsi: true,
-            wrapColumn: 0,
-            maxTestLineLength: maxLineWidth,
-          );
-        },
-      );
+      test('should not create a help text longer than maxLineWidth with ansi support', () {
+        _testMessageLength(
+          stdoutSupportsAnsi: true,
+          wrapColumn: 0,
+          maxTestLineLength: maxLineWidth,
+        );
+      });
 
-      testWithoutContext(
-        'should not create a help text longer than outputPreferences.wrapColumn without ansi support',
-        () {
-          _testMessageLength(
-            stdoutSupportsAnsi: false,
-            wrapColumn: OutputPreferences.kDefaultTerminalColumns,
-            maxTestLineLength: OutputPreferences.kDefaultTerminalColumns,
-          );
-        },
-      );
+      test('should not create a help text longer than outputPreferences.wrapColumn without ansi support', () {
+        _testMessageLength(
+          stdoutSupportsAnsi: false,
+          wrapColumn: OutputPreferences.kDefaultTerminalColumns,
+          maxTestLineLength: OutputPreferences.kDefaultTerminalColumns,
+        );
+      });
 
-      testWithoutContext(
+      test(
         'should not create a help text longer than outputPreferences.wrapColumn with ansi support',
         () {
           _testMessageLength(
@@ -180,7 +169,7 @@ void main() {
         },
       );
 
-      testWithoutContext('should create the correct help text with ansi support', () {
+      test('should create the correct help text with ansi support', () {
         final CommandHelp commandHelp = _createCommandHelp(ansi: true, wrapColumn: maxLineWidth);
 
         // The trailing \x1B[22m is to work around reported bugs in some terminal clients.
@@ -195,10 +184,6 @@ void main() {
           equals(
             '\x1B[1mL\x1B[22m Dump layer tree to the console.                               \x1B[90m(debugDumpLayerTree)\x1B[39m\x1B[22m',
           ),
-        );
-        expect(
-          commandHelp.M.toString(),
-          equals('\x1B[1mM\x1B[22m Write SkSL shaders to a unique file in the project directory.'),
         );
         expect(
           commandHelp.P.toString(),
@@ -295,7 +280,7 @@ void main() {
         );
       });
 
-      testWithoutContext('should create the correct help text without ansi support', () {
+      test('should create the correct help text without ansi support', () {
         final CommandHelp commandHelp = _createCommandHelp(ansi: false, wrapColumn: maxLineWidth);
 
         expect(
@@ -303,10 +288,6 @@ void main() {
           equals(
             'I Toggle oversized image inversion.                     (debugInvertOversizedImages)',
           ),
-        );
-        expect(
-          commandHelp.M.toString(),
-          equals('M Write SkSL shaders to a unique file in the project directory.'),
         );
         expect(
           commandHelp.L.toString(),

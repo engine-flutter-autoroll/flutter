@@ -6,20 +6,28 @@ import 'dart:io' as io;
 
 import 'package:flutter_tools/src/base/file_system.dart';
 import 'package:flutter_tools/src/base/io.dart';
-import 'package:flutter_tools/src/globals.dart' as globals;
 
 import '../src/common.dart';
 import 'test_utils.dart';
 
-const String xcodeBackendPath = 'bin/xcode_backend.sh';
-const String xcodeBackendErrorHeader =
+const xcodeBackendPath = 'bin/xcode_backend.sh';
+const xcodeBackendErrorHeader =
     '========================================================================';
 
+// Settings normally supplied by the Generated Flutter xcconfig
+const generatedBuildSettings = <String, String>{
+  'FLUTTER_ROOT': '../..',
+  'FLUTTER_BUILD_DIR': 'build',
+  'FLUTTER_BUILD_NAME': '1.0.0',
+  'FLUTTER_BUILD_NUMBER': '1',
+};
+
 // Acceptable $CONFIGURATION/$FLUTTER_BUILD_MODE values should be debug, profile, or release
-const Map<String, String> unknownConfiguration = <String, String>{'CONFIGURATION': 'Custom'};
+const unknownConfiguration = <String, String>{...generatedBuildSettings, 'CONFIGURATION': 'Custom'};
 
 // $FLUTTER_BUILD_MODE will override $CONFIGURATION
-const Map<String, String> unknownFlutterBuildMode = <String, String>{
+const unknownFlutterBuildMode = <String, String>{
+  ...generatedBuildSettings,
   'FLUTTER_BUILD_MODE': 'Custom',
   'CONFIGURATION': 'Debug',
 };
@@ -54,13 +62,13 @@ void main() {
     await expectXcodeBackendFails(unknownFlutterBuildMode);
   }, skip: !io.Platform.isMacOS); // [intended] requires macos toolchain.
 
-  test('Xcode backend warns archiving a non-release build.', () async {
+  test('Xcode backend warns when unable to determine platform', () async {
     final ProcessResult result = await Process.run(
       xcodeBackendPath,
-      <String>['build'],
+      <String>['build', 'asdf'],
       environment: <String, String>{'CONFIGURATION': 'Debug', 'ACTION': 'install'},
     );
-    expect(result.stdout, contains('warning: Flutter archive not built in Release mode.'));
+    expect(result.stderr, contains('warning: Unrecognized platform: asdf. Defaulting to iOS.'));
     expect(result.exitCode, isNot(0));
   }, skip: !io.Platform.isMacOS); // [intended] requires macos toolchain.
 
@@ -69,7 +77,7 @@ void main() {
     late File infoPlist;
 
     setUp(() {
-      buildDirectory = globals.fs.systemTempDirectory.createTempSync(
+      buildDirectory = fileSystem.systemTempDirectory.createTempSync(
         'flutter_tools_xcode_backend_test.',
       );
       infoPlist = buildDirectory.childFile('Info.plist');
@@ -88,7 +96,7 @@ void main() {
       expect(result, const ProcessResultMatcher(stdoutPattern: 'Info.plist does not exist.'));
     });
 
-    const String emptyPlist = '''
+    const emptyPlist = '''
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -117,27 +125,45 @@ void main() {
       expect(result, const ProcessResultMatcher());
     });
 
-    for (final String buildConfiguration in <String>['Debug', 'Profile']) {
-      test('add keys in $buildConfiguration', () async {
-        infoPlist.writeAsStringSync(emptyPlist);
+    for (final buildConfiguration in <String>['Debug', 'Profile']) {
+      for (final verbose in <bool>[true, false]) {
+        test('add keys in $buildConfiguration under ${verbose ? 'verbose' : 'non-verbose'} mode', () async {
+          infoPlist.writeAsStringSync(emptyPlist);
+          final File pipe = buildDirectory.childFile('pipe')..createSync(recursive: true);
 
-        final ProcessResult result = await Process.run(
-          xcodeBackendPath,
-          <String>['test_vm_service_bonjour_service'],
-          environment: <String, String>{
-            'CONFIGURATION': buildConfiguration,
-            'BUILT_PRODUCTS_DIR': buildDirectory.path,
-            'INFOPLIST_PATH': 'Info.plist',
-          },
-        );
+          final ProcessResult result = await Process.run(
+            xcodeBackendPath,
+            <String>['test_vm_service_bonjour_service'],
+            environment: <String, String>{
+              'CONFIGURATION': buildConfiguration,
+              'BUILT_PRODUCTS_DIR': buildDirectory.path,
+              'INFOPLIST_PATH': 'Info.plist',
+              if (verbose) 'VERBOSE_SCRIPT_LOGGING': 'YES',
+              'SCRIPT_OUTPUT_STREAM_FILE': pipe.path,
+            },
+          );
 
-        final String actualInfoPlist = infoPlist.readAsStringSync();
-        expect(actualInfoPlist, contains('NSBonjourServices'));
-        expect(actualInfoPlist, contains('dartVmService'));
-        expect(actualInfoPlist, contains('NSLocalNetworkUsageDescription'));
+          final String actualInfoPlist = infoPlist.readAsStringSync();
+          expect(actualInfoPlist, contains('NSBonjourServices'));
+          expect(actualInfoPlist, contains('dartVmService'));
+          expect(actualInfoPlist, contains('NSLocalNetworkUsageDescription'));
 
-        expect(result, const ProcessResultMatcher());
-      });
+          // Make sure no Xcode compilation error.
+          expect(result.stderr, isNot(startsWith('error:')));
+
+          const plutilErrorMessage =
+              'Could not extract value, error: No value at that key path or invalid key path: NSBonjourServices';
+          expect(pipe.readAsStringSync(), isNot(contains(plutilErrorMessage)));
+          expect(result.stderr, isNot(contains(plutilErrorMessage)));
+          if (verbose) {
+            expect(result.stdout, contains(plutilErrorMessage));
+          } else {
+            expect(result.stdout, isNot(contains(plutilErrorMessage)));
+          }
+
+          expect(result, const ProcessResultMatcher());
+        });
+      }
     }
 
     test(
@@ -182,6 +208,8 @@ void main() {
 </dict>
 </plist>
 ''');
+
+        expect(result.stderr, isNot(startsWith('error:')));
         expect(result, const ProcessResultMatcher());
       },
     );

@@ -2,15 +2,26 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-import 'package:native_assets_builder/native_assets_builder.dart';
-import 'package:native_assets_cli/code_assets_builder.dart';
+import 'package:code_assets/code_assets.dart';
 
 import '../../../base/file_system.dart';
+import '../../../base/logger.dart';
+import '../../../base/process.dart';
 import '../../../build_info.dart';
+import '../apple_deployment_version.dart';
 import '../macos/native_assets_host.dart';
+import '../native_assets.dart';
+import '../native_assets_manifest.dart';
 
 // TODO(dcharkes): Fetch minimum iOS version from somewhere. https://github.com/flutter/flutter/issues/145104
-const int targetIOSVersion = 12;
+const targetIOSVersion = 15;
+
+/// The deployment version supplied to assemble, or the native-assets default.
+AppleVersion iosDeploymentVersion(Map<String, String> defines) => parseAppleDeploymentVersion(
+  defines[kIosDeploymentTarget],
+  platform: 'iOS',
+  minimumVersion: targetIOSVersion,
+);
 
 IOSSdk getIOSSdk(EnvironmentType environmentType) {
   return switch (environmentType) {
@@ -19,68 +30,30 @@ IOSSdk getIOSSdk(EnvironmentType environmentType) {
   };
 }
 
-/// Extract the [Architecture] from a [DarwinArch].
-Architecture getNativeIOSArchitecture(DarwinArch darwinArch) {
-  return switch (darwinArch) {
-    DarwinArch.armv7 => Architecture.arm,
-    DarwinArch.arm64 => Architecture.arm64,
-    DarwinArch.x86_64 => Architecture.x64,
+/// Extract the [Architecture] from a [CpuArch].
+Architecture getNativeIOSArchitecture(CpuArch cpuArch) {
+  return switch (cpuArch) {
+    .armv7 => Architecture.arm,
+    .arm64 => Architecture.arm64,
+    .x64 => Architecture.x64,
+    _ => throw Exception('Unknown iOS CPU arch: $cpuArch.'),
   };
 }
 
-Map<KernelAssetPath, List<CodeAsset>> fatAssetTargetLocationsIOS(List<CodeAsset> nativeAssets) {
-  final Set<String> alreadyTakenNames = <String>{};
-  final Map<KernelAssetPath, List<CodeAsset>> result = <KernelAssetPath, List<CodeAsset>>{};
-  final Map<String, KernelAssetPath> idToPath = <String, KernelAssetPath>{};
-  for (final CodeAsset asset in nativeAssets) {
-    // Use same target path for all assets with the same id.
-    final KernelAssetPath path =
-        idToPath[asset.id] ?? _targetLocationIOS(asset, alreadyTakenNames).path;
-    idToPath[asset.id] = path;
-    result[path] ??= <CodeAsset>[];
-    result[path]!.add(asset);
-  }
-  return result;
+/// Groups native assets by their target framework path for iOS
+/// multi-architecture bundling.
+Map<Uri, List<FlutterCodeAsset>> fatAssetTargetLocationsIOS(
+  List<FlutterCodeAsset> nativeAssets, {
+  required Logger logger,
+}) {
+  return fatAssetTargetLocations(assetTargetLocationsIOS(nativeAssets, logger: logger));
 }
 
-Map<CodeAsset, KernelAsset> assetTargetLocationsIOS(List<CodeAsset> nativeAssets) {
-  final Set<String> alreadyTakenNames = <String>{};
-  final Map<String, KernelAssetPath> idToPath = <String, KernelAssetPath>{};
-  final Map<CodeAsset, KernelAsset> result = <CodeAsset, KernelAsset>{};
-  for (final CodeAsset asset in nativeAssets) {
-    final KernelAssetPath path =
-        idToPath[asset.id] ?? _targetLocationIOS(asset, alreadyTakenNames).path;
-    idToPath[asset.id] = path;
-    result[asset] = KernelAsset(
-      id: asset.id,
-      target: Target.fromArchitectureAndOS(asset.architecture!, asset.os),
-      path: path,
-    );
-  }
-  return result;
-}
-
-KernelAsset _targetLocationIOS(CodeAsset asset, Set<String> alreadyTakenNames) {
-  final LinkMode linkMode = asset.linkMode;
-  final KernelAssetPath kernelAssetPath;
-  switch (linkMode) {
-    case DynamicLoadingSystem _:
-      kernelAssetPath = KernelAssetSystemPath(linkMode.uri);
-    case LookupInExecutable _:
-      kernelAssetPath = KernelAssetInExecutable();
-    case LookupInProcess _:
-      kernelAssetPath = KernelAssetInProcess();
-    case DynamicLoadingBundled _:
-      final String fileName = asset.file!.pathSegments.last;
-      kernelAssetPath = KernelAssetAbsolutePath(frameworkUri(fileName, alreadyTakenNames));
-    default:
-      throw Exception('Unsupported asset link mode $linkMode in asset $asset');
-  }
-  return KernelAsset(
-    id: asset.id,
-    target: Target.fromArchitectureAndOS(asset.architecture!, asset.os),
-    path: kernelAssetPath,
-  );
+Map<FlutterCodeAsset, FlutterCodeAssetTargetLocation> assetTargetLocationsIOS(
+  List<FlutterCodeAsset> nativeAssets, {
+  required Logger logger,
+}) {
+  return assetTargetLocationsApple(nativeAssets, logger: logger);
 }
 
 /// Copies native assets into a framework per dynamic library.
@@ -95,46 +68,74 @@ KernelAsset _targetLocationIOS(CodeAsset asset, Set<String> alreadyTakenNames) {
 ///
 /// Code signing is also done here, so that it doesn't have to be done in
 /// in xcode_backend.dart.
-Future<void> copyNativeCodeAssetsIOS(
-  Uri buildUri,
-  Map<KernelAssetPath, List<CodeAsset>> assetTargetLocations,
+Future<List<File>> copyNativeCodeAssetsIOS(
+  Uri targetUri,
+  Map<Uri, List<FlutterCodeAsset>> assetTargetLocations,
   String? codesignIdentity,
   BuildMode buildMode,
-  FileSystem fileSystem,
-) async {
+  FileSystem fileSystem, {
+  AppleVersion? deploymentVersion,
+  required Logger logger,
+  required ProcessUtils processUtils,
+}) async {
   assert(assetTargetLocations.isNotEmpty);
-  final Map<String, String> oldToNewInstallNames = <String, String>{};
-  final List<(File, String, Directory)> dylibs = <(File, String, Directory)>[];
+  final AppleVersion version = deploymentVersion ?? AppleVersion(targetIOSVersion);
+  final minimumIOSVersion =
+      '${version.major}.${version.minor}${version.patch == 0 ? '' : '.${version.patch}'}';
+  final installedFiles = <File>[];
+  final oldToNewInstallNames = <String, String>{};
+  final dylibs = <(File, String, Directory)>[];
 
-  for (final MapEntry<KernelAssetPath, List<CodeAsset>> assetMapping
-      in assetTargetLocations.entries) {
-    final Uri target = (assetMapping.key as KernelAssetAbsolutePath).uri;
-    final List<File> sources = <File>[
-      for (final CodeAsset source in assetMapping.value) fileSystem.file(source.file),
+  for (final MapEntry<Uri, List<FlutterCodeAsset>> assetMapping in assetTargetLocations.entries) {
+    final Uri target = assetMapping.key;
+    final sources = <File>[
+      for (final FlutterCodeAsset source in assetMapping.value)
+        fileSystem.file(source.codeAsset.file),
     ];
-    final Uri targetUri = buildUri.resolveUri(target);
-    final File dylibFile = fileSystem.file(targetUri);
+    final Uri assetTargetUri = targetUri.resolveUri(target);
+    final File dylibFile = fileSystem.file(assetTargetUri);
     final Directory frameworkDir = dylibFile.parent;
-    if (!await frameworkDir.exists()) {
+    if (!frameworkDir.existsSync()) {
       await frameworkDir.create(recursive: true);
     }
-    await lipoDylibs(dylibFile, sources);
+    await lipoDylibs(dylibFile, sources, processUtils: processUtils);
+    installedFiles.add(dylibFile);
 
-    final String dylibFileName = dylibFile.basename;
-    final String newInstallName = '@rpath/$dylibFileName.framework/$dylibFileName';
-    final Set<String> oldInstallNames = await getInstallNamesDylib(dylibFile);
-    for (final String oldInstallName in oldInstallNames) {
+    if (buildMode != BuildMode.debug) {
+      final dsymPath = '${frameworkDir.path}.dSYM';
+      await dsymutilDylib(dylibFile, dsymPath, processUtils: processUtils);
+      await stripDylib(dylibFile, logger: logger, processUtils: processUtils);
+      installedFiles.addAll(
+        fileSystem.directory(dsymPath).listSync(recursive: true).whereType<File>(),
+      );
+    }
+
+    final String newInstallName = frameworkInstallName(target);
+    final Set<String> oldInstallNames = await getInstallNamesDylib(
+      dylibFile,
+      processUtils: processUtils,
+    );
+    for (final oldInstallName in oldInstallNames) {
       oldToNewInstallNames[oldInstallName] = newInstallName;
     }
     dylibs.add((dylibFile, newInstallName, frameworkDir));
 
-    // TODO(knopp): Wire the value once there is a way to configure that in the hook.
-    // https://github.com/dart-lang/native/issues/1133
-    await createInfoPlist(targetUri.pathSegments.last, frameworkDir, minimumIOSVersion: '12.0');
+    await createInfoPlist(
+      assetTargetUri.pathSegments.last,
+      frameworkDir,
+      minimumIOSVersion: minimumIOSVersion,
+    );
+    installedFiles.add(frameworkDir.childFile('Info.plist'));
   }
 
   for (final (File dylibFile, String newInstallName, Directory frameworkDir) in dylibs) {
-    await setInstallNamesDylib(dylibFile, newInstallName, oldToNewInstallNames);
-    await codesignDylib(codesignIdentity, buildMode, frameworkDir);
+    await setInstallNamesDylib(
+      dylibFile,
+      newInstallName,
+      oldToNewInstallNames,
+      processUtils: processUtils,
+    );
+    await codesignDylib(codesignIdentity, buildMode, frameworkDir, processUtils: processUtils);
   }
+  return installedFiles;
 }

@@ -6,6 +6,7 @@
 #define FLUTTER_IMPELLER_RENDERER_BACKEND_VULKAN_PIPELINE_CACHE_VK_H_
 
 #include "flutter/fml/file.h"
+#include "impeller/base/thread.h"
 #include "impeller/renderer/backend/vulkan/capabilities_vk.h"
 #include "impeller/renderer/backend/vulkan/device_holder_vk.h"
 
@@ -31,7 +32,14 @@ class PipelineCacheVK {
 
   const CapabilitiesVK* GetCapabilities() const;
 
-  void PersistCacheToDisk() const;
+  /// @brief Writes the contents of the pipeline cache to the cache directory,
+  ///        if one was provided.
+  ///
+  ///        Posted to the context's concurrent worker threads by
+  ///        `PipelineLibraryVK::PersistPipelineCacheToDisk`. Calls are
+  ///        serialized so that concurrent calls do not write to the cache file
+  ///        at the same time.
+  void PersistCacheToDisk();
 
  private:
   const std::shared_ptr<const Capabilities> caps_;
@@ -39,6 +47,7 @@ class PipelineCacheVK {
   const fml::UniqueFD cache_directory_;
   vk::UniquePipelineCache cache_;
   bool is_valid_ = false;
+  Mutex persist_mutex_;
 
   PipelineCacheVK(const PipelineCacheVK&) = delete;
 

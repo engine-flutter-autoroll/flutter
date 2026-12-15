@@ -4,7 +4,6 @@
 
 @DefaultAsset('skwasm')
 // The web_sdk/sdk_rewriter.dart uses this directive.
-// ignore: unnecessary_library_directive
 library skwasm_impl;
 
 import 'dart:ffi';
@@ -14,12 +13,12 @@ export 'skwasm_impl/codecs.dart';
 export 'skwasm_impl/filters.dart';
 export 'skwasm_impl/font_collection.dart';
 export 'skwasm_impl/image.dart';
-export 'skwasm_impl/memory.dart';
 export 'skwasm_impl/paint.dart';
 export 'skwasm_impl/paragraph.dart';
 export 'skwasm_impl/path.dart';
 export 'skwasm_impl/path_metrics.dart';
 export 'skwasm_impl/picture.dart';
+export 'skwasm_impl/raw/raw_animated_image.dart';
 export 'skwasm_impl/raw/raw_canvas.dart';
 export 'skwasm_impl/raw/raw_filters.dart';
 export 'skwasm_impl/raw/raw_fonts.dart';

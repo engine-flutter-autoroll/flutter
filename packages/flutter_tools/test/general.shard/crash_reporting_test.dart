@@ -46,7 +46,7 @@ void main() {
       processManager: FakeProcessManager.any(),
     );
 
-    MockCrashReportSender.sendCalls = 0;
+    FakeCrashReportSender.sendCalls = 0;
     stackTrace = StackTrace.fromString('''
 #0      _File.open.<anonymous closure> (dart:io/file_impl.dart:366:9)
 #1      _rootRunUnary (dart:async/zone.dart:1141:38)''');
@@ -79,11 +79,15 @@ void main() {
     expect(logger.traceText, contains('Crash report sent (report ID: test-report-id)'));
   }
 
-  testWithoutContext('CrashReporter.informUser provides basic instructions without PII', () async {
-    final CrashReporter crashReporter = CrashReporter(
+  test('CrashReporter.informUser provides basic instructions without PII', () async {
+    final crashReporter = CrashReporter(
       fileSystem: fs,
       logger: logger,
-      flutterProjectFactory: FlutterProjectFactory(fileSystem: fs, logger: logger),
+      flutterProjectFactory: FlutterProjectFactory(
+        fileSystem: fs,
+        logger: logger,
+        config: FakeConfig(),
+      ),
     );
 
     final File file = fs.file('flutter_00.log');
@@ -105,10 +109,10 @@ void main() {
     expect(logger.errorText.trim(), 'A crash report has been written to ${file.path}');
   });
 
-  testWithoutContext('suppress analytics', () async {
+  test('suppress analytics', () async {
     fakeAnalytics.suppressTelemetry();
 
-    final CrashReportSender crashReportSender = CrashReportSender(
+    final crashReportSender = CrashReportSender(
       client: CrashingCrashReportSender(const SocketException('no internets')),
       platform: platform,
       logger: logger,
@@ -131,11 +135,11 @@ void main() {
       await fakeAnalytics.setTelemetry(true);
     });
 
-    testWithoutContext('should send crash reports', () async {
-      final RequestInfo requestInfo = RequestInfo();
+    test('should send crash reports', () async {
+      final requestInfo = RequestInfo();
 
-      final CrashReportSender crashReportSender = CrashReportSender(
-        client: MockCrashReportSender(requestInfo),
+      final crashReportSender = CrashReportSender(
+        client: FakeCrashReportSender(requestInfo),
         platform: platform,
         logger: logger,
         operatingSystemUtils: operatingSystemUtils,
@@ -152,77 +156,92 @@ void main() {
       await verifyCrashReportSent(requestInfo);
     });
 
-    testWithoutContext(
-      'should print an explanatory message when there is a SocketException',
-      () async {
-        final CrashReportSender crashReportSender = CrashReportSender(
-          client: CrashingCrashReportSender(const SocketException('no internets')),
-          platform: platform,
-          logger: logger,
-          operatingSystemUtils: operatingSystemUtils,
-          analytics: fakeAnalytics,
-        );
+    test('should send crash reports with custom typeId', () async {
+      final requestInfo = RequestInfo();
 
-        await crashReportSender.sendReport(
-          error: StateError('Test bad state error'),
-          stackTrace: stackTrace,
-          getFlutterVersion: () => 'test-version',
-          command: 'crash',
-        );
+      final crashReportSender = CrashReportSender(
+        client: FakeCrashReportSender(requestInfo),
+        platform: platform,
+        logger: logger,
+        operatingSystemUtils: operatingSystemUtils,
+        analytics: fakeAnalytics,
+      );
 
-        expect(logger.errorText, contains('Failed to send crash report due to a network error'));
-      },
-    );
+      await crashReportSender.sendReport(
+        error: StateError('Test bad state error'),
+        stackTrace: stackTrace,
+        getFlutterVersion: () => 'test-version',
+        command: 'crash',
+        typeId: 'XcodeBuildError',
+      );
 
-    testWithoutContext(
-      'should print an explanatory message when there is an HttpException',
-      () async {
-        final CrashReportSender crashReportSender = CrashReportSender(
-          client: CrashingCrashReportSender(const HttpException('no internets')),
-          platform: platform,
-          logger: logger,
-          operatingSystemUtils: operatingSystemUtils,
-          analytics: fakeAnalytics,
-        );
+      expect(requestInfo.fields?['type'], 'XcodeBuildError');
+      expect(logger.traceText, contains('Sending crash report to Google.'));
+      expect(logger.traceText, contains('Crash report sent (report ID: test-report-id)'));
+    });
 
-        await crashReportSender.sendReport(
-          error: StateError('Test bad state error'),
-          stackTrace: stackTrace,
-          getFlutterVersion: () => 'test-version',
-          command: 'crash',
-        );
+    test('should print an explanatory message when there is a SocketException', () async {
+      final crashReportSender = CrashReportSender(
+        client: CrashingCrashReportSender(const SocketException('no internets')),
+        platform: platform,
+        logger: logger,
+        operatingSystemUtils: operatingSystemUtils,
+        analytics: fakeAnalytics,
+      );
 
-        expect(logger.errorText, contains('Failed to send crash report due to a network error'));
-      },
-    );
+      await crashReportSender.sendReport(
+        error: StateError('Test bad state error'),
+        stackTrace: stackTrace,
+        getFlutterVersion: () => 'test-version',
+        command: 'crash',
+      );
 
-    testWithoutContext(
-      'should print an explanatory message when there is a ClientException',
-      () async {
-        final CrashReportSender crashReportSender = CrashReportSender(
-          client: CrashingCrashReportSender(const HttpException('no internets')),
-          platform: platform,
-          logger: logger,
-          operatingSystemUtils: operatingSystemUtils,
-          analytics: fakeAnalytics,
-        );
+      expect(logger.errorText, contains('Failed to send crash report due to a network error'));
+    });
 
-        await crashReportSender.sendReport(
-          error: ClientException('Test bad state error'),
-          stackTrace: stackTrace,
-          getFlutterVersion: () => 'test-version',
-          command: 'crash',
-        );
+    test('should print an explanatory message when there is an HttpException', () async {
+      final crashReportSender = CrashReportSender(
+        client: CrashingCrashReportSender(const HttpException('no internets')),
+        platform: platform,
+        logger: logger,
+        operatingSystemUtils: operatingSystemUtils,
+        analytics: fakeAnalytics,
+      );
 
-        expect(logger.errorText, contains('Failed to send crash report due to a network error'));
-      },
-    );
+      await crashReportSender.sendReport(
+        error: StateError('Test bad state error'),
+        stackTrace: stackTrace,
+        getFlutterVersion: () => 'test-version',
+        command: 'crash',
+      );
 
-    testWithoutContext('should send only one crash report when sent many times', () async {
-      final RequestInfo requestInfo = RequestInfo();
+      expect(logger.errorText, contains('Failed to send crash report due to a network error'));
+    });
 
-      final CrashReportSender crashReportSender = CrashReportSender(
-        client: MockCrashReportSender(requestInfo),
+    test('should print an explanatory message when there is a ClientException', () async {
+      final crashReportSender = CrashReportSender(
+        client: CrashingCrashReportSender(const HttpException('no internets')),
+        platform: platform,
+        logger: logger,
+        operatingSystemUtils: operatingSystemUtils,
+        analytics: fakeAnalytics,
+      );
+
+      await crashReportSender.sendReport(
+        error: ClientException('Test bad state error'),
+        stackTrace: stackTrace,
+        getFlutterVersion: () => 'test-version',
+        command: 'crash',
+      );
+
+      expect(logger.errorText, contains('Failed to send crash report due to a network error'));
+    });
+
+    test('should send only one crash report when sent many times', () async {
+      final requestInfo = RequestInfo();
+
+      final crashReportSender = CrashReportSender(
+        client: FakeCrashReportSender(requestInfo),
         platform: platform,
         logger: logger,
         operatingSystemUtils: operatingSystemUtils,
@@ -257,22 +276,22 @@ void main() {
         command: 'crash',
       );
 
-      expect(MockCrashReportSender.sendCalls, 1);
+      expect(FakeCrashReportSender.sendCalls, 1);
       await verifyCrashReportSent(requestInfo, crashes: 4);
     });
 
-    testWithoutContext('should not send a crash report if on a user-branch', () async {
+    test('should not send a crash report if on a user-branch', () async {
       String? method;
       Uri? uri;
 
-      final MockClient mockClient = MockClient((Request request) async {
+      final mockClient = MockClient((Request request) async {
         method = request.method;
         uri = request.url;
 
         return Response('test-report-id', 200);
       });
 
-      final CrashReportSender crashReportSender = CrashReportSender(
+      final crashReportSender = CrashReportSender(
         client: mockClient,
         platform: platform,
         logger: logger,
@@ -294,9 +313,9 @@ void main() {
       expect(logger.traceText, isNot(contains('Crash report sent')));
     });
 
-    testWithoutContext('can override base URL', () async {
+    test('can override base URL', () async {
       Uri? uri;
-      final MockClient mockClient = MockClient((Request request) async {
+      final mockClient = MockClient((Request request) async {
         uri = request.url;
         return Response('test-report-id', 200);
       });
@@ -309,7 +328,7 @@ void main() {
         script: Uri(scheme: 'data'),
       );
 
-      final CrashReportSender crashReportSender = CrashReportSender(
+      final crashReportSender = CrashReportSender(
         client: mockClient,
         platform: environmentPlatform,
         logger: logger,
@@ -346,10 +365,10 @@ class RequestInfo {
   Map<String, String>? fields;
 }
 
-class MockCrashReportSender extends MockClient {
-  MockCrashReportSender(RequestInfo crashInfo)
+class FakeCrashReportSender extends MockClient {
+  FakeCrashReportSender(RequestInfo crashInfo)
     : super((Request request) async {
-        MockCrashReportSender.sendCalls++;
+        FakeCrashReportSender.sendCalls++;
         crashInfo.method = request.method;
         crashInfo.uri = request.url;
 
@@ -367,11 +386,11 @@ class MockCrashReportSender extends MockClient {
             return <String>[name, value];
           }).whereType<List<String>>(),
           key: (dynamic key) {
-            final List<String> pair = key as List<String>;
+            final pair = key as List<String>;
             return pair[0];
           },
           value: (dynamic value) {
-            final List<String> pair = value as List<String>;
+            final pair = value as List<String>;
             return pair[1];
           },
         );

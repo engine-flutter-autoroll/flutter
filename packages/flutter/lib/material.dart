@@ -14,6 +14,12 @@
 ///    for a catalog of commonly-used Material component widgets.
 ///  * [m3.material.io](https://m3.material.io/) for the Material 3 specification
 ///  * [m2.material.io](https://m2.material.io/) for the Material 2 specification
+@Deprecated(
+  'Use package:material_ui/material_ui.dart instead. '
+  'See the migration guide at: '
+  'https://docs.flutter.dev/release/breaking-changes/material-ui-and-cupertino-ui. '
+  'This feature was deprecated after v3.47.0-0.0.pre.',
+)
 library material;
 
 export 'src/material/about.dart';
@@ -47,6 +53,7 @@ export 'src/material/calendar_date_picker.dart';
 export 'src/material/card.dart';
 export 'src/material/card_theme.dart';
 export 'src/material/carousel.dart';
+export 'src/material/carousel_theme.dart';
 export 'src/material/checkbox.dart';
 export 'src/material/checkbox_list_tile.dart';
 export 'src/material/checkbox_theme.dart';
@@ -77,6 +84,7 @@ export 'src/material/drawer_header.dart';
 export 'src/material/drawer_theme.dart';
 export 'src/material/dropdown.dart';
 export 'src/material/dropdown_menu.dart';
+export 'src/material/dropdown_menu_form_field.dart';
 export 'src/material/dropdown_menu_theme.dart';
 export 'src/material/elevated_button.dart';
 export 'src/material/elevated_button_theme.dart';
@@ -143,6 +151,7 @@ export 'src/material/radio.dart';
 export 'src/material/radio_list_tile.dart';
 export 'src/material/radio_theme.dart';
 export 'src/material/range_slider.dart';
+export 'src/material/range_slider_parts.dart';
 export 'src/material/refresh_indicator.dart';
 export 'src/material/reorderable_list.dart';
 export 'src/material/scaffold.dart';
@@ -158,7 +167,9 @@ export 'src/material/selectable_text.dart';
 export 'src/material/selection_area.dart';
 export 'src/material/shadows.dart';
 export 'src/material/slider.dart';
+export 'src/material/slider_parts.dart';
 export 'src/material/slider_theme.dart';
+export 'src/material/slider_value_indicator_shape.dart';
 export 'src/material/snack_bar.dart';
 export 'src/material/snack_bar_theme.dart';
 export 'src/material/spell_check_suggestions_toolbar.dart';

@@ -2,6 +2,8 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include <array>
+
 #include "flutter/display_list/display_list.h"
 #include "flutter/display_list/dl_blend_mode.h"
 #include "flutter/display_list/dl_builder.h"
@@ -13,11 +15,14 @@
 #include "flutter/display_list/effects/dl_color_source.h"
 #include "flutter/display_list/effects/dl_image_filter.h"
 #include "flutter/display_list/effects/dl_mask_filter.h"
+#include "flutter/display_list/effects/image_filters/dl_blur_image_filter.h"
+#include "flutter/display_list/geometry/dl_path_builder.h"
 #include "flutter/impeller/display_list/aiks_unittests.h"
 
 #include "gmock/gmock.h"
 #include "impeller/display_list/dl_dispatcher.h"
 #include "impeller/display_list/dl_image_impeller.h"
+#include "impeller/entity/render_target_cache.h"
 #include "impeller/playground/widgets.h"
 #include "impeller/renderer/testing/mocks.h"
 #include "third_party/imgui/imgui.h"
@@ -58,9 +63,12 @@ TEST_P(AiksTest, SolidColorOvalsMaskBlurTinySigma) {
   ASSERT_TRUE(OpenPlaygroundHere(builder.Build()));
 }
 
-sk_sp<flutter::DisplayList> DoGradientOvalStrokeMaskBlur(Vector2 content_Scale,
-                                                         Scalar sigma,
-                                                         DlBlurStyle style) {
+sk_sp<flutter::DisplayList> DoGradientOvalStrokeMaskBlur(
+    Vector2 content_Scale,
+    Scalar sigma,
+    DlBlurStyle style,
+    Vector2 translation = Vector2(100.0f, 100.0f),
+    Scalar rotation = 0.0f) {
   DisplayListBuilder builder;
   builder.Scale(content_Scale.x, content_Scale.y);
 
@@ -81,7 +89,8 @@ sk_sp<flutter::DisplayList> DoGradientOvalStrokeMaskBlur(Vector2 content_Scale,
   paint.setStrokeWidth(20);
 
   builder.Save();
-  builder.Translate(100, 100);
+  builder.Translate(translation.x, translation.y);
+  builder.Rotate(rotation);
 
   {
     DlPaint line_paint;
@@ -122,6 +131,41 @@ TEST_P(AiksTest, GradientOvalStrokeMaskBlurInner) {
 TEST_P(AiksTest, GradientOvalStrokeMaskBlurSolid) {
   ASSERT_TRUE(OpenPlaygroundHere(DoGradientOvalStrokeMaskBlur(
       GetContentScale(), /*sigma=*/10, DlBlurStyle::kSolid)));
+}
+
+TEST_P(AiksTest, GradientOvalStrokeMaskBlurTranslatedAndRotated) {
+  ASSERT_TRUE(OpenPlaygroundHere(DoGradientOvalStrokeMaskBlur(
+      GetContentScale(), /*sigma=*/10, DlBlurStyle::kNormal,
+      /*translation=*/Vector2(GetWindowSize().width - 150.0f, 100.0f),
+      /*rotation=*/45.0f)));
+}
+
+TEST_P(AiksTest, GradientOvalStrokeMaskBlurSigmaZeroTranslatedAndRotated) {
+  ASSERT_TRUE(OpenPlaygroundHere(DoGradientOvalStrokeMaskBlur(
+      GetContentScale(), /*sigma=*/0, DlBlurStyle::kNormal,
+      /*translation=*/Vector2(GetWindowSize().width - 150.0f, 100.0f),
+      /*rotation=*/45.0f)));
+}
+
+TEST_P(AiksTest, GradientOvalStrokeMaskBlurOuterTranslatedAndRotated) {
+  ASSERT_TRUE(OpenPlaygroundHere(DoGradientOvalStrokeMaskBlur(
+      GetContentScale(), /*sigma=*/10, DlBlurStyle::kOuter,
+      /*translation=*/Vector2(GetWindowSize().width - 150.0f, 100.0f),
+      /*rotation=*/45.0f)));
+}
+
+TEST_P(AiksTest, GradientOvalStrokeMaskBlurInnerTranslatedAndRotated) {
+  ASSERT_TRUE(OpenPlaygroundHere(DoGradientOvalStrokeMaskBlur(
+      GetContentScale(), /*sigma=*/10, DlBlurStyle::kInner,
+      /*translation=*/Vector2(GetWindowSize().width - 150.0f, 100.0f),
+      /*rotation=*/45.0f)));
+}
+
+TEST_P(AiksTest, GradientOvalStrokeMaskBlurSolidTranslatedAndRotated) {
+  ASSERT_TRUE(OpenPlaygroundHere(DoGradientOvalStrokeMaskBlur(
+      GetContentScale(), /*sigma=*/10, DlBlurStyle::kSolid,
+      /*translation=*/Vector2(GetWindowSize().width - 150.0f, 100.0f),
+      /*rotation=*/45.0f)));
 }
 
 TEST_P(AiksTest, SolidColorCircleMaskBlurTinySigma) {
@@ -200,6 +244,40 @@ TEST_P(AiksTest, CanRenderForegroundAdvancedBlendWithMaskBlur) {
   ASSERT_TRUE(OpenPlaygroundHere(builder.Build()));
 }
 
+// https://github.com/flutter/flutter/issues/197567
+TEST_P(AiksTest, TranslatedMaskBlurredPathWithAdvancedBlend) {
+  DisplayListBuilder builder;
+  builder.DrawPaint(DlPaint(
+      DlColor::RGBA(64.0f / 255.0f, 128.0f / 255.0f, 80.0f / 255.0f, 1.0f)));
+
+  DlPathBuilder path_builder;
+  path_builder.MoveTo(DlPoint(0, -64));
+  path_builder.LineTo(DlPoint(64, 64));
+  path_builder.LineTo(DlPoint(-64, 64));
+  path_builder.Close();
+  DlPath triangle = path_builder.TakePath();
+
+  // A saturated color so that every blend mode, including multiply, produces
+  // a result that is clearly distinguishable from the background.
+  DlPaint paint;
+  paint.setColor(DlColor::RGBA(1.0f, 0.2f, 0.6f, 1.0f));
+  paint.setMaskFilter(DlBlurMaskFilter::Make(DlBlurStyle::kNormal, 16.0f));
+
+  // The triangle is authored around the origin and positioned with a
+  // translation, so its untransformed bounds do not overlap where it is drawn.
+  const DlBlendMode modes[] = {DlBlendMode::kSrcOver, DlBlendMode::kLighten,
+                               DlBlendMode::kMultiply, DlBlendMode::kSoftLight};
+  for (size_t i = 0; i < std::size(modes); i++) {
+    paint.setBlendMode(modes[i]);
+    builder.Save();
+    builder.Translate(150 + 200 * i, 300);
+    builder.DrawPath(triangle, paint);
+    builder.Restore();
+  }
+
+  ASSERT_TRUE(OpenPlaygroundHere(builder.Build()));
+}
+
 TEST_P(AiksTest, CanRenderBackdropBlurInteractive) {
   auto callback = [&]() -> sk_sp<DisplayList> {
     static PlaygroundPoint point_a(Point(50, 50), 30, Color::White());
@@ -228,7 +306,7 @@ TEST_P(AiksTest, CanRenderBackdropBlurInteractive) {
     save_paint.setBlendMode(DlBlendMode::kSrc);
 
     auto backdrop_filter = DlImageFilter::MakeBlur(20, 20, DlTileMode::kClamp);
-    builder.SaveLayer(nullptr, &save_paint, backdrop_filter.get());
+    builder.SaveLayer(std::nullopt, &save_paint, backdrop_filter.get());
     builder.Restore();
 
     return builder.Build();
@@ -260,7 +338,7 @@ TEST_P(AiksTest, CanRenderBackdropBlur) {
   DlPaint save_paint;
   save_paint.setBlendMode(DlBlendMode::kSrc);
   auto backdrop_filter = DlImageFilter::MakeBlur(30, 30, DlTileMode::kClamp);
-  builder.SaveLayer(nullptr, &save_paint, backdrop_filter.get());
+  builder.SaveLayer(std::nullopt, &save_paint, backdrop_filter.get());
   builder.Restore();
 
   ASSERT_TRUE(OpenPlaygroundHere(builder.Build()));
@@ -283,7 +361,7 @@ TEST_P(AiksTest, CanRenderBackdropBlurWithSingleBackdropId) {
   DlPaint save_paint;
   save_paint.setBlendMode(DlBlendMode::kSrc);
   auto backdrop_filter = DlImageFilter::MakeBlur(30, 30, DlTileMode::kClamp);
-  builder.SaveLayer(nullptr, &save_paint, backdrop_filter.get(),
+  builder.SaveLayer(std::nullopt, &save_paint, backdrop_filter.get(),
                     /*backdrop_id=*/1);
   builder.Restore();
   builder.Restore();
@@ -294,28 +372,43 @@ TEST_P(AiksTest, CanRenderBackdropBlurWithSingleBackdropId) {
 TEST_P(AiksTest, CanRenderMultipleBackdropBlurWithSingleBackdropId) {
   auto image = DlImageImpeller::Make(CreateTextureForFixture("kalimba.jpg"));
 
-  DisplayListBuilder builder;
+  auto callback = [&]() -> sk_sp<DisplayList> {
+    static bool enable_backdrop_group = true;
+    if (IsPlaygroundEnabled()) {
+      ImGui::Begin("Controls", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
+      ImGui::Checkbox("Enable BackdropGroup", &enable_backdrop_group);
+      ImGui::End();
+    }
 
-  DlPaint paint;
-  builder.DrawImage(image, DlPoint(50.0, 50.0),
-                    DlImageSampling::kNearestNeighbor, &paint);
+    DisplayListBuilder builder;
 
-  for (int i = 0; i < 6; i++) {
-    DlRoundRect rrect = DlRoundRect::MakeRectXY(
-        DlRect::MakeXYWH(50 + (i * 100), 250, 100, 100), 20, 20);
-    builder.Save();
-    builder.ClipRoundRect(rrect);
+    DlPaint paint;
+    builder.DrawImage(image, DlPoint(50.0, 50.0),
+                      DlImageSampling::kNearestNeighbor, &paint);
 
-    DlPaint save_paint;
-    save_paint.setBlendMode(DlBlendMode::kSrc);
-    auto backdrop_filter = DlImageFilter::MakeBlur(30, 30, DlTileMode::kClamp);
-    builder.SaveLayer(nullptr, &save_paint, backdrop_filter.get(),
-                      /*backdrop_id=*/1);
-    builder.Restore();
-    builder.Restore();
-  }
+    std::optional<int64_t> backdrop_id =
+        enable_backdrop_group ? std::optional<int64_t>(1) : std::nullopt;
 
-  ASSERT_TRUE(OpenPlaygroundHere(builder.Build()));
+    for (int i = 0; i < 6; i++) {
+      DlRoundRect rrect = DlRoundRect::MakeRectXY(
+          DlRect::MakeXYWH(50 + (i * 100), 250, 100, 100), 20, 20);
+      builder.Save();
+      builder.ClipRoundRect(rrect);
+
+      DlPaint save_paint;
+      save_paint.setBlendMode(DlBlendMode::kSrc);
+      auto backdrop_filter =
+          DlImageFilter::MakeBlur(30, 30, DlTileMode::kClamp);
+      builder.SaveLayer(std::nullopt, &save_paint, backdrop_filter.get(),
+                        backdrop_id);
+      builder.Restore();
+      builder.Restore();
+    }
+
+    return builder.Build();
+  };
+
+  ASSERT_TRUE(OpenPlaygroundHere(callback));
 }
 
 TEST_P(AiksTest,
@@ -338,7 +431,7 @@ TEST_P(AiksTest,
     save_paint.setBlendMode(DlBlendMode::kSrc);
     auto backdrop_filter =
         DlImageFilter::MakeBlur(30 + i, 30, DlTileMode::kClamp);
-    builder.SaveLayer(nullptr, &save_paint, backdrop_filter.get(),
+    builder.SaveLayer(std::nullopt, &save_paint, backdrop_filter.get(),
                       /*backdrop_id=*/1);
     builder.Restore();
     builder.Restore();
@@ -359,7 +452,147 @@ TEST_P(AiksTest, CanRenderBackdropBlurHugeSigma) {
 
   auto backdrop_filter =
       DlImageFilter::MakeBlur(999999, 999999, DlTileMode::kClamp);
-  builder.SaveLayer(nullptr, &save_paint, backdrop_filter.get());
+  builder.SaveLayer(std::nullopt, &save_paint, backdrop_filter.get());
+  builder.Restore();
+
+  ASSERT_TRUE(OpenPlaygroundHere(builder.Build()));
+}
+
+TEST_P(AiksTest, CanRenderBoundedBlur) {
+  auto image = DlImageImpeller::Make(CreateTextureForFixture("kalimba.jpg"));
+
+  DisplayListBuilder builder;
+
+  DlPaint paint;
+  builder.DrawImage(image, DlPoint(0.0, 0.0), DlImageSampling::kNearestNeighbor,
+                    &paint);
+
+  DlPaint save_paint;
+  save_paint.setBlendMode(DlBlendMode::kSrcOver);
+  builder.Save();
+
+  // Subcase 1: The 1st branch of downsampling, where the coverage hint is
+  // non-null but was ignored during snapshotting.
+
+  builder.Scale(1.1, 1.2);
+  builder.Rotate(10);
+  DlRect rect1 = DlRect::MakeLTRB(70, 70, 313, 170);
+  builder.ClipRect(rect1);
+  auto backdrop_filter1 =
+      DlBlurImageFilter::Make(20, 20, DlTileMode::kDecal, /*bounds=*/rect1);
+  builder.SaveLayer(std::nullopt, &save_paint, backdrop_filter1.get());
+  builder.Restore();
+  builder.Restore();
+
+  // Subcase 2: The 2nd branch of downsampling, where the coverage hint is null
+  // or was already used during snapshotting.
+
+  builder.Scale(1.1, 1.2);
+  builder.Rotate(10);
+  DlRect rect2 = DlRect::MakeLTRB(55, 190, 298, 290);
+  builder.ClipRect(rect2);
+  auto backdrop_filter2 =
+      DlBlurImageFilter::Make(20, 20, DlTileMode::kDecal, /*bounds=*/rect2);
+  builder.SaveLayer(std::nullopt, &save_paint, backdrop_filter2.get());
+  builder.Restore();
+  builder.Restore();
+
+  ASSERT_TRUE(OpenPlaygroundHere(builder.Build()));
+}
+
+TEST_P(AiksTest, CanRenderBoundedBlurWithTranslation) {
+  auto image = DlImageImpeller::Make(CreateTextureForFixture("kalimba.jpg"));
+
+  DisplayListBuilder builder;
+
+  DlPaint paint;
+  builder.DrawImage(image, DlPoint(0.0, 0.0), DlImageSampling::kNearestNeighbor,
+                    &paint);
+
+  DlPaint save_paint;
+  save_paint.setBlendMode(DlBlendMode::kSrcOver);
+
+  // Subcase 1: Simple translation (e.g., scrolled list item).
+  builder.Save();
+  builder.Translate(100, 150);
+  DlRect rect1 = DlRect::MakeXYWH(0, 0, 200, 100);
+  builder.ClipRect(rect1);
+  auto backdrop_filter1 =
+      DlBlurImageFilter::Make(20, 20, DlTileMode::kDecal, /*bounds=*/rect1);
+  builder.SaveLayer(std::nullopt, &save_paint, backdrop_filter1.get());
+  builder.Restore();
+  builder.Restore();
+
+  // Subcase 2: Translation with scale and rotation.
+  builder.Save();
+  builder.Translate(50, 300);
+  builder.Scale(1.2, 1.2);
+  builder.Rotate(5);
+  DlRect rect2 = DlRect::MakeXYWH(10, 10, 180, 80);
+  builder.ClipRect(rect2);
+  auto backdrop_filter2 =
+      DlBlurImageFilter::Make(15, 15, DlTileMode::kDecal, /*bounds=*/rect2);
+  builder.SaveLayer(std::nullopt, &save_paint, backdrop_filter2.get());
+  builder.Restore();
+  builder.Restore();
+
+  ASSERT_TRUE(OpenPlaygroundHere(builder.Build()));
+}
+
+TEST_P(AiksTest, CanRenderBoundedBlurInTranslatedSaveLayer) {
+  auto image = DlImageImpeller::Make(CreateTextureForFixture("boston.jpg"));
+  DlRect image_bounds = DlRect::MakeWH(image->width(), image->height());
+
+  DisplayListBuilder builder;
+  builder.DrawColor(DlColor::kWhite(), DlBlendMode::kSrc);
+
+  DlPaint image_paint;
+  DlPaint save_paint;
+  save_paint.setBlendMode(DlBlendMode::kSrcOver);
+
+  // Subcase 1: Bounded backdrop blur inside a translated SaveLayer.
+  builder.Save();
+  builder.Translate(100, 150);
+  DlRect layer_rect1 = DlRect::MakeXYWH(0, 0, 300, 150);
+  builder.ClipRect(layer_rect1);
+  builder.SaveLayer(layer_rect1, nullptr);
+  builder.DrawImageRect(image, image_bounds, layer_rect1,
+                        DlImageSampling::kLinear, &image_paint);
+  DlRect blur_rect1 = DlRect::MakeXYWH(0, 0, 300, 75);
+  builder.Save();
+  builder.ClipRect(blur_rect1);
+  auto backdrop_filter1 = DlBlurImageFilter::Make(10, 10, DlTileMode::kClamp,
+                                                  /*bounds=*/blur_rect1);
+  builder.SaveLayer(std::nullopt, &save_paint, backdrop_filter1.get());
+  builder.Restore();
+  builder.Restore();
+  builder.Restore();
+  builder.Restore();
+
+  // Subcase 2: Nested translated and scaled SaveLayers with bounded blur.
+  builder.Save();
+  builder.Translate(100, 350);
+  DlRect layer_rect2 = DlRect::MakeXYWH(0, 0, 300, 150);
+  builder.ClipRect(layer_rect2);
+  builder.SaveLayer(layer_rect2, nullptr);
+  builder.Save();
+  builder.Translate(20, 10);
+  builder.Scale(0.8f, 0.8f);
+  builder.ClipRect(layer_rect2);
+  builder.SaveLayer(layer_rect2, nullptr);
+  builder.DrawImageRect(image, image_bounds, layer_rect2,
+                        DlImageSampling::kLinear, &image_paint);
+  DlRect blur_rect2 = DlRect::MakeXYWH(40, 30, 220, 75);
+  builder.Save();
+  builder.ClipRect(blur_rect2);
+  auto backdrop_filter2 = DlBlurImageFilter::Make(10, 10, DlTileMode::kClamp,
+                                                  /*bounds=*/blur_rect2);
+  builder.SaveLayer(std::nullopt, &save_paint, backdrop_filter2.get());
+  builder.Restore();
+  builder.Restore();
+  builder.Restore();
+  builder.Restore();
+  builder.Restore();
   builder.Restore();
 
   ASSERT_TRUE(OpenPlaygroundHere(builder.Build()));
@@ -374,6 +607,56 @@ TEST_P(AiksTest, CanRenderClippedBlur) {
   paint.setImageFilter(DlImageFilter::MakeBlur(20, 20, DlTileMode::kDecal));
   builder.DrawCircle(DlPoint(400, 400), 200, paint);
   builder.Restore();
+
+  ASSERT_TRUE(OpenPlaygroundHere(builder.Build()));
+}
+
+TEST_P(AiksTest, ComposePaintBlurOuter) {
+  DisplayListBuilder builder;
+
+  DlPaint background;
+  background.setColor(DlColor(1.0, 0.1, 0.1, 0.1, DlColorSpace::kSRGB));
+  builder.DrawPaint(background);
+
+  DlPaint paint;
+  paint.setColor(DlColor::kGreen());
+  float matrix[] = {
+      0, 1, 0, 0, 0,  //
+      1, 0, 0, 0, 0,  //
+      0, 0, 1, 0, 0,  //
+      0, 0, 0, 1, 0   //
+  };
+  std::shared_ptr<DlImageFilter> color_filter =
+      DlImageFilter::MakeColorFilter(DlColorFilter::MakeMatrix(matrix));
+  std::shared_ptr<DlImageFilter> blur =
+      DlImageFilter::MakeBlur(20, 20, DlTileMode::kDecal);
+  paint.setImageFilter(DlImageFilter::MakeCompose(blur, color_filter));
+  builder.DrawCircle(DlPoint(400, 400), 200, paint);
+
+  ASSERT_TRUE(OpenPlaygroundHere(builder.Build()));
+}
+
+TEST_P(AiksTest, ComposePaintBlurInner) {
+  DisplayListBuilder builder;
+
+  DlPaint background;
+  background.setColor(DlColor(1.0, 0.1, 0.1, 0.1, DlColorSpace::kSRGB));
+  builder.DrawPaint(background);
+
+  DlPaint paint;
+  paint.setColor(DlColor::kGreen());
+  float matrix[] = {
+      0, 1, 0, 0, 0,  //
+      1, 0, 0, 0, 0,  //
+      0, 0, 1, 0, 0,  //
+      0, 0, 0, 1, 0   //
+  };
+  std::shared_ptr<DlImageFilter> color_filter =
+      DlImageFilter::MakeColorFilter(DlColorFilter::MakeMatrix(matrix));
+  std::shared_ptr<DlImageFilter> blur =
+      DlImageFilter::MakeBlur(20, 20, DlTileMode::kDecal);
+  paint.setImageFilter(DlImageFilter::MakeCompose(color_filter, blur));
+  builder.DrawCircle(DlPoint(400, 400), 200, paint);
 
   ASSERT_TRUE(OpenPlaygroundHere(builder.Build()));
 }
@@ -437,8 +720,8 @@ TEST_P(AiksTest, ClearBlendWithBlur) {
 TEST_P(AiksTest, BlurHasNoEdge) {
   Scalar sigma = 47.6;
   auto callback = [&]() -> sk_sp<DisplayList> {
-    if (AiksTest::ImGuiBegin("Controls", nullptr,
-                             ImGuiWindowFlags_AlwaysAutoResize)) {
+    if (IsPlaygroundEnabled()) {
+      ImGui::Begin("Controls", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
       ImGui::SliderFloat("Sigma", &sigma, 0, 50);
       ImGui::End();
     }
@@ -471,6 +754,12 @@ TEST_P(AiksTest, MaskBlurWithZeroSigmaIsSkipped) {
 }
 
 TEST_P(AiksTest, MaskBlurOnZeroDimensionIsSkippedWideGamut) {
+  // Must be called before any methods that use the context to ensure that
+  // this test is always run with wide gamut support.
+  if (!EnsureContextSupportsWideGamut()) {
+    GTEST_SKIP() << "This backend doesn't yet support wide gamut.";
+  }
+
   // Making sure this test is run on a wide gamut enabled backend
   EXPECT_EQ(GetContext()->GetCapabilities()->GetDefaultColorFormat(),
             PixelFormat::kB10G10R10A10XR);
@@ -566,7 +855,7 @@ static sk_sp<DisplayList> MaskBlurVariantTest(
     path_builder.LineTo(DlPoint(x + 60, y + 60));
     path_builder.Close();
 
-    builder.DrawPath(DlPath(path_builder), paint);
+    builder.DrawPath(path_builder.TakePath(), paint);
   }
 
   y += y_spacing;
@@ -623,8 +912,7 @@ static const std::map<std::string, MaskBlurTestConfig> kPaintVariations = {
     {"OuterOpaqueWithBlurImageFilter",
      {.style = DlBlurStyle::kOuter,
       .sigma = 8.0f,
-      .image_filter = DlImageFilter::MakeBlur(3, 3, DlTileMode::kClamp)}},
-};
+      .image_filter = DlImageFilter::MakeBlur(3, 3, DlTileMode::kClamp)}}};
 
 #define MASK_BLUR_VARIANT_TEST(config)                              \
   TEST_P(AiksTest, MaskBlurVariantTest##config) {                   \
@@ -645,6 +933,38 @@ MASK_BLUR_VARIANT_TEST(OuterOpaqueWithBlurImageFilter)
 
 #undef MASK_BLUR_VARIANT_TEST
 
+// A filled round superellipse with uniform corner radii, a solid color, and a
+// mask blur is drawn by Canvas::AttemptDrawBlurredRSuperellipse with the
+// dedicated RSuperellipseBlur SDF shader rather than a Gaussian blur.
+TEST_P(AiksTest, SolidColorRoundSuperellipseMaskBlur) {
+  DisplayListBuilder builder;
+  builder.Scale(GetContentScale().x, GetContentScale().y);
+  builder.DrawColor(DlColor::kWhite(), DlBlendMode::kSrc);
+
+  constexpr std::array<Scalar, 4> kSigmas = {2, 8, 16, 32};
+  for (size_t i = 0; i < kSigmas.size(); i++) {
+    DlPaint paint;
+    paint.setColor(DlColor::kCornflowerBlue());
+    paint.setMaskFilter(
+        DlBlurMaskFilter::Make(DlBlurStyle::kNormal, kSigmas[i]));
+    builder.DrawRoundSuperellipse(
+        DlRoundSuperellipse::MakeRectRadius(
+            DlRect::MakeXYWH(60 + i * 230, 80, 170, 220), /*radius=*/48),
+        paint);
+  }
+
+  // kSolid takes the two-draw path (blurred shape, then the crisp shape).
+  DlPaint solid;
+  solid.setColor(DlColor::kOrangeRed());
+  solid.setMaskFilter(DlBlurMaskFilter::Make(DlBlurStyle::kSolid, 12));
+  builder.DrawRoundSuperellipse(
+      DlRoundSuperellipse::MakeRectRadius(DlRect::MakeXYWH(60, 420, 400, 180),
+                                          /*radius=*/60),
+      solid);
+
+  ASSERT_TRUE(OpenPlaygroundHere(builder.Build()));
+}
+
 TEST_P(AiksTest, GaussianBlurStyleInner) {
   DisplayListBuilder builder;
   builder.Scale(GetContentScale().x, GetContentScale().y);
@@ -662,7 +982,7 @@ TEST_P(AiksTest, GaussianBlurStyleInner) {
   path_builder.LineTo(DlPoint(100, 400));
   path_builder.Close();
 
-  builder.DrawPath(DlPath(path_builder), paint);
+  builder.DrawPath(path_builder.TakePath(), paint);
 
   // Draw another thing to make sure the clip area is reset.
   DlPaint red;
@@ -689,7 +1009,7 @@ TEST_P(AiksTest, GaussianBlurStyleOuter) {
   path_builder.LineTo(DlPoint(100, 400));
   path_builder.Close();
 
-  builder.DrawPath(DlPath(path_builder), paint);
+  builder.DrawPath(path_builder.TakePath(), paint);
 
   // Draw another thing to make sure the clip area is reset.
   DlPaint red;
@@ -716,7 +1036,7 @@ TEST_P(AiksTest, GaussianBlurStyleSolid) {
   path_builder.LineTo(DlPoint(100, 400));
   path_builder.Close();
 
-  builder.DrawPath(DlPath(path_builder), paint);
+  builder.DrawPath(path_builder.TakePath(), paint);
 
   // Draw another thing to make sure the clip area is reset.
   DlPaint red;
@@ -729,8 +1049,8 @@ TEST_P(AiksTest, GaussianBlurStyleSolid) {
 TEST_P(AiksTest, MaskBlurTexture) {
   Scalar sigma = 30;
   auto callback = [&]() -> sk_sp<DisplayList> {
-    if (AiksTest::ImGuiBegin("Controls", nullptr,
-                             ImGuiWindowFlags_AlwaysAutoResize)) {
+    if (IsPlaygroundEnabled()) {
+      ImGui::Begin("Controls", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
       ImGui::SliderFloat("Sigma", &sigma, 0, 500);
       ImGui::End();
     }
@@ -758,8 +1078,8 @@ TEST_P(AiksTest, MaskBlurTexture) {
 TEST_P(AiksTest, MaskBlurDoesntStretchContents) {
   Scalar sigma = 70;
   auto callback = [&]() -> sk_sp<DisplayList> {
-    if (AiksTest::ImGuiBegin("Controls", nullptr,
-                             ImGuiWindowFlags_AlwaysAutoResize)) {
+    if (IsPlaygroundEnabled()) {
+      ImGui::Begin("Controls", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
       ImGui::SliderFloat("Sigma", &sigma, 0, 500);
       ImGui::End();
     }
@@ -812,7 +1132,7 @@ TEST_P(AiksTest, GaussianBlurAtPeripheryVertical) {
 
   auto backdrop_filter = DlImageFilter::MakeBlur(20, 20, DlTileMode::kClamp);
 
-  builder.SaveLayer(nullptr, &save_paint, backdrop_filter.get());
+  builder.SaveLayer(std::nullopt, &save_paint, backdrop_filter.get());
   builder.Restore();
 
   ASSERT_TRUE(OpenPlaygroundHere(builder.Build()));
@@ -841,7 +1161,7 @@ TEST_P(AiksTest, GaussianBlurAtPeripheryHorizontal) {
   save_paint.setBlendMode(DlBlendMode::kSrc);
 
   auto backdrop_filter = DlImageFilter::MakeBlur(20, 20, DlTileMode::kClamp);
-  builder.SaveLayer(nullptr, &save_paint, backdrop_filter.get());
+  builder.SaveLayer(std::nullopt, &save_paint, backdrop_filter.get());
 
   builder.Restore();
   ASSERT_TRUE(OpenPlaygroundHere(builder.Build()));
@@ -860,8 +1180,8 @@ TEST_P(AiksTest, GaussianBlurAnimatedBackdrop) {
   Scalar freq = 0.1;
   Scalar amp = 50.0;
   auto callback = [&]() -> sk_sp<DisplayList> {
-    if (AiksTest::ImGuiBegin("Controls", nullptr,
-                             ImGuiWindowFlags_AlwaysAutoResize)) {
+    if (IsPlaygroundEnabled()) {
+      ImGui::Begin("Controls", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
       ImGui::SliderFloat("Sigma", &sigma, 0, 200);
       ImGui::SliderFloat("Frequency", &freq, 0.01, 2.0);
       ImGui::SliderFloat("Amplitude", &amp, 1, 100);
@@ -888,7 +1208,7 @@ TEST_P(AiksTest, GaussianBlurAnimatedBackdrop) {
 
     auto backdrop_filter =
         DlImageFilter::MakeBlur(sigma, sigma, DlTileMode::kClamp);
-    builder.SaveLayer(nullptr, &paint, backdrop_filter.get());
+    builder.SaveLayer(std::nullopt, &paint, backdrop_filter.get());
     count += 1;
     return builder.Build();
   };
@@ -923,7 +1243,7 @@ TEST_P(AiksTest, GaussianBlurStyleInnerGradient) {
   path_builder.LineTo(DlPoint(300, 400));
   path_builder.LineTo(DlPoint(100, 400));
   path_builder.Close();
-  builder.DrawPath(DlPath(path_builder), paint);
+  builder.DrawPath(path_builder.TakePath(), paint);
 
   // Draw another thing to make sure the clip area is reset.
   DlPaint red;
@@ -960,7 +1280,7 @@ TEST_P(AiksTest, GaussianBlurStyleSolidGradient) {
   path_builder.LineTo(DlPoint(300, 400));
   path_builder.LineTo(DlPoint(100, 400));
   path_builder.Close();
-  builder.DrawPath(DlPath(path_builder), paint);
+  builder.DrawPath(path_builder.TakePath(), paint);
 
   // Draw another thing to make sure the clip area is reset.
   DlPaint red;
@@ -996,7 +1316,7 @@ TEST_P(AiksTest, GaussianBlurStyleOuterGradient) {
   path_builder.LineTo(DlPoint(300, 400));
   path_builder.LineTo(DlPoint(100, 400));
   path_builder.Close();
-  builder.DrawPath(DlPath(path_builder), paint);
+  builder.DrawPath(path_builder.TakePath(), paint);
 
   // Draw another thing to make sure the clip area is reset.
   DlPaint red;
@@ -1019,8 +1339,7 @@ TEST_P(AiksTest, GaussianBlurScaledAndClipped) {
   Vector2 center = Vector2(1024, 768) / 2;
   builder.Scale(GetContentScale().x, GetContentScale().y);
 
-  auto rect =
-      Rect::MakeLTRB(center.x, center.y, center.x, center.y).Expand(clip_size);
+  auto rect = Rect::MakeEllipseBounds(center, clip_size);
   builder.ClipRect(DlRect::MakeLTRB(rect.GetLeft(), rect.GetTop(),
                                     rect.GetRight(), rect.GetBottom()));
   builder.Translate(center.x, center.y);
@@ -1050,8 +1369,8 @@ TEST_P(AiksTest, GaussianBlurRotatedAndClippedInteractive) {
     static float scale = 0.6;
     static int selected_tile_mode = 3;
 
-    if (AiksTest::ImGuiBegin("Controls", nullptr,
-                             ImGuiWindowFlags_AlwaysAutoResize)) {
+    if (IsPlaygroundEnabled()) {
+      ImGui::Begin("Controls", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
       ImGui::SliderFloat("Rotation (degrees)", &rotation, -180, 180);
       ImGui::SliderFloat("Scale", &scale, 0, 2.0);
       ImGui::Combo("Tile mode", &selected_tile_mode, tile_mode_names,
@@ -1106,7 +1425,7 @@ TEST_P(AiksTest, GaussianBlurOneDimension) {
   paint.setBlendMode(DlBlendMode::kSrc);
 
   auto backdrop_filter = DlImageFilter::MakeBlur(50, 0, DlTileMode::kClamp);
-  builder.SaveLayer(nullptr, &paint, backdrop_filter.get());
+  builder.SaveLayer(std::nullopt, &paint, backdrop_filter.get());
   builder.Restore();
   ASSERT_TRUE(OpenPlaygroundHere(builder.Build()));
 }
@@ -1130,8 +1449,7 @@ TEST_P(AiksTest, GaussianBlurRotatedAndClipped) {
   Vector2 center = Vector2(1024, 768) / 2;
   builder.Scale(GetContentScale().x, GetContentScale().y);
 
-  auto clip_bounds =
-      Rect::MakeLTRB(center.x, center.y, center.x, center.y).Expand(clip_size);
+  auto clip_bounds = Rect::MakeEllipseBounds(center, clip_size);
   builder.ClipRect(DlRect::MakeLTRB(clip_bounds.GetLeft(), clip_bounds.GetTop(),
                                     clip_bounds.GetRight(),
                                     clip_bounds.GetBottom()));
@@ -1162,8 +1480,8 @@ TEST_P(AiksTest, GaussianBlurRotatedNonUniform) {
     static float scale = 0.6;
     static int selected_tile_mode = 3;
 
-    if (AiksTest::ImGuiBegin("Controls", nullptr,
-                             ImGuiWindowFlags_AlwaysAutoResize)) {
+    if (IsPlaygroundEnabled()) {
+      ImGui::Begin("Controls", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
       ImGui::SliderFloat("Rotation (degrees)", &rotation, -180, 180);
       ImGui::SliderFloat("Scale", &scale, 0, 2.0);
       ImGui::Combo("Tile mode", &selected_tile_mode, tile_mode_names,
@@ -1185,7 +1503,7 @@ TEST_P(AiksTest, GaussianBlurRotatedNonUniform) {
     builder.Rotate(rotation);
 
     DlRoundRect rrect =
-        DlRoundRect::MakeRectXY(DlRect::MakeXYWH(-100, -100, 200, 200), 10, 10);
+        DlRoundRect::MakeRectXY(DlRect::MakeCircleBounds({0, 0}, 100), 10, 10);
     builder.DrawRoundRect(rrect, paint);
     return builder.Build();
   };
@@ -1253,57 +1571,6 @@ TEST_P(AiksTest, BlurredRectangleWithShader) {
   ASSERT_TRUE(OpenPlaygroundHere(builder.Build()));
 }
 
-TEST_P(AiksTest, GaussianBlurWithoutDecalSupport) {
-  if (GetParam() != PlaygroundBackend::kMetal) {
-    GTEST_SKIP()
-        << "This backend doesn't yet support setting device capabilities.";
-  }
-  if (!WillRenderSomething()) {
-    // Sometimes these tests are run without playgrounds enabled which is
-    // pointless for this test since we are asserting that
-    // `SupportsDecalSamplerAddressMode` is called.
-    GTEST_SKIP() << "This test requires playgrounds.";
-  }
-
-  std::shared_ptr<const Capabilities> old_capabilities =
-      GetContext()->GetCapabilities();
-  auto mock_capabilities = std::make_shared<MockCapabilities>();
-  EXPECT_CALL(*mock_capabilities, SupportsDecalSamplerAddressMode())
-      .Times(::testing::AtLeast(1))
-      .WillRepeatedly(::testing::Return(false));
-  FLT_FORWARD(mock_capabilities, old_capabilities, GetDefaultColorFormat);
-  FLT_FORWARD(mock_capabilities, old_capabilities, GetDefaultStencilFormat);
-  FLT_FORWARD(mock_capabilities, old_capabilities,
-              GetDefaultDepthStencilFormat);
-  FLT_FORWARD(mock_capabilities, old_capabilities, SupportsOffscreenMSAA);
-  FLT_FORWARD(mock_capabilities, old_capabilities,
-              SupportsImplicitResolvingMSAA);
-  FLT_FORWARD(mock_capabilities, old_capabilities, SupportsReadFromResolve);
-  FLT_FORWARD(mock_capabilities, old_capabilities, SupportsFramebufferFetch);
-  FLT_FORWARD(mock_capabilities, old_capabilities, SupportsSSBO);
-  FLT_FORWARD(mock_capabilities, old_capabilities, SupportsCompute);
-  FLT_FORWARD(mock_capabilities, old_capabilities,
-              SupportsTextureToTextureBlits);
-  FLT_FORWARD(mock_capabilities, old_capabilities, GetDefaultGlyphAtlasFormat);
-  FLT_FORWARD(mock_capabilities, old_capabilities, SupportsTriangleFan);
-  FLT_FORWARD(mock_capabilities, old_capabilities, SupportsPrimitiveRestart);
-  ASSERT_TRUE(SetCapabilities(mock_capabilities).ok());
-
-  auto texture = DlImageImpeller::Make(CreateTextureForFixture("boston.jpg"));
-
-  DisplayListBuilder builder;
-  builder.Scale(GetContentScale().x * 0.5, GetContentScale().y * 0.5);
-
-  DlPaint paint;
-  paint.setColor(DlColor::kBlack());
-  builder.DrawPaint(paint);
-
-  auto blur_filter = DlImageFilter::MakeBlur(20, 20, DlTileMode::kDecal);
-  paint.setImageFilter(blur_filter);
-  builder.DrawImage(texture, DlPoint(200, 200), {}, &paint);
-  ASSERT_TRUE(OpenPlaygroundHere(builder.Build()));
-}
-
 // This addresses a bug where tiny blurs could result in mip maps that beyond
 // the limits for the textures used for blurring.
 // See also: b/323402168
@@ -1322,7 +1589,7 @@ TEST_P(AiksTest, GaussianBlurSolidColorTinyMipMap) {
     auto blur_filter = DlImageFilter::MakeBlur(0.1, 0.1, DlTileMode::kClamp);
     paint.setImageFilter(blur_filter);
 
-    builder.DrawPath(DlPath(path_builder), paint);
+    builder.DrawPath(path_builder.TakePath(), paint);
 
     auto image = DisplayListToTexture(builder.Build(), {1024, 768}, renderer);
     EXPECT_TRUE(image) << " length " << i;
@@ -1369,7 +1636,7 @@ TEST_P(AiksTest,
     if (i != 0) {
       DlPaint paint;
       paint.setColor(DlColor::kWhite().withAlphaF(0.95));
-      builder.SaveLayer(nullptr, &paint);
+      builder.SaveLayer(std::nullopt, &paint);
     }
     DlRoundRect rrect = DlRoundRect::MakeRectXY(
         DlRect::MakeXYWH(50 + (i * 100), 250, 100, 100), 20, 20);
@@ -1379,7 +1646,7 @@ TEST_P(AiksTest,
     DlPaint save_paint;
     save_paint.setBlendMode(DlBlendMode::kSrc);
     auto backdrop_filter = DlImageFilter::MakeBlur(30, 30, DlTileMode::kClamp);
-    builder.SaveLayer(nullptr, &save_paint, backdrop_filter.get(),
+    builder.SaveLayer(std::nullopt, &save_paint, backdrop_filter.get(),
                       /*backdrop_id=*/1);
     builder.Restore();
     builder.Restore();
@@ -1389,6 +1656,58 @@ TEST_P(AiksTest,
   }
 
   ASSERT_TRUE(OpenPlaygroundHere(builder.Build()));
+}
+
+TEST_P(AiksTest, BackdropGroupUsesCoverageUnionSnapshot) {
+  auto image = DlImageImpeller::Make(CreateTextureForFixture("kalimba.jpg"));
+
+  DisplayListBuilder builder;
+
+  DlPaint paint;
+  builder.DrawImage(image, DlPoint(0.0, 0.0), DlImageSampling::kNearestNeighbor,
+                    &paint);
+
+  // Two grouped backdrop blurs covering (50, 50, 150, 150) and (200, 200, 300,
+  // 300)
+  for (int i = 0; i < 2; i++) {
+    DlRoundRect rrect = DlRoundRect::MakeRectXY(
+        DlRect::MakeXYWH(50 + (i * 150), 50 + (i * 150), 100, 100), 20, 20);
+    builder.Save();
+    builder.ClipRoundRect(rrect);
+
+    DlPaint save_paint;
+    save_paint.setBlendMode(DlBlendMode::kSrc);
+    auto backdrop_filter = DlImageFilter::MakeBlur(20, 20, DlTileMode::kClamp);
+    builder.SaveLayer(std::nullopt, &save_paint, backdrop_filter.get(),
+                      /*backdrop_id=*/1);
+    builder.Restore();
+    builder.Restore();
+  }
+
+  AiksContext renderer(GetContext(), nullptr);
+  auto output = DisplayListToTexture(builder.Build(), {1000, 1000}, renderer);
+  EXPECT_TRUE(output);
+
+  // Inspect the RenderTargetCache to verify the intermediate blur render
+  // targets were sized according to the coverage union (<= 300x300) rather than
+  // creating extra full canvas sized textures (1000x1000).
+  auto cache = std::static_pointer_cast<RenderTargetCache>(
+      renderer.GetContentContext().GetRenderTargetCache());
+  bool found_union_sized_blur_target = false;
+  size_t full_sized_targets = 0;
+  for (auto it = cache->GetRenderTargetDataBegin();
+       it != cache->GetRenderTargetDataEnd(); ++it) {
+    ISize size = it->render_target.GetRenderTargetSize();
+    if (size.width >= 1000 && size.height >= 1000) {
+      full_sized_targets++;
+    } else if (size.width <= 300 && size.height <= 300 && size.width > 0) {
+      found_union_sized_blur_target = true;
+    }
+  }
+  EXPECT_TRUE(found_union_sized_blur_target);
+  // Only the root pass / flipped backdrop textures are full sized (at most 2),
+  // blur subpass textures are cropped to the union bounds.
+  EXPECT_LE(full_sized_targets, 2u);
 }
 
 TEST_P(AiksTest, BlurGradientWithOpacity) {
@@ -1403,13 +1722,85 @@ TEST_P(AiksTest, BlurGradientWithOpacity) {
 
   DlPaint save_paint;
   save_paint.setOpacity(0.5);
-  builder.SaveLayer(nullptr, &save_paint);
+  builder.SaveLayer(std::nullopt, &save_paint);
 
   DlPaint paint;
   paint.setColorSource(gradient);
   paint.setMaskFilter(DlBlurMaskFilter::Make(DlBlurStyle::kNormal, 1));
-  builder.DrawRect(SkRect::MakeXYWH(100, 100, 200, 200), paint);
+  builder.DrawRect(DlRect::MakeXYWH(100, 100, 200, 200), paint);
 
+  builder.Restore();
+
+  ASSERT_TRUE(OpenPlaygroundHere(builder.Build()));
+}
+
+// The artifacts this test attempts to reproduce don't reproduce on playgrounds.
+// The test is animated as an attempt to catch any ghosting that may happen
+// when DontCare is used instead of Clear.
+// https://github.com/flutter/flutter/issues/171772
+TEST_P(AiksTest, CanRenderNestedBackdropBlur) {
+  int64_t count = 0;
+  auto callback = [&]() -> sk_sp<DisplayList> {
+    DisplayListBuilder builder;
+
+    Scalar freq = 1.0;
+    Scalar amp = 50.0;
+    Scalar offset = amp * sin(freq * 2.0 * M_PI * count / 60.0);
+
+    // Draw some background content to be blurred.
+    DlPaint paint;
+    paint.setColor(DlColor::kCornflowerBlue());
+    builder.DrawCircle(DlPoint(100 + offset, 100), 50, paint);
+    paint.setColor(DlColor::kGreenYellow());
+    builder.DrawCircle(DlPoint(300, 200 + offset), 100, paint);
+    paint.setColor(DlColor::kDarkMagenta());
+    builder.DrawCircle(DlPoint(140, 170), 75, paint);
+    paint.setColor(DlColor::kOrangeRed());
+    builder.DrawCircle(DlPoint(180 + offset, 120 + offset), 100, paint);
+
+    // This is the first backdrop blur, simulating the navigation transition.
+    auto backdrop_filter1 = DlImageFilter::MakeBlur(15, 15, DlTileMode::kClamp);
+    builder.SaveLayer(std::nullopt, nullptr, backdrop_filter1.get());
+
+    // Draw the semi-transparent container from the second screen.
+    DlPaint transparent_paint;
+    transparent_paint.setColor(DlColor::kWhite().withAlpha(0.1 * 255));
+    builder.DrawPaint(transparent_paint);
+
+    {
+      // This is the second, nested backdrop blur.
+      auto backdrop_filter2 =
+          DlImageFilter::MakeBlur(10, 10, DlTileMode::kClamp);
+      builder.Save();
+      builder.ClipRect(DlRect::MakeXYWH(150, 150, 300, 300));
+      builder.SaveLayer(std::nullopt, nullptr, backdrop_filter2.get());
+      builder.Restore();  // Restore from SaveLayer
+      builder.Restore();  // Restore from ClipRect
+    }
+
+    builder.Restore();  // Restore from the first SaveLayer
+
+    count++;
+    return builder.Build();
+  };
+  ASSERT_TRUE(OpenPlaygroundHere(callback));
+}
+
+TEST_P(AiksTest, GaussianBlurFlipped) {
+  DisplayListBuilder builder;
+  builder.Scale(GetContentScale().x, GetContentScale().y);
+
+  builder.DrawRect(DlRect::MakeXYWH(0, 0, 350, 350),
+                   DlPaint().setColor(DlColor::kWhite()));
+
+  builder.Save();
+  builder.Scale(-1, 1);
+  DlPaint paint;
+  paint.setImageFilter(DlBlurImageFilter::Make(10, 10, DlTileMode::kDecal));
+  builder.SaveLayer(DlRect::MakeLTRB(-150, 100, 150, 200), &paint);
+  builder.DrawRect(DlRect::MakeLTRB(-150, 0, 150, 300),
+                   DlPaint().setColor(DlColor::kRed()));
+  builder.Restore();
   builder.Restore();
 
   ASSERT_TRUE(OpenPlaygroundHere(builder.Build()));

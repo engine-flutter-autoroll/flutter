@@ -6,17 +6,29 @@
 #include "flutter/shell/platform/linux/fl_binary_messenger_private.h"
 #include "flutter/shell/platform/linux/public/flutter_linux/fl_string_codec.h"
 #include "flutter/shell/platform/linux/testing/fl_mock_binary_messenger.h"
-#include "flutter/shell/platform/linux/testing/mock_window.h"
+#include "flutter/shell/platform/linux/testing/mock_gtk.h"
 
+#include "flutter/shell/platform/linux/testing/linux_test.h"
 #include "gtest/gtest.h"
 
-TEST(FlWindowStateMonitorTest, GainFocus) {
-  g_autoptr(FlMockBinaryMessenger) messenger = fl_mock_binary_messenger_new();
-  ::testing::NiceMock<flutter::testing::MockWindow> mock_window;
+class FlWindowStateMonitorTest : public flutter::testing::LinuxTest {
+ protected:
+  void SetUp() override {
+    gtk_init(0, nullptr);
+    messenger = fl_mock_binary_messenger_new();
+  }
 
-  gtk_init(0, nullptr);
+  ~FlWindowStateMonitorTest() {
+    fl_binary_messenger_shutdown(FL_BINARY_MESSENGER(messenger));
+    g_clear_object(&messenger);
+  }
 
-  EXPECT_CALL(mock_window, gdk_window_get_state)
+  FlMockBinaryMessenger* messenger = nullptr;
+  ::testing::NiceMock<flutter::testing::MockGtk> mock_gtk;
+};
+
+TEST_F(FlWindowStateMonitorTest, GainFocus) {
+  EXPECT_CALL(mock_gtk, gdk_window_get_state)
       .WillOnce(::testing::Return(static_cast<GdkWindowState>(0)));
 
   gboolean called = TRUE;
@@ -41,17 +53,10 @@ TEST(FlWindowStateMonitorTest, GainFocus) {
   gboolean handled;
   g_signal_emit_by_name(window, "window-state-event", &event, &handled);
   EXPECT_TRUE(called);
-
-  fl_binary_messenger_shutdown(FL_BINARY_MESSENGER(messenger));
 }
 
-TEST(FlWindowStateMonitorTest, LoseFocus) {
-  g_autoptr(FlMockBinaryMessenger) messenger = fl_mock_binary_messenger_new();
-  ::testing::NiceMock<flutter::testing::MockWindow> mock_window;
-
-  gtk_init(0, nullptr);
-
-  EXPECT_CALL(mock_window, gdk_window_get_state)
+TEST_F(FlWindowStateMonitorTest, LoseFocus) {
+  EXPECT_CALL(mock_gtk, gdk_window_get_state)
       .WillOnce(::testing::Return(GDK_WINDOW_STATE_FOCUSED));
   gboolean called = TRUE;
   fl_mock_binary_messenger_set_string_message_channel(
@@ -76,17 +81,10 @@ TEST(FlWindowStateMonitorTest, LoseFocus) {
   gboolean handled;
   g_signal_emit_by_name(window, "window-state-event", &event, &handled);
   EXPECT_TRUE(called);
-
-  fl_binary_messenger_shutdown(FL_BINARY_MESSENGER(messenger));
 }
 
-TEST(FlWindowStateMonitorTest, EnterIconified) {
-  g_autoptr(FlMockBinaryMessenger) messenger = fl_mock_binary_messenger_new();
-  ::testing::NiceMock<flutter::testing::MockWindow> mock_window;
-
-  gtk_init(0, nullptr);
-
-  EXPECT_CALL(mock_window, gdk_window_get_state)
+TEST_F(FlWindowStateMonitorTest, EnterIconified) {
+  EXPECT_CALL(mock_gtk, gdk_window_get_state)
       .WillOnce(::testing::Return(static_cast<GdkWindowState>(0)));
   gboolean called = TRUE;
   fl_mock_binary_messenger_set_string_message_channel(
@@ -110,17 +108,10 @@ TEST(FlWindowStateMonitorTest, EnterIconified) {
   gboolean handled;
   g_signal_emit_by_name(window, "window-state-event", &event, &handled);
   EXPECT_TRUE(called);
-
-  fl_binary_messenger_shutdown(FL_BINARY_MESSENGER(messenger));
 }
 
-TEST(FlWindowStateMonitorTest, LeaveIconified) {
-  g_autoptr(FlMockBinaryMessenger) messenger = fl_mock_binary_messenger_new();
-  ::testing::NiceMock<flutter::testing::MockWindow> mock_window;
-
-  gtk_init(0, nullptr);
-
-  EXPECT_CALL(mock_window, gdk_window_get_state)
+TEST_F(FlWindowStateMonitorTest, LeaveIconified) {
+  EXPECT_CALL(mock_gtk, gdk_window_get_state)
       .WillOnce(::testing::Return(GDK_WINDOW_STATE_ICONIFIED));
   gboolean called = TRUE;
   fl_mock_binary_messenger_set_string_message_channel(
@@ -145,17 +136,10 @@ TEST(FlWindowStateMonitorTest, LeaveIconified) {
   gboolean handled;
   g_signal_emit_by_name(window, "window-state-event", &event, &handled);
   EXPECT_TRUE(called);
-
-  fl_binary_messenger_shutdown(FL_BINARY_MESSENGER(messenger));
 }
 
-TEST(FlWindowStateMonitorTest, LeaveIconifiedFocused) {
-  g_autoptr(FlMockBinaryMessenger) messenger = fl_mock_binary_messenger_new();
-  ::testing::NiceMock<flutter::testing::MockWindow> mock_window;
-
-  gtk_init(0, nullptr);
-
-  EXPECT_CALL(mock_window, gdk_window_get_state)
+TEST_F(FlWindowStateMonitorTest, LeaveIconifiedFocused) {
+  EXPECT_CALL(mock_gtk, gdk_window_get_state)
       .WillOnce(::testing::Return(GDK_WINDOW_STATE_ICONIFIED));
   gboolean called = TRUE;
   fl_mock_binary_messenger_set_string_message_channel(
@@ -180,17 +164,10 @@ TEST(FlWindowStateMonitorTest, LeaveIconifiedFocused) {
   gboolean handled;
   g_signal_emit_by_name(window, "window-state-event", &event, &handled);
   EXPECT_TRUE(called);
-
-  fl_binary_messenger_shutdown(FL_BINARY_MESSENGER(messenger));
 }
 
-TEST(FlWindowStateMonitorTest, EnterWithdrawn) {
-  g_autoptr(FlMockBinaryMessenger) messenger = fl_mock_binary_messenger_new();
-  ::testing::NiceMock<flutter::testing::MockWindow> mock_window;
-
-  gtk_init(0, nullptr);
-
-  EXPECT_CALL(mock_window, gdk_window_get_state)
+TEST_F(FlWindowStateMonitorTest, EnterWithdrawn) {
+  EXPECT_CALL(mock_gtk, gdk_window_get_state)
       .WillOnce(::testing::Return(static_cast<GdkWindowState>(0)));
   gboolean called = TRUE;
   fl_mock_binary_messenger_set_string_message_channel(
@@ -214,17 +191,10 @@ TEST(FlWindowStateMonitorTest, EnterWithdrawn) {
   gboolean handled;
   g_signal_emit_by_name(window, "window-state-event", &event, &handled);
   EXPECT_TRUE(called);
-
-  fl_binary_messenger_shutdown(FL_BINARY_MESSENGER(messenger));
 }
 
-TEST(FlWindowStateMonitorTest, LeaveWithdrawn) {
-  g_autoptr(FlMockBinaryMessenger) messenger = fl_mock_binary_messenger_new();
-  ::testing::NiceMock<flutter::testing::MockWindow> mock_window;
-
-  gtk_init(0, nullptr);
-
-  EXPECT_CALL(mock_window, gdk_window_get_state)
+TEST_F(FlWindowStateMonitorTest, LeaveWithdrawn) {
+  EXPECT_CALL(mock_gtk, gdk_window_get_state)
       .WillOnce(::testing::Return(GDK_WINDOW_STATE_WITHDRAWN));
   gboolean called = TRUE;
   fl_mock_binary_messenger_set_string_message_channel(
@@ -249,17 +219,10 @@ TEST(FlWindowStateMonitorTest, LeaveWithdrawn) {
   gboolean handled;
   g_signal_emit_by_name(window, "window-state-event", &event, &handled);
   EXPECT_TRUE(called);
-
-  fl_binary_messenger_shutdown(FL_BINARY_MESSENGER(messenger));
 }
 
-TEST(FlWindowStateMonitorTest, LeaveWithdrawnFocused) {
-  g_autoptr(FlMockBinaryMessenger) messenger = fl_mock_binary_messenger_new();
-  ::testing::NiceMock<flutter::testing::MockWindow> mock_window;
-
-  gtk_init(0, nullptr);
-
-  EXPECT_CALL(mock_window, gdk_window_get_state)
+TEST_F(FlWindowStateMonitorTest, LeaveWithdrawnFocused) {
+  EXPECT_CALL(mock_gtk, gdk_window_get_state)
       .WillOnce(::testing::Return(GDK_WINDOW_STATE_WITHDRAWN));
   gboolean called = TRUE;
   fl_mock_binary_messenger_set_string_message_channel(
@@ -284,6 +247,4 @@ TEST(FlWindowStateMonitorTest, LeaveWithdrawnFocused) {
   gboolean handled;
   g_signal_emit_by_name(window, "window-state-event", &event, &handled);
   EXPECT_TRUE(called);
-
-  fl_binary_messenger_shutdown(FL_BINARY_MESSENGER(messenger));
 }

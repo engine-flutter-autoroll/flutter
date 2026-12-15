@@ -52,88 +52,90 @@
 
 namespace flutter {
 
-#define FOR_EACH_DISPLAY_LIST_OP(V) \
-  V(SetAntiAlias)                   \
-  V(SetInvertColors)                \
-                                    \
-  V(SetStrokeCap)                   \
-  V(SetStrokeJoin)                  \
-                                    \
-  V(SetStyle)                       \
-  V(SetStrokeWidth)                 \
-  V(SetStrokeMiter)                 \
-                                    \
-  V(SetColor)                       \
-  V(SetBlendMode)                   \
-                                    \
-  V(ClearColorFilter)               \
-  V(SetPodColorFilter)              \
-                                    \
-  V(ClearColorSource)               \
-  V(SetPodColorSource)              \
-  V(SetImageColorSource)            \
-  V(SetRuntimeEffectColorSource)    \
-                                    \
-  V(ClearImageFilter)               \
-  V(SetPodImageFilter)              \
-  V(SetSharedImageFilter)           \
-                                    \
-  V(ClearMaskFilter)                \
-  V(SetPodMaskFilter)               \
-                                    \
-  V(Save)                           \
-  V(SaveLayer)                      \
-  V(SaveLayerBackdrop)              \
-  V(Restore)                        \
-                                    \
-  V(Translate)                      \
-  V(Scale)                          \
-  V(Rotate)                         \
-  V(Skew)                           \
-  V(Transform2DAffine)              \
-  V(TransformFullPerspective)       \
-  V(TransformReset)                 \
-                                    \
-  V(ClipIntersectRect)              \
-  V(ClipIntersectOval)              \
-  V(ClipIntersectRoundRect)         \
-  V(ClipIntersectPath)              \
-  V(ClipDifferenceRect)             \
-  V(ClipDifferenceOval)             \
-  V(ClipDifferenceRoundRect)        \
-  V(ClipDifferencePath)             \
-                                    \
-  V(DrawPaint)                      \
-  V(DrawColor)                      \
-                                    \
-  V(DrawLine)                       \
-  V(DrawDashedLine)                 \
-  V(DrawRect)                       \
-  V(DrawOval)                       \
-  V(DrawCircle)                     \
-  V(DrawRoundRect)                  \
-  V(DrawDiffRoundRect)              \
-  V(DrawArc)                        \
-  V(DrawPath)                       \
-                                    \
-  V(DrawPoints)                     \
-  V(DrawLines)                      \
-  V(DrawPolygon)                    \
-  V(DrawVertices)                   \
-                                    \
-  V(DrawImage)                      \
-  V(DrawImageWithAttr)              \
-  V(DrawImageRect)                  \
-  V(DrawImageNine)                  \
-  V(DrawImageNineWithAttr)          \
-  V(DrawAtlas)                      \
-  V(DrawAtlasCulled)                \
-                                    \
-  V(DrawDisplayList)                \
-  V(DrawTextBlob)                   \
-  V(DrawTextFrame)                  \
-                                    \
-  V(DrawShadow)                     \
+#define FOR_EACH_DISPLAY_LIST_OP(V)  \
+  V(SetAntiAlias)                    \
+  V(SetInvertColors)                 \
+                                     \
+  V(SetStrokeCap)                    \
+  V(SetStrokeJoin)                   \
+                                     \
+  V(SetStyle)                        \
+  V(SetStrokeWidth)                  \
+  V(SetStrokeMiter)                  \
+                                     \
+  V(SetColor)                        \
+  V(SetBlendMode)                    \
+                                     \
+  V(ClearColorFilter)                \
+  V(SetPodColorFilter)               \
+                                     \
+  V(ClearColorSource)                \
+  V(SetPodColorSource)               \
+  V(SetImageColorSource)             \
+  V(SetRuntimeEffectColorSource)     \
+                                     \
+  V(ClearImageFilter)                \
+  V(SetPodImageFilter)               \
+  V(SetSharedImageFilter)            \
+                                     \
+  V(ClearMaskFilter)                 \
+  V(SetPodMaskFilter)                \
+                                     \
+  V(Save)                            \
+  V(SaveLayer)                       \
+  V(SaveLayerBackdrop)               \
+  V(Restore)                         \
+                                     \
+  V(Translate)                       \
+  V(Scale)                           \
+  V(Rotate)                          \
+  V(Skew)                            \
+  V(Transform2DAffine)               \
+  V(TransformFullPerspective)        \
+  V(TransformReset)                  \
+                                     \
+  V(ClipIntersectRect)               \
+  V(ClipIntersectOval)               \
+  V(ClipIntersectRoundRect)          \
+  V(ClipIntersectRoundSuperellipse)  \
+  V(ClipIntersectPath)               \
+  V(ClipDifferenceRect)              \
+  V(ClipDifferenceOval)              \
+  V(ClipDifferenceRoundRect)         \
+  V(ClipDifferenceRoundSuperellipse) \
+  V(ClipDifferencePath)              \
+                                     \
+  V(DrawPaint)                       \
+  V(DrawColor)                       \
+                                     \
+  V(DrawLine)                        \
+  V(DrawDashedLine)                  \
+  V(DrawRect)                        \
+  V(DrawOval)                        \
+  V(DrawCircle)                      \
+  V(DrawRoundRect)                   \
+  V(DrawDiffRoundRect)               \
+  V(DrawRoundSuperellipse)           \
+  V(DrawArc)                         \
+  V(DrawPath)                        \
+                                     \
+  V(DrawPoints)                      \
+  V(DrawLines)                       \
+  V(DrawPolygon)                     \
+  V(DrawVertices)                    \
+                                     \
+  V(DrawImage)                       \
+  V(DrawImageWithAttr)               \
+  V(DrawImageRect)                   \
+  V(DrawImageNine)                   \
+  V(DrawImageNineWithAttr)           \
+  V(DrawAtlas)                       \
+  V(DrawAtlasCulled)                 \
+                                     \
+  V(DrawDisplayList)                 \
+  V(DrawText)                        \
+                                     \
+  V(DrawShadow)                      \
   V(DrawShadowTransparentOccluder)
 
 #define DL_OP_TO_ENUM_VALUE(name) k##name,
@@ -167,10 +169,14 @@ class SaveLayerOptions {
   static const SaveLayerOptions kWithAttributes;
   static const SaveLayerOptions kNoAttributes;
 
+  // cppcoreguidelines-pro-type-member-init doesn't understand that the
+  // bitfields share storage with `flags_` in the union below.
+  // NOLINTBEGIN(cppcoreguidelines-pro-type-member-init)
   SaveLayerOptions() : flags_(0) {}
   SaveLayerOptions(const SaveLayerOptions& options) : flags_(options.flags_) {}
   explicit SaveLayerOptions(const SaveLayerOptions* options)
       : flags_(options->flags_) {}
+  // NOLINTEND(cppcoreguidelines-pro-type-member-init)
 
   SaveLayerOptions without_optimizations() const {
     SaveLayerOptions options;
@@ -241,9 +247,6 @@ class SaveLayerOptions {
   bool operator==(const SaveLayerOptions& other) const {
     return flags_ == other.flags_;
   }
-  bool operator!=(const SaveLayerOptions& other) const {
-    return flags_ != other.flags_;
-  }
 
  private:
   union {
@@ -271,12 +274,6 @@ class DisplayList : public SkRefCnt {
   ~DisplayList();
 
   void Dispatch(DlOpReceiver& ctx) const;
-  void Dispatch(DlOpReceiver& ctx, const SkRect& cull_rect) const {
-    Dispatch(ctx, ToDlRect(cull_rect));
-  }
-  void Dispatch(DlOpReceiver& ctx, const SkIRect& cull_rect) const {
-    Dispatch(ctx, ToDlIRect(cull_rect));
-  }
   void Dispatch(DlOpReceiver& ctx, const DlRect& cull_rect) const;
   void Dispatch(DlOpReceiver& ctx, const DlIRect& cull_rect) const;
 
@@ -296,7 +293,6 @@ class DisplayList : public SkRefCnt {
 
   uint32_t unique_id() const { return unique_id_; }
 
-  const SkRect& bounds() const { return ToSkRect(bounds_); }
   const DlRect& GetBounds() const { return bounds_; }
 
   bool has_rtree() const { return rtree_ != nullptr; }

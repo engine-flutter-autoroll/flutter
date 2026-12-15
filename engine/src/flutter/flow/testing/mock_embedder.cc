@@ -29,7 +29,7 @@ void MockViewEmbedder::BeginFrame(
     const fml::RefPtr<fml::RasterThreadMerger>& raster_thread_merger) {}
 
 // |ExternalViewEmbedder|
-void MockViewEmbedder::PrepareFlutterView(SkISize frame_size,
+void MockViewEmbedder::PrepareFlutterView(DlISize frame_size,
                                           double device_pixel_ratio) {}
 
 // |ExternalViewEmbedder|
@@ -45,6 +45,30 @@ DlCanvas* MockViewEmbedder::CompositeEmbeddedView(int64_t view_id) {
   DlCanvas* canvas = contexts_.front();
   contexts_.pop_front();
   return canvas;
+}
+
+// |ExternalViewEmbedder|
+void MockViewEmbedder::PushClipRectToVisitedPlatformViews(
+    const DlRect& clip_rect) {
+  pushed_clips_.emplace_back(clip_rect);
+}
+
+// |ExternalViewEmbedder|
+void MockViewEmbedder::PushClipRRectToVisitedPlatformViews(
+    const DlRoundRect& clip_rrect) {
+  pushed_clips_.emplace_back(clip_rrect);
+}
+
+// |ExternalViewEmbedder|
+void MockViewEmbedder::PushClipRSuperellipseToVisitedPlatformViews(
+    const DlRoundSuperellipse& clip_rse) {
+  pushed_clips_.emplace_back(clip_rse);
+}
+
+// |ExternalViewEmbedder|
+void MockViewEmbedder::PushClipPathToVisitedPlatformViews(
+    const DlPath& clip_path) {
+  pushed_clips_.emplace_back(clip_path);
 }
 
 }  // namespace testing

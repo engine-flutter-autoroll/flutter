@@ -2,6 +2,9 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+// This file is run as part of a reduced test set in CI on Mac and Windows
+// machines.
+@Tags(<String>['reduced-test-set'])
 @TestOn('!chrome')
 library;
 
@@ -107,20 +110,15 @@ Finder flying(WidgetTester tester, Finder finder) {
   return find.descendant(of: lastOverlayFinder, matching: finder);
 }
 
-void checkBackgroundBoxHeight(WidgetTester tester, double height) {
-  final Widget transitionBackgroundBox =
-      tester.widget<Stack>(flying(tester, find.byType(Stack))).children[0];
-  expect(
-    tester
-        .widget<SizedBox>(
-          find.descendant(
-            of: find.byWidget(transitionBackgroundBox),
-            matching: find.byType(SizedBox),
-          ),
-        )
-        .height,
-    height,
+void checkBackgroundBoxOffset(WidgetTester tester, int boxIndex, Offset offset) {
+  final Widget transitionBackgroundBox = tester
+      .widget<Stack>(flying(tester, find.byType(Stack)))
+      .children[boxIndex];
+  final Offset testOffset = tester.getBottomRight(
+    find.descendant(of: find.byWidget(transitionBackgroundBox), matching: find.byType(SizedBox)),
   );
+  expect(testOffset.dx, moreOrLessEquals(offset.dx, epsilon: 0.01));
+  expect(testOffset.dy, moreOrLessEquals(offset.dy, epsilon: 0.01));
 }
 
 void checkOpacity(WidgetTester tester, Finder finder, double opacity) {
@@ -131,8 +129,13 @@ void checkOpacity(WidgetTester tester, Finder finder, double opacity) {
         )
         .opacity
         .value,
-    moreOrLessEquals(opacity),
+    moreOrLessEquals(opacity, epsilon: 0.001),
   );
+}
+
+void setWindowToPortrait(WidgetTester tester, {Size size = const Size(2400.0, 3000.0)}) {
+  tester.view.physicalSize = size;
+  addTearDown(tester.view.reset);
 }
 
 void main() {
@@ -150,11 +153,15 @@ void main() {
     // place.
     expect(
       tester.getTopLeft(flying(tester, find.text('Page 1')).first),
-      const Offset(342.547737105096302912, 13.5),
+      offsetMoreOrLessEquals(const Offset(342.547737105096302912, 13.5), epsilon: 0.01),
     );
     expect(
       tester.getTopLeft(flying(tester, find.text('Page 1')).last),
-      const Offset(342.547737105096302912, 13.5),
+      offsetMoreOrLessEquals(const Offset(342.547737105096302912, 13.5), epsilon: 0.01),
+    );
+    expect(
+      tester.getTopLeft(flying(tester, find.text('Page 1')).last),
+      tester.getTopLeft(flying(tester, find.text('Page 1')).first),
     );
   });
 
@@ -167,11 +174,15 @@ void main() {
     // Same as LTR but more to the right now.
     expect(
       tester.getTopLeft(flying(tester, find.text('Page 1')).first),
-      const Offset(357.912261979376353338, 13.5),
+      offsetMoreOrLessEquals(const Offset(357.912261979376353338, 13.5), epsilon: 0.01),
     );
     expect(
       tester.getTopLeft(flying(tester, find.text('Page 1')).last),
-      const Offset(357.912261979376353338, 13.5),
+      offsetMoreOrLessEquals(const Offset(357.912261979376353338, 13.5), epsilon: 0.01),
+    );
+    expect(
+      tester.getTopLeft(flying(tester, find.text('Page 1')).last),
+      tester.getTopLeft(flying(tester, find.text('Page 1')).first),
     );
   });
 
@@ -185,7 +196,7 @@ void main() {
 
     final Size size = tester.getSize(find.text('Page 1'));
 
-    for (int i = 0; i < 150; i++) {
+    for (var i = 0; i < 150; i++) {
       await tester.pump(const Duration(milliseconds: 1));
       expect(flying(tester, find.text('Page 1')), findsNWidgets(2));
       expect(tester.getSize(flying(tester, find.text('Page 1')).first), size);
@@ -206,7 +217,7 @@ void main() {
       flying(tester, find.text('Page 1')).first,
     );
     expect(bottomMiddle.text.style!.color, isSameColorAs(const Color(0xff000306)));
-    expect(bottomMiddle.text.style!.fontWeight, FontWeight.w600);
+    expect(bottomMiddle.text.style!.fontWeight, const FontWeight(595));
     expect(bottomMiddle.text.style!.fontFamily, 'CupertinoSystemText');
     expect(bottomMiddle.text.style!.letterSpacing, -0.41);
 
@@ -218,7 +229,7 @@ void main() {
       flying(tester, find.text('Page 1')).last,
     );
     expect(topBackLabel.text.style!.color, isSameColorAs(const Color(0xff000306)));
-    expect(topBackLabel.text.style!.fontWeight, FontWeight.w600);
+    expect(topBackLabel.text.style!.fontWeight, const FontWeight(595));
     expect(topBackLabel.text.style!.fontFamily, 'CupertinoSystemText');
     expect(topBackLabel.text.style!.letterSpacing, -0.41);
 
@@ -227,14 +238,14 @@ void main() {
     // Move animation further a bit.
     await tester.pump(const Duration(milliseconds: 200));
     expect(bottomMiddle.text.style!.color, isSameColorAs(const Color(0xff005ec5)));
-    expect(bottomMiddle.text.style!.fontWeight, FontWeight.w400);
+    expect(bottomMiddle.text.style!.fontWeight, const FontWeight(445));
     expect(bottomMiddle.text.style!.fontFamily, 'CupertinoSystemText');
     expect(bottomMiddle.text.style!.letterSpacing, -0.41);
 
     checkOpacity(tester, flying(tester, find.text('Page 1')).first, 0.0);
 
     expect(topBackLabel.text.style!.color, isSameColorAs(const Color(0xff005ec5)));
-    expect(topBackLabel.text.style!.fontWeight, FontWeight.w400);
+    expect(topBackLabel.text.style!.fontWeight, const FontWeight(445));
     expect(topBackLabel.text.style!.fontFamily, 'CupertinoSystemText');
     expect(topBackLabel.text.style!.letterSpacing, -0.41);
 
@@ -256,7 +267,7 @@ void main() {
       flying(tester, find.text('Page 1')).first,
     );
     expect(bottomMiddle.text.style!.color, isSameColorAs(const Color(0xfff8fbff)));
-    expect(bottomMiddle.text.style!.fontWeight, FontWeight.w600);
+    expect(bottomMiddle.text.style!.fontWeight, const FontWeight(595));
     expect(bottomMiddle.text.style!.fontFamily, 'CupertinoSystemText');
     expect(bottomMiddle.text.style!.letterSpacing, -0.41);
 
@@ -268,7 +279,7 @@ void main() {
       flying(tester, find.text('Page 1')).last,
     );
     expect(topBackLabel.text.style!.color, isSameColorAs(const Color(0xfff8fbff)));
-    expect(topBackLabel.text.style!.fontWeight, FontWeight.w600);
+    expect(topBackLabel.text.style!.fontWeight, const FontWeight(595));
     expect(topBackLabel.text.style!.fontFamily, 'CupertinoSystemText');
     expect(topBackLabel.text.style!.letterSpacing, -0.41);
 
@@ -277,14 +288,14 @@ void main() {
     // Move animation further a bit.
     await tester.pump(const Duration(milliseconds: 200));
     expect(bottomMiddle.text.style!.color, isSameColorAs(const Color(0xff409fff)));
-    expect(bottomMiddle.text.style!.fontWeight, FontWeight.w400);
+    expect(bottomMiddle.text.style!.fontWeight, const FontWeight(445));
     expect(bottomMiddle.text.style!.fontFamily, 'CupertinoSystemText');
     expect(bottomMiddle.text.style!.letterSpacing, -0.41);
 
     checkOpacity(tester, flying(tester, find.text('Page 1')).first, 0.0);
 
     expect(topBackLabel.text.style!.color, isSameColorAs(const Color(0xff409fff)));
-    expect(topBackLabel.text.style!.fontWeight, FontWeight.w400);
+    expect(topBackLabel.text.style!.fontWeight, const FontWeight(445));
     expect(topBackLabel.text.style!.fontFamily, 'CupertinoSystemText');
     expect(topBackLabel.text.style!.letterSpacing, -0.41);
 
@@ -343,22 +354,68 @@ void main() {
     expect(() => flying(tester, find.text('Page 2')), throwsAssertionError);
   });
 
+  testWidgets('Navigation bars in a CupertinoSheetRoute have no hero transitions', (
+    WidgetTester tester,
+  ) async {
+    await tester.pumpWidget(
+      CupertinoApp(
+        builder: (BuildContext context, Widget? navigator) {
+          return navigator!;
+        },
+        home: const Placeholder(),
+      ),
+    );
+
+    tester
+        .state<NavigatorState>(find.byType(Navigator))
+        .push(
+          CupertinoSheetRoute<void>(
+            builder: (BuildContext context) =>
+                scaffoldForNavBar(const CupertinoNavigationBar(middle: Text('Page 1')))!,
+          ),
+        );
+
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 600));
+
+    tester
+        .state<NavigatorState>(find.byType(Navigator))
+        .push(
+          CupertinoSheetRoute<void>(
+            builder: (BuildContext context) =>
+                scaffoldForNavBar(const CupertinoSliverNavigationBar(largeTitle: Text('Page 2')))!,
+          ),
+        );
+
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+
+    expect(find.byType(Hero), findsNothing);
+
+    // No Hero transition happened.
+    expect(() => flying(tester, find.text('Page 1')), throwsAssertionError);
+    expect(() => flying(tester, find.text('Page 2')), throwsAssertionError);
+  });
+
   testWidgets('Popping mid-transition is symmetrical', (WidgetTester tester) async {
     await startTransitionBetween(tester, fromTitle: 'Page 1');
 
     // Be mid-transition.
     await tester.pump(const Duration(milliseconds: 50));
 
-    void checkColorAndPositionAt50ms() {
+    (Offset, Offset) checkColorAndPositionAt50ms() {
       // The transition's stack is ordered. The bottom middle is inserted first.
       final RenderParagraph bottomMiddle = tester.renderObject(
         flying(tester, find.text('Page 1')).first,
       );
       expect(bottomMiddle.text.style!.color, isSameColorAs(const Color(0xff000306)));
 
+      final Offset bottomMiddleTopLeft = tester.getTopLeft(
+        flying(tester, find.text('Page 1')).first,
+      );
       expect(
-        tester.getTopLeft(flying(tester, find.text('Page 1')).first),
-        const Offset(342.547737105096302912, 13.5),
+        bottomMiddleTopLeft,
+        offsetMoreOrLessEquals(const Offset(342.547737105096302912, 13.5), epsilon: 0.01),
       );
 
       // The top back label is styled exactly the same way. But the opacity tweens
@@ -367,13 +424,17 @@ void main() {
         flying(tester, find.text('Page 1')).last,
       );
       expect(topBackLabel.text.style!.color, isSameColorAs(const Color(0xff000306)));
-      expect(
-        tester.getTopLeft(flying(tester, find.text('Page 1')).last),
-        const Offset(342.547737105096302912, 13.5),
+      final Offset topBackLabelTopLeft = tester.getTopLeft(
+        flying(tester, find.text('Page 1')).last,
       );
+      expect(
+        topBackLabelTopLeft,
+        offsetMoreOrLessEquals(const Offset(342.547737105096302912, 13.5), epsilon: 0.01),
+      );
+      return (bottomMiddleTopLeft, topBackLabelTopLeft);
     }
 
-    checkColorAndPositionAt50ms();
+    final (Offset, Offset) positionsOnTheWayIn = checkColorAndPositionAt50ms();
 
     // Advance more.
     await tester.pump(const Duration(milliseconds: 100));
@@ -384,7 +445,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
 
     // Check that everything's the same as on the way in.
-    checkColorAndPositionAt50ms();
+    expect(checkColorAndPositionAt50ms(), positionsOnTheWayIn);
   });
 
   testWidgets('Popping mid-transition is symmetrical RTL', (WidgetTester tester) async {
@@ -393,15 +454,18 @@ void main() {
     // Be mid-transition.
     await tester.pump(const Duration(milliseconds: 50));
 
-    void checkColorAndPositionAt50ms() {
+    (Offset, Offset) checkColorAndPositionAt50ms() {
       // The transition's stack is ordered. The bottom middle is inserted first.
       final RenderParagraph bottomMiddle = tester.renderObject(
         flying(tester, find.text('Page 1')).first,
       );
       expect(bottomMiddle.text.style!.color, isSameColorAs(const Color(0xff000306)));
+      final Offset bottomMiddleTopLeft = tester.getTopLeft(
+        flying(tester, find.text('Page 1')).first,
+      );
       expect(
-        tester.getTopLeft(flying(tester, find.text('Page 1')).first),
-        const Offset(357.912261979376353338, 13.5),
+        bottomMiddleTopLeft,
+        offsetMoreOrLessEquals(const Offset(357.912261979376353338, 13.5), epsilon: 0.01),
       );
 
       // The top back label is styled exactly the same way. But the opacity tweens
@@ -410,13 +474,17 @@ void main() {
         flying(tester, find.text('Page 1')).last,
       );
       expect(topBackLabel.text.style!.color, isSameColorAs(const Color(0xff000306)));
-      expect(
-        tester.getTopLeft(flying(tester, find.text('Page 1')).last),
-        const Offset(357.912261979376353338, 13.5),
+      final Offset topBackLabelTopLeft = tester.getTopLeft(
+        flying(tester, find.text('Page 1')).last,
       );
+      expect(
+        topBackLabelTopLeft,
+        offsetMoreOrLessEquals(const Offset(357.912261979376353338, 13.5), epsilon: 0.01),
+      );
+      return (bottomMiddleTopLeft, topBackLabelTopLeft);
     }
 
-    checkColorAndPositionAt50ms();
+    final (Offset, Offset) positionsOnTheWayIn = checkColorAndPositionAt50ms();
 
     // Advance more.
     await tester.pump(const Duration(milliseconds: 100));
@@ -427,7 +495,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
 
     // Check that everything's the same as on the way in.
-    checkColorAndPositionAt50ms();
+    expect(checkColorAndPositionAt50ms(), positionsOnTheWayIn);
   });
 
   testWidgets('There should be no global keys in the hero flight', (WidgetTester tester) async {
@@ -537,53 +605,190 @@ void main() {
     expect(find.text('Tab 1 Page 2', skipOffstage: false), findsNothing);
   });
 
-  testWidgets('Transition box grows to large title size', (WidgetTester tester) async {
+  testWidgets('Bottom nav bar transition background box', (WidgetTester tester) async {
     await startTransitionBetween(
       tester,
       fromTitle: 'Page 1',
-      to: const CupertinoSliverNavigationBar(),
+      to: const CupertinoNavigationBar(),
       toTitle: 'Page 2',
     );
 
     await tester.pump(const Duration(milliseconds: 50));
-    checkBackgroundBoxHeight(tester, 45.3376561999321);
+    // The top nav bar background box is the first component in the stack.
+    checkBackgroundBoxOffset(tester, 0, const Offset(609.14, 44.0));
 
     await tester.pump(const Duration(milliseconds: 50));
-    checkBackgroundBoxHeight(tester, 51.012951374053955);
+    checkBackgroundBoxOffset(tester, 0, const Offset(362.91, 44.0));
 
     await tester.pump(const Duration(milliseconds: 50));
-    checkBackgroundBoxHeight(tester, 63.06760931015015);
+    checkBackgroundBoxOffset(tester, 0, const Offset(192.14, 44.0));
 
     await tester.pump(const Duration(milliseconds: 50));
-    checkBackgroundBoxHeight(tester, 75.89544230699539);
+    checkBackgroundBoxOffset(tester, 0, const Offset(95.30, 44.0));
 
     await tester.pump(const Duration(milliseconds: 50));
-    checkBackgroundBoxHeight(tester, 84.33018499612808);
+    checkBackgroundBoxOffset(tester, 0, const Offset(46.12, 44.0));
   });
 
-  testWidgets('Large transition box shrinks to standard nav bar size', (WidgetTester tester) async {
+  testWidgets('Top nav bar transition background box', (WidgetTester tester) async {
     await startTransitionBetween(
       tester,
-      from: const CupertinoSliverNavigationBar(),
+      // Only the large title and background box are in the bottom nav bar.
+      from: const CupertinoNavigationBar(automaticallyImplyLeading: false),
+      to: const CupertinoNavigationBar(),
       fromTitle: 'Page 1',
       toTitle: 'Page 2',
     );
 
     await tester.pump(const Duration(milliseconds: 50));
-    checkBackgroundBoxHeight(tester, 94.6623438000679);
+    // The component stack only contains the bottom box background (at index 0)
+    // and the large title (at index 1).
+    checkBackgroundBoxOffset(tester, 2, const Offset(1409.14, 44.0));
 
     await tester.pump(const Duration(milliseconds: 50));
-    checkBackgroundBoxHeight(tester, 88.98704862594604);
+    checkBackgroundBoxOffset(tester, 2, const Offset(1162.91, 44.0));
 
     await tester.pump(const Duration(milliseconds: 50));
-    checkBackgroundBoxHeight(tester, 76.93239068984985);
+    checkBackgroundBoxOffset(tester, 2, const Offset(992.14, 44.0));
 
     await tester.pump(const Duration(milliseconds: 50));
-    checkBackgroundBoxHeight(tester, 64.10455769300461);
+    checkBackgroundBoxOffset(tester, 2, const Offset(895.30, 44.0));
 
     await tester.pump(const Duration(milliseconds: 50));
-    checkBackgroundBoxHeight(tester, 55.66981500387192);
+    checkBackgroundBoxOffset(tester, 2, const Offset(846.12, 44.0));
   });
+
+  testWidgets('Extended large title removes bottom nav bar transition background box ', (
+    WidgetTester tester,
+  ) async {
+    setWindowToPortrait(tester);
+    final scrollController = ScrollController();
+    addTearDown(scrollController.dispose);
+
+    await tester.pumpWidget(
+      CupertinoApp(
+        home: CupertinoPageScaffold(
+          child: CustomScrollView(
+            controller: scrollController,
+            slivers: const <Widget>[
+              CupertinoSliverNavigationBar(largeTitle: Text('Page 1')),
+              SliverToBoxAdapter(child: SizedBox(height: 1200.0)),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    tester
+        .state<NavigatorState>(find.byType(Navigator))
+        .push(
+          CupertinoPageRoute<void>(
+            title: 'Page 2',
+            builder: (BuildContext context) => scaffoldForNavBar(null)!,
+          ),
+        );
+
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+
+    final int numComponents = tester
+        .widget<Stack>(flying(tester, find.byType(Stack)))
+        .children
+        .length;
+
+    await tester.pumpAndSettle();
+    tester.state<NavigatorState>(find.byType(Navigator)).pop();
+    await tester.pumpAndSettle();
+
+    scrollController.jumpTo(600.0);
+    await tester.pumpAndSettle();
+
+    tester
+        .state<NavigatorState>(find.byType(Navigator))
+        .push(
+          CupertinoPageRoute<void>(
+            title: 'Page 2',
+            builder: (BuildContext context) => scaffoldForNavBar(null)!,
+          ),
+        );
+
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+
+    // The bottom nav bar transition background box has been added.
+    expect(
+      tester.widget<Stack>(flying(tester, find.byType(Stack))).children.length,
+      equals(numComponents + 1),
+    );
+  });
+
+  testWidgets(
+    'Opaque extended large title background keeps bottom nav bar transition background box ',
+    (WidgetTester tester) async {
+      setWindowToPortrait(tester);
+      final scrollController = ScrollController();
+      addTearDown(scrollController.dispose);
+
+      await tester.pumpWidget(
+        CupertinoApp(
+          home: CupertinoPageScaffold(
+            child: CustomScrollView(
+              controller: scrollController,
+              slivers: const <Widget>[
+                CupertinoSliverNavigationBar(
+                  largeTitle: Text('Page 1'),
+                  automaticBackgroundVisibility: false,
+                ),
+                SliverToBoxAdapter(child: SizedBox(height: 1200.0)),
+              ],
+            ),
+          ),
+        ),
+      );
+
+      tester
+          .state<NavigatorState>(find.byType(Navigator))
+          .push(
+            CupertinoPageRoute<void>(
+              title: 'Page 2',
+              builder: (BuildContext context) => scaffoldForNavBar(null)!,
+            ),
+          );
+
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+
+      final int numComponents = tester
+          .widget<Stack>(flying(tester, find.byType(Stack)))
+          .children
+          .length;
+
+      await tester.pumpAndSettle();
+      tester.state<NavigatorState>(find.byType(Navigator)).pop();
+      await tester.pumpAndSettle();
+
+      scrollController.jumpTo(600.0);
+      await tester.pumpAndSettle();
+
+      tester
+          .state<NavigatorState>(find.byType(Navigator))
+          .push(
+            CupertinoPageRoute<void>(
+              title: 'Page 2',
+              builder: (BuildContext context) => scaffoldForNavBar(null)!,
+            ),
+          );
+
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+
+      // The bottom nav bar transition background box has been added.
+      expect(
+        tester.widget<Stack>(flying(tester, find.byType(Stack))).children.length,
+        equals(numComponents),
+      );
+    },
+  );
 
   testWidgets('Hero flight removed at the end of page transition', (WidgetTester tester) async {
     await startTransitionBetween(tester, fromTitle: 'Page 1');
@@ -617,6 +822,7 @@ void main() {
   testWidgets('Middle is not shown if alwaysShowMiddle is false and the nav bar is expanded', (
     WidgetTester tester,
   ) async {
+    setWindowToPortrait(tester);
     const Widget userMiddle = Placeholder();
     await startTransitionBetween(
       tester,
@@ -634,7 +840,7 @@ void main() {
     WidgetTester tester,
   ) async {
     const Widget userMiddle = Placeholder();
-    final ScrollController scrollController = ScrollController();
+    final scrollController = ScrollController();
     addTearDown(scrollController.dispose);
 
     await tester.pumpWidget(
@@ -659,10 +865,9 @@ void main() {
     await tester.pumpAndSettle();
 
     // Middle widget is visible when nav bar is collapsed.
-    final RenderAnimatedOpacity userMiddleOpacity =
-        tester
-            .element(find.byWidget(userMiddle))
-            .findAncestorRenderObjectOfType<RenderAnimatedOpacity>()!;
+    final RenderAnimatedOpacity userMiddleOpacity = tester
+        .element(find.byWidget(userMiddle))
+        .findAncestorRenderObjectOfType<RenderAnimatedOpacity>()!;
     expect(userMiddleOpacity.opacity.value, 1.0);
 
     tester
@@ -709,11 +914,13 @@ void main() {
     );
     // Come in from the right and fade in.
     checkOpacity(tester, backChevron, 0.0);
-    expect(tester.getTopLeft(backChevron), const Offset(87.2460581221158690823, 7.0));
+    expect(tester.getTopLeft(backChevron).dx, moreOrLessEquals(80.54, epsilon: 0.01));
+    expect(tester.getTopLeft(backChevron).dy, moreOrLessEquals(14.5, epsilon: 0.01));
 
     await tester.pump(const Duration(milliseconds: 200));
-    checkOpacity(tester, backChevron, 0.09497911669313908);
-    expect(tester.getTopLeft(backChevron), const Offset(30.8718595298545324113, 7.0));
+    checkOpacity(tester, backChevron, 0.167);
+    expect(tester.getTopLeft(backChevron).dx, moreOrLessEquals(14.0, epsilon: 0.01));
+    expect(tester.getTopLeft(backChevron).dy, moreOrLessEquals(7.0, epsilon: 0.01));
   });
 
   testWidgets('First appearance of back chevron fades in from the left in RTL', (
@@ -753,11 +960,13 @@ void main() {
 
     // Come in from the right and fade in.
     checkOpacity(tester, backChevron, 0.0);
-    expect(tester.getTopRight(backChevron), const Offset(687.163941725296126606, 7.0));
+    expect(tester.getTopRight(backChevron).dx, moreOrLessEquals(706.66, epsilon: 0.01));
+    expect(tester.getTopRight(backChevron).dy, moreOrLessEquals(14.5, epsilon: 0.01));
 
     await tester.pump(const Duration(milliseconds: 200));
-    checkOpacity(tester, backChevron, 0.09497911669313908);
-    expect(tester.getTopRight(backChevron), const Offset(743.538140317557690651, 7.0));
+    checkOpacity(tester, backChevron, 0.167);
+    expect(tester.getTopRight(backChevron).dx, moreOrLessEquals(760.41, epsilon: 0.01));
+    expect(tester.getTopRight(backChevron).dy, moreOrLessEquals(7.0, epsilon: 0.01));
   });
 
   testWidgets('Back chevron fades out and in when both pages have it', (WidgetTester tester) async {
@@ -780,7 +989,7 @@ void main() {
 
     await tester.pump(const Duration(milliseconds: 200));
     checkOpacity(tester, backChevrons.first, 0.0);
-    checkOpacity(tester, backChevrons.last, 0.4604858811944723);
+    checkOpacity(tester, backChevrons.last, 0.167);
     // Still in the same place.
     expect(tester.getTopLeft(backChevrons.first), const Offset(14.0, 7.0));
     expect(tester.getTopLeft(backChevrons.last), const Offset(14.0, 7.0));
@@ -824,11 +1033,11 @@ void main() {
     expect(flying(tester, find.text('custom')), findsOneWidget);
 
     checkOpacity(tester, flying(tester, find.text('custom')), 0.8948725312948227);
-    expect(tester.getTopLeft(flying(tester, find.text('custom'))), const Offset(16.0, 0.0));
+    expect(tester.getTopLeft(flying(tester, find.text('custom'))), const Offset(16.0, 13.5));
 
     await tester.pump(const Duration(milliseconds: 150));
     checkOpacity(tester, flying(tester, find.text('custom')), 0.0);
-    expect(tester.getTopLeft(flying(tester, find.text('custom'))), const Offset(16.0, 0.0));
+    expect(tester.getTopLeft(flying(tester, find.text('custom'))), const Offset(16.0, 13.5));
   });
 
   testWidgets('Bottom trailing fades in place', (WidgetTester tester) async {
@@ -934,6 +1143,7 @@ void main() {
   });
 
   testWidgets('Bottom large title moves to top back label', (WidgetTester tester) async {
+    setWindowToPortrait(tester);
     await startTransitionBetween(
       tester,
       from: const CupertinoSliverNavigationBar(),
@@ -951,12 +1161,20 @@ void main() {
     checkOpacity(tester, flying(tester, find.text('Page 1')).last, 0.0);
 
     expect(
-      tester.getTopLeft(flying(tester, find.text('Page 1')).first),
-      const Offset(16.9155227761479522997, 52.73951627314091),
+      tester.getTopLeft(flying(tester, find.text('Page 1')).first).dx,
+      moreOrLessEquals(17.3, epsilon: 0.01),
     );
     expect(
-      tester.getTopLeft(flying(tester, find.text('Page 1')).last),
-      const Offset(16.9155227761479522997, 52.73951627314091),
+      tester.getTopLeft(flying(tester, find.text('Page 1')).first).dy,
+      moreOrLessEquals(52.2, epsilon: 0.01),
+    );
+    expect(
+      tester.getTopLeft(flying(tester, find.text('Page 1')).last).dx,
+      moreOrLessEquals(17.3, epsilon: 0.01),
+    );
+    expect(
+      tester.getTopLeft(flying(tester, find.text('Page 1')).last).dy,
+      moreOrLessEquals(52.2, epsilon: 0.01),
     );
 
     await tester.pump(const Duration(milliseconds: 200));
@@ -964,16 +1182,183 @@ void main() {
     checkOpacity(tester, flying(tester, find.text('Page 1')).last, 0.4604858811944723);
 
     expect(
-      tester.getTopLeft(flying(tester, find.text('Page 1')).first),
-      const Offset(43.6029094262710827934, 22.49655644595623),
+      tester.getTopLeft(flying(tester, find.text('Page 1')).first).dx,
+      moreOrLessEquals(51.6, epsilon: 0.01),
     );
     expect(
-      tester.getTopLeft(flying(tester, find.text('Page 1')).last),
-      const Offset(43.6029094262710827934, 22.49655644595623),
+      tester.getTopLeft(flying(tester, find.text('Page 1')).first).dy,
+      moreOrLessEquals(11.5, epsilon: 0.01),
+    );
+    expect(
+      tester.getTopLeft(flying(tester, find.text('Page 1')).last).dx,
+      moreOrLessEquals(51.6, epsilon: 0.01),
+    );
+    expect(
+      tester.getTopLeft(flying(tester, find.text('Page 1')).last).dy,
+      moreOrLessEquals(11.5, epsilon: 0.01),
     );
   });
 
+  testWidgets('Bottom CupertinoSliverNavigationBar.bottom fades and slides out from the left', (
+    WidgetTester tester,
+  ) async {
+    setWindowToPortrait(tester);
+    await startTransitionBetween(
+      tester,
+      from: const CupertinoSliverNavigationBar(
+        bottom: PreferredSize(preferredSize: Size.fromHeight(30.0), child: Placeholder()),
+      ),
+      fromTitle: 'Page 1',
+    );
+
+    await tester.pump(const Duration(milliseconds: 50));
+
+    // There's 2, one from the bottom large title fading out and one from the
+    // bottom back label fading in.
+    expect(flying(tester, find.text('Page 1')), findsNWidgets(2));
+    expect(flying(tester, find.byType(Placeholder)), findsOneWidget);
+
+    checkOpacity(tester, flying(tester, find.byType(Placeholder)), 0.777);
+
+    expect(
+      tester.getTopLeft(flying(tester, find.byType(Placeholder))).dx,
+      moreOrLessEquals(-156.62, epsilon: 0.01),
+    );
+
+    await tester.pump(const Duration(milliseconds: 200));
+
+    // Halfway through the transition, the bottom is only slightly visible.
+    checkOpacity(tester, flying(tester, find.byType(Placeholder)), 0.011);
+
+    expect(
+      tester.getTopLeft(flying(tester, find.byType(Placeholder))).dx,
+      moreOrLessEquals(-751.94, epsilon: 0.01),
+    );
+  });
+
+  testWidgets('Bottom CupertinoNavigationBar.bottom fades and slides out from the left', (
+    WidgetTester tester,
+  ) async {
+    setWindowToPortrait(tester);
+    await startTransitionBetween(
+      tester,
+      from: const CupertinoNavigationBar(
+        bottom: PreferredSize(preferredSize: Size.fromHeight(30.0), child: Placeholder()),
+      ),
+      fromTitle: 'Page 1',
+    );
+
+    await tester.pump(const Duration(milliseconds: 50));
+
+    // There's 2, one from the bottom large title fading out and one from the
+    // bottom back label fading in.
+    expect(flying(tester, find.text('Page 1')), findsNWidgets(2));
+    expect(flying(tester, find.byType(Placeholder)), findsOneWidget);
+
+    checkOpacity(tester, flying(tester, find.byType(Placeholder)), 0.777);
+
+    expect(
+      tester.getTopLeft(flying(tester, find.byType(Placeholder))).dx,
+      moreOrLessEquals(-156.62, epsilon: 0.01),
+    );
+
+    await tester.pump(const Duration(milliseconds: 200));
+
+    // Halfway through the transition, the bottom is only slightly visible.
+    checkOpacity(tester, flying(tester, find.byType(Placeholder)), 0.011);
+
+    expect(
+      tester.getTopLeft(flying(tester, find.byType(Placeholder))).dx,
+      moreOrLessEquals(-751.94, epsilon: 0.01),
+    );
+  });
+
+  testWidgets(
+    'CupertinoSliverNavigationBar searchable-to-searchable transition clips its contents mid-transition when scrolled',
+    (WidgetTester tester) async {
+      setWindowToPortrait(tester);
+      await tester.pumpWidget(
+        CupertinoApp(
+          builder: (BuildContext context, Widget? navigator) {
+            return navigator!;
+          },
+          home: const Placeholder(),
+        ),
+      );
+
+      tester
+          .state<NavigatorState>(find.byType(Navigator))
+          .push(
+            CupertinoPageRoute<void>(
+              title: 'Page 1',
+              builder: (BuildContext context) => scaffoldForNavBar(
+                const CupertinoSliverNavigationBar.search(
+                  searchField: CupertinoSearchTextField(
+                    suffixMode: OverlayVisibilityMode.always,
+                    suffixIcon: Icon(CupertinoIcons.mic_solid),
+                  ),
+                ),
+              )!,
+            ),
+          );
+
+      await tester.pumpAndSettle();
+
+      final TestGesture scrollGesture1 = await tester.startGesture(
+        tester.getCenter(find.byType(CustomScrollView)),
+      );
+      await scrollGesture1.moveBy(const Offset(0, -300));
+      await scrollGesture1.up();
+      await tester.pumpAndSettle();
+
+      expect(find.byIcon(CupertinoIcons.mic_solid), findsOneWidget);
+      expect(find.byIcon(CupertinoIcons.search), findsOneWidget);
+
+      tester
+          .state<NavigatorState>(find.byType(Navigator))
+          .push(
+            CupertinoPageRoute<void>(
+              title: 'Page 2',
+              builder: (BuildContext context) => scaffoldForNavBar(
+                const CupertinoSliverNavigationBar.search(
+                  searchField: CupertinoSearchTextField(
+                    suffixMode: OverlayVisibilityMode.always,
+                    suffixIcon: Icon(CupertinoIcons.mic_solid),
+                  ),
+                ),
+              )!,
+            ),
+          );
+
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+
+      expect(find.byIcon(CupertinoIcons.mic_solid), findsNWidgets(4));
+      expect(find.byIcon(CupertinoIcons.search), findsNWidgets(4));
+      expect(
+        find.ancestor(
+          of: find.byType(CupertinoSearchTextField),
+          matching: find.byElementPredicate((Element element) {
+            final Widget widget = element.widget;
+            if (widget is ClipRect && widget.clipBehavior == Clip.hardEdge) {
+              final RenderObject? renderObject = element.renderObject;
+              return renderObject != null && !renderObject.debugNeedsPaint;
+            }
+            return false;
+          }),
+        ),
+        // Two ClipRects for the top and bottom search fields in transition.
+        findsNWidgets(2),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byIcon(CupertinoIcons.mic_solid), findsOneWidget);
+      expect(find.byIcon(CupertinoIcons.search), findsOneWidget);
+    },
+  );
+
   testWidgets('Long title turns into the word back mid transition', (WidgetTester tester) async {
+    setWindowToPortrait(tester);
     await startTransitionBetween(
       tester,
       from: const CupertinoSliverNavigationBar(),
@@ -990,30 +1375,47 @@ void main() {
     checkOpacity(tester, flying(tester, find.text('A title too long to fit')), 0.9280824661254883);
     checkOpacity(tester, flying(tester, find.text('Back')), 0.0);
     expect(
-      tester.getTopLeft(flying(tester, find.text('A title too long to fit'))),
-      const Offset(16.9155227761479522997, 52.73951627314091),
+      tester.getTopLeft(flying(tester, find.text('A title too long to fit'))).dx,
+      moreOrLessEquals(17.3, epsilon: 0.01),
     );
     expect(
-      tester.getTopLeft(flying(tester, find.text('Back'))),
-      const Offset(16.9155227761479522997, 52.73951627314091),
+      tester.getTopLeft(flying(tester, find.text('A title too long to fit'))).dy,
+      moreOrLessEquals(52.2, epsilon: 0.01),
+    );
+    expect(
+      tester.getTopLeft(flying(tester, find.text('Back'))).dx,
+      moreOrLessEquals(17.3, epsilon: 0.01),
+    );
+    expect(
+      tester.getTopLeft(flying(tester, find.text('Back'))).dy,
+      moreOrLessEquals(52.2, epsilon: 0.01),
     );
 
     await tester.pump(const Duration(milliseconds: 200));
     checkOpacity(tester, flying(tester, find.text('A title too long to fit')), 0.0);
     checkOpacity(tester, flying(tester, find.text('Back')), 0.4604858811944723);
     expect(
-      tester.getTopLeft(flying(tester, find.text('A title too long to fit'))),
-      const Offset(43.6029094262710827934, 22.49655644595623),
+      tester.getTopLeft(flying(tester, find.text('A title too long to fit'))).dx,
+      moreOrLessEquals(51.6, epsilon: 0.01),
     );
     expect(
-      tester.getTopLeft(flying(tester, find.text('Back'))),
-      const Offset(43.6029094262710827934, 22.49655644595623),
+      tester.getTopLeft(flying(tester, find.text('A title too long to fit'))).dy,
+      moreOrLessEquals(11.5, epsilon: 0.01),
+    );
+    expect(
+      tester.getTopLeft(flying(tester, find.text('Back'))).dx,
+      moreOrLessEquals(51.6, epsilon: 0.01),
+    );
+    expect(
+      tester.getTopLeft(flying(tester, find.text('Back'))).dy,
+      moreOrLessEquals(11.5, epsilon: 0.01),
     );
   });
 
   testWidgets('Bottom large title and top back label transitions their font', (
     WidgetTester tester,
   ) async {
+    setWindowToPortrait(tester);
     await startTransitionBetween(
       tester,
       from: const CupertinoSliverNavigationBar(),
@@ -1028,7 +1430,7 @@ void main() {
       flying(tester, find.text('Page 1')).first,
     );
     expect(bottomLargeTitle.text.style!.color, isSameColorAs(const Color(0xff000306)));
-    expect(bottomLargeTitle.text.style!.fontWeight, FontWeight.w700);
+    expect(bottomLargeTitle.text.style!.fontWeight, const FontWeight(692));
     expect(bottomLargeTitle.text.style!.fontFamily, 'CupertinoSystemDisplay');
     expect(bottomLargeTitle.text.style!.letterSpacing, moreOrLessEquals(0.35967791542410854));
 
@@ -1037,19 +1439,19 @@ void main() {
       flying(tester, find.text('Page 1')).last,
     );
     expect(topBackLabel.text.style!.color, isSameColorAs(const Color(0xff000306)));
-    expect(topBackLabel.text.style!.fontWeight, FontWeight.w700);
+    expect(topBackLabel.text.style!.fontWeight, const FontWeight(692));
     expect(topBackLabel.text.style!.fontFamily, 'CupertinoSystemDisplay');
     expect(topBackLabel.text.style!.letterSpacing, moreOrLessEquals(0.35967791542410854));
 
     // Move animation further a bit.
     await tester.pump(const Duration(milliseconds: 200));
     expect(bottomLargeTitle.text.style!.color, isSameColorAs(const Color(0xff005ec5)));
-    expect(bottomLargeTitle.text.style!.fontWeight, FontWeight.w500);
+    expect(bottomLargeTitle.text.style!.fontWeight, const FontWeight(467));
     expect(bottomLargeTitle.text.style!.fontFamily, 'CupertinoSystemText');
     expect(bottomLargeTitle.text.style!.letterSpacing, moreOrLessEquals(-0.23270857974886894));
 
     expect(topBackLabel.text.style!.color, isSameColorAs(const Color(0xff005ec5)));
-    expect(topBackLabel.text.style!.fontWeight, FontWeight.w500);
+    expect(topBackLabel.text.style!.fontWeight, const FontWeight(467));
     expect(topBackLabel.text.style!.fontFamily, 'CupertinoSystemText');
     expect(topBackLabel.text.style!.letterSpacing, moreOrLessEquals(-0.23270857974886894));
   });
@@ -1064,7 +1466,7 @@ void main() {
     checkOpacity(tester, flying(tester, find.text('Page 2')), 0.0);
     expect(
       tester.getTopLeft(flying(tester, find.text('Page 2'))),
-      const Offset(739.940336465835571289, 13.5),
+      offsetMoreOrLessEquals(const Offset(739.940336465835571289, 13.5), epsilon: 0.01),
     );
 
     await tester.pump(const Duration(milliseconds: 150));
@@ -1072,7 +1474,7 @@ void main() {
     checkOpacity(tester, flying(tester, find.text('Page 2')), 0.29867843724787235);
     expect(
       tester.getTopLeft(flying(tester, find.text('Page 2'))),
-      const Offset(504.880443334579467773, 13.5),
+      offsetMoreOrLessEquals(const Offset(504.880443334579467773, 13.5), epsilon: 0.01),
     );
   });
 
@@ -1086,7 +1488,7 @@ void main() {
 
     Size? previousSize;
 
-    for (int i = 0; i < 150; i++) {
+    for (var i = 0; i < 150; i++) {
       await tester.pump(const Duration(milliseconds: 1));
       expect(flying(tester, find.text('Page 2')), findsOneWidget);
       final Size size = tester.getSize(flying(tester, find.text('Page 2')));
@@ -1109,7 +1511,7 @@ void main() {
     checkOpacity(tester, flying(tester, find.text('Page 2')), 0.0);
     expect(
       tester.getTopRight(flying(tester, find.text('Page 2'))),
-      const Offset(60.0596635341644287109, 13.5),
+      offsetMoreOrLessEquals(const Offset(60.0596635341644287109, 13.5), epsilon: 0.01),
     );
 
     await tester.pump(const Duration(milliseconds: 150));
@@ -1117,11 +1519,12 @@ void main() {
     checkOpacity(tester, flying(tester, find.text('Page 2')), 0.29867843724787235);
     expect(
       tester.getTopRight(flying(tester, find.text('Page 2'))),
-      const Offset(295.119556665420532227, 13.5),
+      offsetMoreOrLessEquals(const Offset(295.119556665420532227, 13.5), epsilon: 0.01),
     );
   });
 
   testWidgets('Top large title fades in and slides in from the right', (WidgetTester tester) async {
+    setWindowToPortrait(tester);
     await startTransitionBetween(
       tester,
       to: const CupertinoSliverNavigationBar(),
@@ -1132,24 +1535,27 @@ void main() {
 
     expect(flying(tester, find.text('Page 2')), findsOneWidget);
 
-    checkOpacity(tester, flying(tester, find.text('Page 2')), 0.0);
+    checkOpacity(tester, flying(tester, find.text('Page 2')), 0.193);
     expect(
-      tester.getTopLeft(flying(tester, find.text('Page 2'))),
-      const Offset(795.4206738471985, 54.0),
+      tester.getTopLeft(flying(tester, find.text('Page 2'))).dx,
+      moreOrLessEquals(661.64, epsilon: 0.01),
     );
+    expect(tester.getTopLeft(flying(tester, find.text('Page 2'))).dy, 54.0);
 
     await tester.pump(const Duration(milliseconds: 150));
 
-    checkOpacity(tester, flying(tester, find.text('Page 2')), 0.2601277381181717);
+    checkOpacity(tester, flying(tester, find.text('Page 2')), 0.899);
     expect(
-      tester.getTopLeft(flying(tester, find.text('Page 2'))),
-      const Offset(325.3008875846863, 54.0),
+      tester.getTopLeft(flying(tester, find.text('Page 2'))).dx,
+      moreOrLessEquals(96.57, epsilon: 0.01),
     );
+    expect(tester.getTopLeft(flying(tester, find.text('Page 2'))).dy, 54.0);
   });
 
   testWidgets('Top large title fades in and slides in from the left in RTL', (
     WidgetTester tester,
   ) async {
+    setWindowToPortrait(tester);
     await startTransitionBetween(
       tester,
       to: const CupertinoSliverNavigationBar(),
@@ -1161,26 +1567,150 @@ void main() {
 
     expect(flying(tester, find.text('Page 2')), findsOneWidget);
 
-    checkOpacity(tester, flying(tester, find.text('Page 2')), 0.0);
+    checkOpacity(tester, flying(tester, find.text('Page 2')), 0.193);
     expect(
-      tester.getTopRight(flying(tester, find.text('Page 2'))),
-      const Offset(4.579326152801514, 54.0),
+      tester.getTopRight(flying(tester, find.text('Page 2'))).dx,
+      moreOrLessEquals(138.36, epsilon: 0.01),
+    );
+    expect(tester.getTopRight(flying(tester, find.text('Page 2'))).dy, 54.0);
+
+    await tester.pump(const Duration(milliseconds: 150));
+
+    checkOpacity(tester, flying(tester, find.text('Page 2')), 0.899);
+    expect(
+      tester.getTopRight(flying(tester, find.text('Page 2'))).dx,
+      moreOrLessEquals(703.43, epsilon: 0.01),
+    );
+    expect(tester.getTopRight(flying(tester, find.text('Page 2'))).dy, 54.0);
+  });
+
+  testWidgets('Top CupertinoSliverNavigationBar.bottom is aligned with top large title animation', (
+    WidgetTester tester,
+  ) async {
+    const horizontalPadding = 16.0; // _kNavBarEdgePadding
+    const height = 30.0;
+    setWindowToPortrait(tester);
+    await startTransitionBetween(
+      tester,
+      toTitle: 'Page 2',
+      to: const CupertinoSliverNavigationBar(
+        bottom: PreferredSize(preferredSize: Size.fromHeight(height), child: Placeholder()),
+      ),
+    );
+
+    await tester.pump(const Duration(milliseconds: 50));
+
+    expect(flying(tester, find.text('Page 2')), findsOneWidget);
+    expect(flying(tester, find.byType(Placeholder)), findsOneWidget);
+
+    final double largeTitleOpacity = tester
+        .firstRenderObject<RenderAnimatedOpacity>(
+          find.ancestor(
+            of: flying(tester, find.text('Page 2')),
+            matching: find.byType(FadeTransition),
+          ),
+        )
+        .opacity
+        .value;
+
+    checkOpacity(tester, flying(tester, find.byType(Placeholder)), largeTitleOpacity);
+
+    Offset largeTitleOffset = tester.getTopLeft(flying(tester, find.text('Page 2')));
+
+    // The nav bar bottom is horizontally aligned to the large title.
+    expect(
+      tester.getTopLeft(flying(tester, find.byType(Placeholder))).dx,
+      moreOrLessEquals(largeTitleOffset.dx - horizontalPadding, epsilon: 0.01),
     );
 
     await tester.pump(const Duration(milliseconds: 150));
 
-    checkOpacity(tester, flying(tester, find.text('Page 2')), 0.2601277381181717);
+    checkOpacity(tester, flying(tester, find.byType(Placeholder)), 0.899);
+
+    largeTitleOffset = tester.getTopLeft(flying(tester, find.text('Page 2')));
+
+    // The nav bar bottom is horizontally aligned to the large title.
     expect(
-      tester.getTopRight(flying(tester, find.text('Page 2'))),
-      const Offset(474.6991124153137, 54.0),
+      tester.getTopLeft(flying(tester, find.byType(Placeholder))).dx,
+      moreOrLessEquals(largeTitleOffset.dx - horizontalPadding, epsilon: 0.01),
     );
+  });
+
+  testWidgets('Top CupertinoNavigationBar.bottom fades and slides in to the right', (
+    WidgetTester tester,
+  ) async {
+    await startTransitionBetween(
+      tester,
+      toTitle: 'Page 2',
+      to: const CupertinoNavigationBar(
+        bottom: PreferredSize(preferredSize: Size.fromHeight(30.0), child: Placeholder()),
+      ),
+    );
+
+    await tester.pump(const Duration(milliseconds: 50));
+
+    expect(flying(tester, find.text('Page 2')), findsOneWidget);
+    expect(flying(tester, find.byType(Placeholder)), findsOneWidget);
+
+    checkOpacity(tester, flying(tester, find.byType(Placeholder)), 0.193);
+
+    expect(
+      tester.getTopLeft(flying(tester, find.byType(Placeholder))).dx,
+      moreOrLessEquals(645.64, epsilon: 0.01),
+    );
+
+    await tester.pump(const Duration(milliseconds: 150));
+
+    checkOpacity(tester, flying(tester, find.byType(Placeholder)), 0.899);
+
+    expect(
+      tester.getTopLeft(flying(tester, find.byType(Placeholder))).dx,
+      moreOrLessEquals(80.57, epsilon: 0.01),
+    );
+  });
+
+  testWidgets('Searchable-to-searchable transition does not fade', (WidgetTester tester) async {
+    await startTransitionBetween(
+      tester,
+      from: const CupertinoSliverNavigationBar.search(searchField: CupertinoSearchTextField()),
+      to: const CupertinoSliverNavigationBar.search(searchField: CupertinoSearchTextField()),
+      fromTitle: 'Page 1',
+      toTitle: 'Page 2',
+    );
+
+    await tester.pump(const Duration(milliseconds: 50));
+
+    expect(flying(tester, find.byType(CupertinoSearchTextField)), findsNWidgets(2));
+
+    // Either no FadeTransition ancestor is found, or one is found but there is no fade.
+    expect(
+      find.ancestor(
+        of: find.byType(CupertinoSearchTextField).first,
+        matching: find.byType(FadeTransition),
+      ),
+      findsNothing,
+    );
+    checkOpacity(tester, flying(tester, find.byType(CupertinoSearchTextField).last), 1.0);
+
+    await tester.pump(const Duration(milliseconds: 150));
+
+    // Either no FadeTransition ancestor is found, or one is found but there is no fade.
+    expect(
+      find.ancestor(
+        of: find.byType(CupertinoSearchTextField).first,
+        matching: find.byType(FadeTransition),
+      ),
+      findsNothing,
+    );
+    checkOpacity(tester, flying(tester, find.byType(CupertinoSearchTextField).last), 1.0);
   });
 
   testWidgets('Components are not unnecessarily rebuilt during transitions', (
     WidgetTester tester,
   ) async {
-    int bottomBuildTimes = 0;
-    int topBuildTimes = 0;
+    var bottomBuildTimes = 0;
+    var topBuildTimes = 0;
+    setWindowToPortrait(tester);
     await startTransitionBetween(
       tester,
       from: CupertinoNavigationBar(
@@ -1245,7 +1775,7 @@ void main() {
     // Page 2, which is the middle of the top route, start to fly back to the right.
     expect(
       tester.getTopLeft(flying(tester, find.text('Page 2'))),
-      const Offset(353.810205429792404175, 13.5),
+      offsetMoreOrLessEquals(const Offset(353.810205429792404175, 13.5), epsilon: 0.01),
     );
 
     // Page 1 is in transition in 2 places. Once as the top back label and once
@@ -1260,12 +1790,12 @@ void main() {
     // Transition continues.
     expect(
       tester.getTopLeft(flying(tester, find.text('Page 2'))),
-      const Offset(655.435583114624023438, 13.5),
+      offsetMoreOrLessEquals(const Offset(655.435583114624023438, 13.5), epsilon: 0.01),
     );
     await tester.pump(const Duration(milliseconds: 50));
     expect(
       tester.getTopLeft(flying(tester, find.text('Page 2'))),
-      const Offset(721.4629859924316, 13.5),
+      offsetMoreOrLessEquals(const Offset(721.4629859924316, 13.5), epsilon: 0.01),
     );
 
     await tester.pump(const Duration(milliseconds: 500));
@@ -1286,9 +1816,10 @@ void main() {
 
     await tester.pump(const Duration(milliseconds: 50));
 
-    final TextScaler scaler =
-        tester.firstWidget<RichText>(flying(tester, find.byType(RichText))).textScaler;
-    final List<double> fontSizes = List<double>.generate(100, (int index) => index / 3 + 1);
+    final TextScaler scaler = tester
+        .firstWidget<RichText>(flying(tester, find.byType(RichText)))
+        .textScaler;
+    final fontSizes = List<double>.generate(100, (int index) => index / 3 + 1);
     expect(fontSizes.map(scaler.scale), fontSizes);
   });
 
@@ -1308,23 +1839,21 @@ void main() {
     await tester.pump();
 
     // Page 2, which is the middle of the top route, start to fly back to the right.
+    final Offset letOffTopLeft = tester.getTopLeft(flying(tester, find.text('Page 2')));
     expect(
-      tester.getTopLeft(flying(tester, find.text('Page 2'))),
-      const Offset(353.810205429792404175, 13.5),
+      letOffTopLeft,
+      offsetMoreOrLessEquals(const Offset(353.810205429792404175, 13.5), epsilon: 0.01),
     );
 
     await gesture.up();
     await tester.pump();
 
     // Transition continues from the point we let off.
-    expect(
-      tester.getTopLeft(flying(tester, find.text('Page 2'))),
-      const Offset(353.810205429792404175, 13.5),
-    );
+    expect(tester.getTopLeft(flying(tester, find.text('Page 2'))), letOffTopLeft);
     await tester.pump(const Duration(milliseconds: 50));
     expect(
       tester.getTopLeft(flying(tester, find.text('Page 2'))),
-      const Offset(351.52365279197693, 13.5),
+      offsetMoreOrLessEquals(const Offset(351.52365279197693, 13.5), epsilon: 0.01),
     );
 
     // Finish the snap back animation.
@@ -1335,5 +1864,59 @@ void main() {
     expect(() => flying(tester, find.text('Page 2')), throwsAssertionError);
     // Back to page 2.
     expect(find.text('Page 2'), findsOneWidget);
+  });
+
+  testWidgets('Bottom large title is shown mid-transition when top has no leading', (
+    WidgetTester tester,
+  ) async {
+    setWindowToPortrait(tester);
+    await startTransitionBetween(
+      tester,
+      from: const CupertinoSliverNavigationBar(largeTitle: Text('Page 1')),
+      to: const CupertinoSliverNavigationBar(
+        largeTitle: Text('Page 2'),
+        automaticallyImplyLeading: false,
+      ),
+    );
+
+    // Go to the next page.
+    await tester.pump(const Duration(milliseconds: 600));
+
+    // Start the gesture at the edge of the screen.
+    final TestGesture gesture = await tester.startGesture(const Offset(5.0, 200.0));
+    // Trigger the swipe.
+    await gesture.moveBy(const Offset(200.0, 0.0));
+
+    // Back gestures should trigger and draw the hero transition in the very same
+    // frame (since the "from" route has already moved to reveal the "to" route).
+    await tester.pump();
+    expect(flying(tester, find.text('Page 1')), findsOneWidget);
+  });
+
+  testWidgets('Back label is not clipped mid-transition', (WidgetTester tester) async {
+    const label = 'backbackback';
+    await startTransitionBetween(
+      tester,
+      fromTitle: 'Page 1',
+      toTitle: 'Page 2',
+      from: const CupertinoNavigationBar(),
+      to: const CupertinoNavigationBar(previousPageTitle: label),
+    );
+
+    await tester.pump(const Duration(milliseconds: 500));
+
+    // The variant in transition and the static variant.
+    expect(find.text(label), findsNWidgets(2));
+
+    // At the end of the transition, the label in transition and the static
+    // label both have the same fully extended width.
+    expect(
+      tester.getTopRight(find.text(label).first).dx,
+      tester.getTopRight(find.text(label).last).dx,
+    );
+
+    // End the transition.
+    await tester.pumpAndSettle();
+    expect(() => flying(tester, find.text('Page 2')), throwsAssertionError);
   });
 }

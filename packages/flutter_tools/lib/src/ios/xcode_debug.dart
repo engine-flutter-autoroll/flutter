@@ -16,25 +16,30 @@ import '../base/io.dart';
 import '../base/logger.dart';
 import '../base/process.dart';
 import '../base/template.dart';
+import '../base/utils.dart';
+import '../build_info.dart';
+import '../context/tool_context.dart';
 import '../convert.dart';
 import '../macos/xcode.dart';
+import '../project.dart';
 import '../template.dart';
+import 'xcode_build_settings.dart';
 
 /// A class to handle interacting with Xcode via OSA (Open Scripting Architecture)
 /// Scripting to debug Flutter applications.
 class XcodeDebug {
   XcodeDebug({
+    required this._fileSystem,
     required Logger logger,
     required ProcessManager processManager,
-    required Xcode xcode,
-    required FileSystem fileSystem,
+    required this._templateLocator,
+    required this._xcode,
   }) : _logger = logger,
-       _processUtils = ProcessUtils(logger: logger, processManager: processManager),
-       _xcode = xcode,
-       _fileSystem = fileSystem;
+       _processUtils = ProcessUtils(logger: logger, processManager: processManager);
 
   final ProcessUtils _processUtils;
   final Logger _logger;
+  final TemplateLocator _templateLocator;
   final Xcode _xcode;
   final FileSystem _fileSystem;
 
@@ -102,37 +107,35 @@ class XcodeDebug {
         if (project.verboseLogging) '--verbose',
       ]);
 
-      final StringBuffer stdoutBuffer = StringBuffer();
-      stdoutSubscription = startDebugActionProcess!.stdout
-          .transform<String>(utf8.decoder)
-          .transform<String>(const LineSplitter())
-          .listen((String line) {
-            _logger.printTrace(line);
-            stdoutBuffer.write(line);
-          });
+      final stdoutBuffer = StringBuffer();
+      stdoutSubscription = startDebugActionProcess!.stdout.transform(utf8LineDecoder).listen((
+        String line,
+      ) {
+        _logger.printTrace(line);
+        stdoutBuffer.write(line);
+      });
 
-      final StringBuffer stderrBuffer = StringBuffer();
-      bool permissionWarningPrinted = false;
+      final stderrBuffer = StringBuffer();
+      var permissionWarningPrinted = false;
       // console.log from the script are found in the stderr
-      stderrSubscription = startDebugActionProcess!.stderr
-          .transform<String>(utf8.decoder)
-          .transform<String>(const LineSplitter())
-          .listen((String line) {
-            _logger.printTrace('stderr: $line');
-            stderrBuffer.write(line);
+      stderrSubscription = startDebugActionProcess!.stderr.transform(utf8LineDecoder).listen((
+        String line,
+      ) {
+        _logger.printTrace('stderr: $line');
+        stderrBuffer.write(line);
 
-            // This error may occur if Xcode automation has not been allowed.
-            // Example: Failed to get workspace: Error: An error occurred.
-            if (!permissionWarningPrinted &&
-                line.contains('Failed to get workspace') &&
-                line.contains('An error occurred')) {
-              _logger.printError(
-                'There was an error finding the project in Xcode. Ensure permission '
-                'has been given to control Xcode in Settings > Privacy & Security > Automation.',
-              );
-              permissionWarningPrinted = true;
-            }
-          });
+        // This error may occur if Xcode automation has not been allowed.
+        // Example: Failed to get workspace: Error: An error occurred.
+        if (!permissionWarningPrinted &&
+            line.contains('Failed to get workspace') &&
+            line.contains('An error occurred')) {
+          _logger.printError(
+            'There was an error finding the project in Xcode. Ensure permission '
+            'has been given to control Xcode in Settings > Privacy & Security > Automation.',
+          );
+          permissionWarningPrinted = true;
+        }
+      });
 
       final int exitCode = await startDebugActionProcess!.exitCode.whenComplete(() async {
         await stdoutSubscription?.cancel();
@@ -269,21 +272,30 @@ class XcodeDebug {
 
   @visibleForTesting
   XcodeAutomationScriptResponse? parseScriptResponse(String results) {
+    // Some users reported text before the json. Trim any text before the opening
+    // curly brace.
+    // Example: `start process_extensions{"status":true,"errorMessage":null,"debugResult":{"completed":false,"status":"running","errorMessage":null}}`
+    final String trimmedResults;
+    final int jsonBeginIndex = results.indexOf('{');
+    if (jsonBeginIndex > -1) {
+      trimmedResults = results.substring(jsonBeginIndex);
+    } else {
+      trimmedResults = results;
+    }
+
     try {
-      final Object decodeResult = json.decode(results) as Object;
+      final decodeResult = json.decode(trimmedResults) as Object;
       if (decodeResult is Map<String, Object?>) {
-        final XcodeAutomationScriptResponse response = XcodeAutomationScriptResponse.fromJson(
-          decodeResult,
-        );
+        final response = XcodeAutomationScriptResponse.fromJson(decodeResult);
         // Status should always be found
         if (response.status != null) {
           return response;
         }
       }
-      _logger.printError('osascript returned unexpected JSON response: $results');
+      _logger.printError('osascript returned unexpected JSON response: $trimmedResults');
       return null;
     } on FormatException {
-      _logger.printError('osascript returned non-JSON response: $results');
+      _logger.printError('osascript returned non-JSON response: $trimmedResults');
       return null;
     }
   }
@@ -367,6 +379,7 @@ class XcodeDebug {
       fileSystem: _fileSystem,
       templateManifest: null,
       logger: _logger,
+      templateLocator: _templateLocator,
       templateRenderer: templateRenderer,
     );
 
@@ -397,25 +410,20 @@ class XcodeDebug {
 
     final String schemeXml = schemeFile.readAsStringSync();
     try {
-      final XmlDocument document = XmlDocument.parse(schemeXml);
+      final document = XmlDocument.parse(schemeXml);
+      // ignore: experimental_member_use
       final Iterable<XmlNode> nodes = document.xpath('/Scheme/LaunchAction');
       if (nodes.isEmpty) {
         _logger.printError('Failed to find LaunchAction for the Scheme in ${schemeFile.path}.');
         return;
       }
       final XmlNode launchAction = nodes.first;
-      final XmlAttribute? debuggerIdentifier =
-          launchAction.attributes
-              .where(
-                (XmlAttribute attribute) => attribute.localName == 'selectedDebuggerIdentifier',
-              )
-              .firstOrNull;
-      final XmlAttribute? launcherIdentifier =
-          launchAction.attributes
-              .where(
-                (XmlAttribute attribute) => attribute.localName == 'selectedLauncherIdentifier',
-              )
-              .firstOrNull;
+      final XmlAttribute? debuggerIdentifier = launchAction.attributes
+          .where((XmlAttribute attribute) => attribute.localName == 'selectedDebuggerIdentifier')
+          .firstOrNull;
+      final XmlAttribute? launcherIdentifier = launchAction.attributes
+          .where((XmlAttribute attribute) => attribute.localName == 'selectedLauncherIdentifier')
+          .firstOrNull;
       if (debuggerIdentifier == null ||
           launcherIdentifier == null ||
           !debuggerIdentifier.value.contains('LLDB') ||
@@ -429,6 +437,23 @@ and ensure "Debug executable" is checked in the "Info" tab.
     } on XmlException catch (exception) {
       _logger.printError('Failed to parse ${schemeFile.path}: $exception');
     }
+  }
+
+  /// Update CONFIGURATION_BUILD_DIR in the [project]'s Xcode build settings.
+  Future<void> updateConfigurationBuildDir({
+    required FlutterProject project,
+    required BuildInfo buildInfo,
+    String? mainPath,
+    required String configurationBuildDir,
+    required ToolContext toolContext,
+  }) async {
+    await updateGeneratedXcodeProperties(
+      project: project,
+      buildInfo: buildInfo,
+      targetOverride: mainPath,
+      configurationBuildDir: configurationBuildDir,
+      toolContext: toolContext,
+    );
   }
 }
 

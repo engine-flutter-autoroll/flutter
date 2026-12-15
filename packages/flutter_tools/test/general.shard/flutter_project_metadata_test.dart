@@ -5,12 +5,10 @@
 import 'package:file/memory.dart';
 import 'package:flutter_tools/src/base/file_system.dart';
 import 'package:flutter_tools/src/base/logger.dart';
-import 'package:flutter_tools/src/features.dart';
 import 'package:flutter_tools/src/flutter_project_metadata.dart';
 import 'package:flutter_tools/src/project.dart';
 
 import '../src/common.dart';
-import '../src/context.dart';
 import '../src/fakes.dart';
 
 void main() {
@@ -24,8 +22,8 @@ void main() {
     metadataFile = fileSystem.file('.metadata');
   });
 
-  testWithoutContext('project metadata fields are empty when file does not exist', () {
-    final FlutterProjectMetadata projectMetadata = FlutterProjectMetadata(metadataFile, logger);
+  test('project metadata fields are empty when file does not exist', () {
+    final projectMetadata = FlutterProjectMetadata(metadataFile, logger);
     expect(projectMetadata.projectType, isNull);
     expect(projectMetadata.versionChannel, isNull);
     expect(projectMetadata.versionRevision, isNull);
@@ -33,9 +31,9 @@ void main() {
     expect(logger.traceText, contains('No .metadata file found at .metadata'));
   });
 
-  testWithoutContext('project metadata fields are empty when file is empty', () {
+  test('project metadata fields are empty when file is empty', () {
     metadataFile.createSync();
-    final FlutterProjectMetadata projectMetadata = FlutterProjectMetadata(metadataFile, logger);
+    final projectMetadata = FlutterProjectMetadata(metadataFile, logger);
     expect(projectMetadata.projectType, isNull);
     expect(projectMetadata.versionChannel, isNull);
     expect(projectMetadata.versionRevision, isNull);
@@ -43,9 +41,9 @@ void main() {
     expect(logger.traceText, contains('.metadata file at .metadata was empty or malformed.'));
   });
 
-  testWithoutContext('project metadata fields are empty when file is not valid yaml', () {
+  test('project metadata fields are empty when file is not valid yaml', () {
     metadataFile.writeAsStringSync(' channel: @something');
-    final FlutterProjectMetadata projectMetadata = FlutterProjectMetadata(metadataFile, logger);
+    final projectMetadata = FlutterProjectMetadata(metadataFile, logger);
     expect(projectMetadata.projectType, isNull);
     expect(projectMetadata.versionChannel, isNull);
     expect(projectMetadata.versionRevision, isNull);
@@ -53,14 +51,14 @@ void main() {
     expect(logger.traceText, contains('.metadata file at .metadata was empty or malformed.'));
   });
 
-  testWithoutContext('projectType is populated when version is null', () {
+  test('projectType is populated when version is null', () {
     metadataFile
       ..createSync()
       ..writeAsStringSync('''
 version:
 project_type: plugin
       ''');
-    final FlutterProjectMetadata projectMetadata = FlutterProjectMetadata(metadataFile, logger);
+    final projectMetadata = FlutterProjectMetadata(metadataFile, logger);
     expect(projectMetadata.projectType, FlutterTemplateType.plugin);
     expect(projectMetadata.versionChannel, isNull);
     expect(projectMetadata.versionRevision, isNull);
@@ -71,14 +69,14 @@ project_type: plugin
     );
   });
 
-  testWithoutContext('projectType is populated when version is malformed', () {
+  test('projectType is populated when version is malformed', () {
     metadataFile
       ..createSync()
       ..writeAsStringSync('''
 version: STRING INSTEAD OF MAP
 project_type: plugin
       ''');
-    final FlutterProjectMetadata projectMetadata = FlutterProjectMetadata(metadataFile, logger);
+    final projectMetadata = FlutterProjectMetadata(metadataFile, logger);
     expect(projectMetadata.projectType, FlutterTemplateType.plugin);
     expect(projectMetadata.versionChannel, isNull);
     expect(projectMetadata.versionRevision, isNull);
@@ -89,7 +87,7 @@ project_type: plugin
     );
   });
 
-  testWithoutContext('version is populated when projectType is malformed', () {
+  test('version is populated when projectType is malformed', () {
     metadataFile
       ..createSync()
       ..writeAsStringSync('''
@@ -98,7 +96,7 @@ version:
   channel: stable
 project_type: {}
       ''');
-    final FlutterProjectMetadata projectMetadata = FlutterProjectMetadata(metadataFile, logger);
+    final projectMetadata = FlutterProjectMetadata(metadataFile, logger);
     expect(projectMetadata.projectType, isNull);
     expect(projectMetadata.versionChannel, 'stable');
     expect(projectMetadata.versionRevision, 'b59b226a49391949247e3d6122e34bb001049ae4');
@@ -111,7 +109,7 @@ project_type: {}
     );
   });
 
-  testWithoutContext('migrate config is populated when version is malformed', () {
+  test('migrate config is populated when version is malformed', () {
     metadataFile
       ..createSync()
       ..writeAsStringSync('''
@@ -127,7 +125,7 @@ migration:
   unmanaged_files:
     - 'file1'
       ''');
-    final FlutterProjectMetadata projectMetadata = FlutterProjectMetadata(metadataFile, logger);
+    final projectMetadata = FlutterProjectMetadata(metadataFile, logger);
     expect(projectMetadata.projectType, isNull);
     expect(
       projectMetadata.migrateConfig.platformConfigs[SupportedPlatform.root]?.createRevision,
@@ -151,7 +149,7 @@ migration:
     );
   });
 
-  testWithoutContext('migrate config is populated when unmanaged_files is malformed', () {
+  test('migrate config is populated when unmanaged_files is malformed', () {
     metadataFile
       ..createSync()
       ..writeAsStringSync('''
@@ -168,7 +166,7 @@ migration:
 
   unmanaged_files: {}
       ''');
-    final FlutterProjectMetadata projectMetadata = FlutterProjectMetadata(metadataFile, logger);
+    final projectMetadata = FlutterProjectMetadata(metadataFile, logger);
     expect(projectMetadata.projectType, FlutterTemplateType.app);
     expect(
       projectMetadata.migrateConfig.platformConfigs[SupportedPlatform.root]?.createRevision,
@@ -189,7 +187,7 @@ migration:
     );
   });
 
-  testWithoutContext('platforms is populated with a malformed entry', () {
+  test('platforms is populated with a malformed entry', () {
     metadataFile
       ..createSync()
       ..writeAsStringSync('''
@@ -212,7 +210,7 @@ migration:
   unmanaged_files:
     - 'file1'
       ''');
-    final FlutterProjectMetadata projectMetadata = FlutterProjectMetadata(metadataFile, logger);
+    final projectMetadata = FlutterProjectMetadata(metadataFile, logger);
     expect(projectMetadata.projectType, FlutterTemplateType.app);
     expect(
       projectMetadata.migrateConfig.platformConfigs[SupportedPlatform.root]?.createRevision,
@@ -239,29 +237,38 @@ migration:
     expect(logger.traceText, contains('The key `create_revision` was not found'));
   });
 
-  testUsingContext('enabledValues does not contain packageFfi if native-assets not enabled', () {
+  test('enabledValues does not contain packageFfi if native-assets not enabled', () {
+    final flags = TestFeatureFlags();
     expect(
-      ParsedFlutterTemplateType.enabledValues(featureFlags),
+      ParsedFlutterTemplateType.enabledValues(flags),
       isNot(contains(FlutterTemplateType.packageFfi)),
     );
-    expect(
-      ParsedFlutterTemplateType.enabledValues(featureFlags),
-      contains(FlutterTemplateType.plugin),
-    );
+    expect(ParsedFlutterTemplateType.enabledValues(flags), contains(FlutterTemplateType.plugin));
   });
 
-  testUsingContext(
-    'enabledValues contains packageFfi if natives-assets enabled',
-    () {
-      expect(
-        ParsedFlutterTemplateType.enabledValues(featureFlags),
-        contains(FlutterTemplateType.packageFfi),
-      );
-      expect(
-        ParsedFlutterTemplateType.enabledValues(featureFlags),
-        contains(FlutterTemplateType.plugin),
-      );
-    },
-    overrides: <Type, Generator>{FeatureFlags: () => TestFeatureFlags(isNativeAssetsEnabled: true)},
-  );
+  test('enabledValues contains packageFfi if natives-assets enabled', () {
+    final flags = TestFeatureFlags(isNativeAssetsEnabled: true);
+    expect(
+      ParsedFlutterTemplateType.enabledValues(flags),
+      contains(FlutterTemplateType.packageFfi),
+    );
+    expect(ParsedFlutterTemplateType.enabledValues(flags), contains(FlutterTemplateType.plugin));
+  });
+
+  test('projectType is null for unknown template', () {
+    metadataFile
+      ..createSync()
+      ..writeAsStringSync('''
+version:
+  revision: b59b226a49391949247e3d6122e34bb001049ae4
+  channel: stable
+project_type: custom-linux-app
+      ''');
+    final projectMetadata = FlutterProjectMetadata(metadataFile, logger);
+    expect(projectMetadata.projectType, isNull);
+  });
+
+  test('ParsedFlutterTemplateType.fromCliName returns null when not found', () {
+    expect(ParsedFlutterTemplateType.fromCliName('custom-template'), isNull);
+  });
 }

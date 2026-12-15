@@ -14,8 +14,8 @@ import '../../src/fakes.dart';
 
 void main() {
   group('output preferences', () {
-    testWithoutContext('can wrap output', () async {
-      final BufferLogger bufferLogger = BufferLogger(
+    test('can wrap output', () async {
+      final bufferLogger = BufferLogger(
         outputPreferences: OutputPreferences.test(wrapText: true, wrapColumn: 40),
         terminal: TestTerminal(platform: FakePlatform()..stdoutSupportsAnsi = true),
       );
@@ -24,8 +24,8 @@ void main() {
       expect(bufferLogger.statusText, equals('${'0123456789' * 4}\n' * 2));
     });
 
-    testWithoutContext('can turn off wrapping', () async {
-      final BufferLogger bufferLogger = BufferLogger(
+    test('can turn off wrapping', () async {
+      final bufferLogger = BufferLogger(
         outputPreferences: OutputPreferences.test(),
         terminal: TestTerminal(platform: FakePlatform()..stdoutSupportsAnsi = true),
       );
@@ -38,15 +38,17 @@ void main() {
 
   group('ANSI coloring, bold, and clearing', () {
     late AnsiTerminal terminal;
+    late FakePlatform platform;
 
     setUp(() {
+      platform = FakePlatform()..stdoutSupportsAnsi = true;
       terminal = AnsiTerminal(
         stdio: Stdio(), // Danger, using real stdio.
-        platform: FakePlatform()..stdoutSupportsAnsi = true,
+        platform: platform,
       );
     });
 
-    testWithoutContext('adding colors works', () {
+    test('adding colors works', () {
       for (final TerminalColor color in TerminalColor.values) {
         expect(
           terminal.color('output', color),
@@ -55,14 +57,27 @@ void main() {
       }
     });
 
-    testWithoutContext('adding bold works', () {
+    test('can opt-out of color using NO_COLOR', () {
+      platform.environment = <String, String>{'NO_COLOR': ''};
+      expect(
+        terminal,
+        isA<Terminal>().having((Terminal t) => t.supportsColor, 'supportsColor', isFalse),
+      );
+
+      expect(
+        terminal.color('output-without-color', TerminalColor.red),
+        equals('output-without-color'),
+      );
+    });
+
+    test('adding bold works', () {
       expect(
         terminal.bolden('output'),
         equals('${AnsiTerminal.bold}output${AnsiTerminal.resetBold}'),
       );
     });
 
-    testWithoutContext('nesting bold within color works', () {
+    test('nesting bold within color works', () {
       expect(
         terminal.color(terminal.bolden('output'), TerminalColor.blue),
         equals(
@@ -77,7 +92,7 @@ void main() {
       );
     });
 
-    testWithoutContext('nesting color within bold works', () {
+    test('nesting color within bold works', () {
       expect(
         terminal.bolden(terminal.color('output', TerminalColor.blue)),
         equals(
@@ -92,7 +107,7 @@ void main() {
       );
     });
 
-    testWithoutContext('nesting color within color works', () {
+    test('nesting color within color works', () {
       expect(
         terminal.color(terminal.color('output', TerminalColor.blue), TerminalColor.magenta),
         equals(
@@ -110,7 +125,7 @@ void main() {
       );
     });
 
-    testWithoutContext('nesting bold within bold works', () {
+    test('nesting bold within bold works', () {
       expect(
         terminal.bolden(terminal.bolden('output')),
         equals('${AnsiTerminal.bold}output${AnsiTerminal.resetBold}'),
@@ -121,7 +136,7 @@ void main() {
       );
     });
 
-    testWithoutContext('clearing lines works', () {
+    test('clearing lines works', () {
       expect(
         terminal.clearLines(3),
         equals(
@@ -143,7 +158,7 @@ void main() {
       );
     });
 
-    testWithoutContext('clearing lines when color is not supported does not work', () {
+    test('clearing lines when color is not supported does not work', () {
       terminal = AnsiTerminal(
         stdio: Stdio(), // Danger, using real stdio.
         platform: FakePlatform()..stdoutSupportsAnsi = false,
@@ -159,7 +174,7 @@ void main() {
       terminalUnderTest = TestTerminal(stdio: FakeStdio());
     });
 
-    testWithoutContext('character prompt throws if usesTerminalUi is false', () async {
+    test('character prompt throws if usesTerminalUi is false', () async {
       expect(
         terminalUnderTest.promptForCharInput(
           <String>['a', 'b', 'c'],
@@ -170,18 +185,17 @@ void main() {
       );
     });
 
-    testWithoutContext('character prompt', () async {
-      final BufferLogger bufferLogger = BufferLogger(
+    test('character prompt', () async {
+      final bufferLogger = BufferLogger(
         terminal: terminalUnderTest,
         outputPreferences: OutputPreferences.test(),
       );
       terminalUnderTest.usesTerminalUi = true;
-      mockStdInStream =
-          Stream<String>.fromFutures(<Future<String>>[
-            Future<String>.value('d'), // Not in accepted list.
-            Future<String>.value('\n'), // Not in accepted list
-            Future<String>.value('b'),
-          ]).asBroadcastStream();
+      mockStdInStream = Stream<String>.fromFutures(<Future<String>>[
+        Future<String>.value('d'), // Not in accepted list.
+        Future<String>.value('\n'), // Not in accepted list
+        Future<String>.value('b'),
+      ]).asBroadcastStream();
       final String choice = await terminalUnderTest.promptForCharInput(
         <String>['a', 'b', 'c'],
         prompt: 'Please choose something',
@@ -196,16 +210,15 @@ void main() {
       );
     });
 
-    testWithoutContext('default character choice without displayAcceptedCharacters', () async {
-      final BufferLogger bufferLogger = BufferLogger(
+    test('default character choice without displayAcceptedCharacters', () async {
+      final bufferLogger = BufferLogger(
         terminal: terminalUnderTest,
         outputPreferences: OutputPreferences.test(),
       );
       terminalUnderTest.usesTerminalUi = true;
-      mockStdInStream =
-          Stream<String>.fromFutures(<Future<String>>[
-            Future<String>.value('\n'), // Not in accepted list
-          ]).asBroadcastStream();
+      mockStdInStream = Stream<String>.fromFutures(<Future<String>>[
+        Future<String>.value('\n'), // Not in accepted list
+      ]).asBroadcastStream();
       final String choice = await terminalUnderTest.promptForCharInput(
         <String>['a', 'b', 'c'],
         prompt: 'Please choose something',
@@ -218,15 +231,113 @@ void main() {
       expect(bufferLogger.statusText, 'Please choose something: \n');
     });
 
-    testWithoutContext('Does not set single char mode when a terminal is not attached', () {
+    test('line input prompt', () async {
+      final stdio = FakeStdio()
+        .._stdin = Stream<List<int>>.fromIterable(<List<int>>[
+          <int>[49, 49, 10], // 11\n
+        ]);
+      terminalUnderTest = AnsiTerminal(stdio: stdio, platform: const LocalPlatform());
+
+      expect(await terminalUnderTest.readLine(), '11');
+    });
+
+    test('readLine pauses stdin between calls so buffered lines are not dropped', () async {
+      final stdio = FakeStdio()
+        .._stdin = Stream<List<int>>.fromIterable(<List<int>>[
+          'first\nsecond\n'.codeUnits,
+          'third\n'.codeUnits,
+        ]);
+      terminalUnderTest = AnsiTerminal(stdio: stdio, platform: const LocalPlatform());
+
+      expect(await terminalUnderTest.readLine(), 'first');
+      expect(await terminalUnderTest.readLine(), 'second');
+      expect(await terminalUnderTest.readLine(), 'third');
+    });
+
+    test('Does not set single char mode when a terminal is not attached', () {
       final Stdio stdio = FakeStdio()..stdinHasTerminal = false;
-      final AnsiTerminal ansiTerminal = AnsiTerminal(stdio: stdio, platform: const LocalPlatform());
+      final ansiTerminal = AnsiTerminal(stdio: stdio, platform: const LocalPlatform());
 
       expect(() => ansiTerminal.singleCharMode = true, returnsNormally);
     });
+
+    test('promptForNumberedChoice uses single-char input for fewer than 10 options', () async {
+      final bufferLogger = BufferLogger(
+        terminal: terminalUnderTest,
+        outputPreferences: OutputPreferences.test(),
+      );
+      mockStdInStream = Stream<String>.fromFutures(<Future<String>>[
+        Future<String>.value('9'), // Out of range for 2 options.
+        Future<String>.value('2'),
+      ]).asBroadcastStream();
+
+      final int? choice = await terminalUnderTest.promptForNumberedChoice(
+        logger: bufferLogger,
+        options: const <String>['alpha', 'beta'],
+      );
+
+      expect(terminalUnderTest.usesTerminalUi, isTrue);
+      expect(choice, 1);
+      expect(
+        bufferLogger.statusText,
+        '[1]: alpha\n'
+        '[2]: beta\n'
+        'Please choose one (or "q" to quit): 9\n'
+        'Please choose one (or "q" to quit): 2\n',
+      );
+
+      mockStdInStream = Stream<String>.value('q').asBroadcastStream();
+      final int? quitChoice = await terminalUnderTest.promptForNumberedChoice(
+        logger: bufferLogger,
+        options: const <String>['alpha', 'beta'],
+      );
+      expect(quitChoice, isNull);
+    });
+
+    test(
+      'promptForNumberedChoice uses line input for 10 or more options and invokes onInvalidInput',
+      () async {
+        final stdio = FakeStdio()
+          .._stdin = Stream<List<int>>.fromIterable(<List<int>>[
+            '0\n'.codeUnits,
+            '11\n'.codeUnits,
+            '10\n'.codeUnits,
+          ]);
+        terminalUnderTest = AnsiTerminal(stdio: stdio, platform: const LocalPlatform());
+        final bufferLogger = BufferLogger(
+          terminal: terminalUnderTest,
+          outputPreferences: OutputPreferences.test(),
+        );
+        var invalidCount = 0;
+
+        final int? choice = await terminalUnderTest.promptForNumberedChoice(
+          logger: bufferLogger,
+          onInvalidInput: () => invalidCount++,
+          options: List<String>.generate(10, (int i) => 'option_$i'),
+        );
+
+        expect(choice, 9);
+        expect(invalidCount, 2);
+      },
+    );
+
+    test('readNumberedChoiceLine returns defaultChoiceIndex on empty input', () async {
+      final stdio = FakeStdio()
+        .._stdin = Stream<List<int>>.fromIterable(<List<int>>['\n'.codeUnits]);
+      terminalUnderTest = AnsiTerminal(stdio: stdio, platform: const LocalPlatform());
+
+      expect(
+        await terminalUnderTest.readNumberedChoiceLine(
+          defaultChoiceIndex: 1,
+          logger: BufferLogger.test(),
+          optionCount: 3,
+        ),
+        '2',
+      );
+    });
   });
 
-  testWithoutContext('AnsiTerminal.preferredStyle', () {
+  test('AnsiTerminal.preferredStyle', () {
     final Stdio stdio = FakeStdio();
     expect(
       AnsiTerminal(stdio: stdio, platform: const LocalPlatform()).preferredStyle,
@@ -501,24 +612,21 @@ void main() {
     );
   });
 
-  testWithoutContext('set singleCharMode resilient to StdinException', () async {
-    final FakeStdio stdio = FakeStdio();
-    final AnsiTerminal terminal = AnsiTerminal(stdio: stdio, platform: const LocalPlatform());
+  test('set singleCharMode resilient to StdinException', () async {
+    final stdio = FakeStdio();
+    final terminal = AnsiTerminal(stdio: stdio, platform: const LocalPlatform());
     stdio.stdinHasTerminal = true;
-    stdio._stdin =
-        FakeStdin()
-          ..echoModeCallback =
-              (bool _) =>
-                  throw const StdinException(
-                    'Error setting terminal echo mode, OS Error: The handle is invalid.',
-                  );
+    stdio._stdin = FakeStdin()
+      ..echoModeCallback = (bool _) => throw const StdinException(
+        'Error setting terminal echo mode, OS Error: The handle is invalid.',
+      );
     terminal.singleCharMode = true;
   });
 
-  testWithoutContext('singleCharMode is reset by shutdown hook', () {
-    final ShutdownHooks shutdownHooks = ShutdownHooks();
-    final FakeStdio stdio = FakeStdio();
-    final AnsiTerminal terminal = AnsiTerminal(
+  test('singleCharMode is reset by shutdown hook', () {
+    final shutdownHooks = ShutdownHooks();
+    final stdio = FakeStdio();
+    final terminal = AnsiTerminal(
       stdio: stdio,
       platform: const LocalPlatform(),
       shutdownHooks: shutdownHooks,
@@ -543,7 +651,7 @@ class TestTerminal extends AnsiTerminal {
     return mockStdInStream;
   }
 
-  bool _singleCharMode = false;
+  var _singleCharMode = false;
 
   @override
   bool get singleCharMode => _singleCharMode;

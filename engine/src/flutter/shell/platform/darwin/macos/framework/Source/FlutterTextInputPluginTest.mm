@@ -2,6 +2,7 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#import "flutter/shell/platform/darwin/common/framework/Headers/FlutterMacros.h"
 #import "flutter/shell/platform/darwin/macos/framework/Headers/FlutterViewController.h"
 #import "flutter/shell/platform/darwin/macos/framework/Source/FlutterDartProject_Internal.h"
 #import "flutter/shell/platform/darwin/macos/framework/Source/FlutterEngineTestUtils.h"
@@ -13,6 +14,11 @@
 
 #import <OCMock/OCMock.h>
 #import "flutter/testing/testing.h"
+
+#include <cstdint>
+#include "flutter/common/constants.h"
+
+FLUTTER_ASSERT_ARC
 
 @interface FlutterTextField (Testing)
 - (void)setPlatformNode:(flutter::FlutterTextPlatformNode*)node;
@@ -42,16 +48,82 @@
 @interface TextInputTestViewController : FlutterViewController
 @end
 
-@implementation TextInputTestViewController
-- (nonnull FlutterView*)createFlutterViewWithMTLDevice:(id<MTLDevice>)device
-                                          commandQueue:(id<MTLCommandQueue>)commandQueue {
-  return OCMClassMock([NSView class]);
+@implementation TextInputTestViewController {
+  FlutterView* _flutterViewMock;
+}
+
+- (void)loadView {
+  self.view = [[NSView alloc] initWithFrame:NSZeroRect];
+  _flutterViewMock = OCMClassMock([FlutterView class]);
+}
+
+- (FlutterView*)flutterView {
+  return _flutterViewMock;
 }
 @end
+
+// Matches an encoded JSON message whose content equals that of |expected|.
+//
+// The encoded bytes are not comparable directly: clang emits constant
+// dictionaries for literals, which order their keys differently to the
+// dictionaries the plugins build at runtime.
+static id JSONMessageWithContentOf(NSData* expected) {
+  id expectedContent = [[FlutterJSONMessageCodec sharedInstance] decode:expected];
+  return [OCMArg checkWithBlock:^BOOL(NSData* message) {
+    return [[[FlutterJSONMessageCodec sharedInstance] decode:message] isEqual:expectedContent];
+  }];
+}
 
 @interface FlutterInputPluginTestObjc : NSObject
 - (bool)testEmptyCompositionRange;
 - (bool)testClearClientDuringComposing;
+@end
+
+@interface FlutterTextInputPluginTestDelegate : NSObject <FlutterTextInputPluginDelegate> {
+  id<FlutterBinaryMessenger> _binaryMessenger;
+  FlutterViewController* _viewController;
+  FlutterViewController* _implicitViewController;
+}
+
+@end
+
+@implementation FlutterTextInputPluginTestDelegate
+
+static const FlutterViewIdentifier kViewId = 1;
+
+@synthesize binaryMessenger = _binaryMessenger;
+
+- (instancetype)initWithBinaryMessenger:(id<FlutterBinaryMessenger>)messenger
+                         viewController:(FlutterViewController*)viewController {
+  self = [super init];
+  if (self) {
+    _binaryMessenger = messenger;
+    _viewController = viewController;
+  }
+  return self;
+}
+
+- (instancetype)initWithBinaryMessenger:(id<FlutterBinaryMessenger>)messenger
+                 implicitViewController:(FlutterViewController*)viewController {
+  self = [super init];
+  if (self) {
+    _binaryMessenger = messenger;
+    _implicitViewController = viewController;
+  }
+  return self;
+}
+
+- (nullable FlutterViewController*)viewControllerForIdentifier:
+    (FlutterViewIdentifier)viewIdentifier {
+  if (viewIdentifier == kViewId) {
+    return _viewController;
+  } else if (viewIdentifier == flutter::kFlutterImplicitViewId) {
+    return _implicitViewController;
+  } else {
+    return nil;
+  }
+}
+
 @end
 
 @implementation FlutterInputPluginTestObjc
@@ -67,10 +139,14 @@
                                                                                 nibName:@""
                                                                                  bundle:nil];
 
-  FlutterTextInputPlugin* plugin =
-      [[FlutterTextInputPlugin alloc] initWithViewController:viewController];
+  FlutterTextInputPluginTestDelegate* delegate =
+      [[FlutterTextInputPluginTestDelegate alloc] initWithBinaryMessenger:binaryMessengerMock
+                                                           viewController:viewController];
+
+  FlutterTextInputPlugin* plugin = [[FlutterTextInputPlugin alloc] initWithDelegate:delegate];
 
   NSDictionary* setClientConfig = @{
+    @"viewId" : @(kViewId),
     @"inputAction" : @"action",
     @"inputType" : @{@"name" : @"inputName"},
   };
@@ -115,10 +191,14 @@
                                                                                 nibName:@""
                                                                                  bundle:nil];
 
-  FlutterTextInputPlugin* plugin =
-      [[FlutterTextInputPlugin alloc] initWithViewController:viewController];
+  FlutterTextInputPluginTestDelegate* delegate =
+      [[FlutterTextInputPluginTestDelegate alloc] initWithBinaryMessenger:binaryMessengerMock
+                                                           viewController:viewController];
+
+  FlutterTextInputPlugin* plugin = [[FlutterTextInputPlugin alloc] initWithDelegate:delegate];
 
   NSDictionary* setClientConfig = @{
+    @"viewId" : @(kViewId),
     @"inputAction" : @"action",
     @"inputType" : @{@"name" : @"inputName"},
   };
@@ -159,11 +239,13 @@
                                           arguments:@[ @(1), expectedState ]]];
 
   OCMExpect(  // NOLINT(google-objc-avoid-throwing-exception)
-      [binaryMessengerMock sendOnChannel:@"flutter/textinput" message:updateCall]);
+      [binaryMessengerMock sendOnChannel:@"flutter/textinput"
+                                 message:JSONMessageWithContentOf(updateCall)]);
 
   @try {
     OCMVerify(  // NOLINT(google-objc-avoid-throwing-exception)
-        [binaryMessengerMock sendOnChannel:@"flutter/textinput" message:updateCall]);
+        [binaryMessengerMock sendOnChannel:@"flutter/textinput"
+                                   message:JSONMessageWithContentOf(updateCall)]);
   } @catch (...) {
     return false;
   }
@@ -181,10 +263,14 @@
                                                                                 nibName:@""
                                                                                  bundle:nil];
 
-  FlutterTextInputPlugin* plugin =
-      [[FlutterTextInputPlugin alloc] initWithViewController:viewController];
+  FlutterTextInputPluginTestDelegate* delegate =
+      [[FlutterTextInputPluginTestDelegate alloc] initWithBinaryMessenger:binaryMessengerMock
+                                                           viewController:viewController];
+
+  FlutterTextInputPlugin* plugin = [[FlutterTextInputPlugin alloc] initWithDelegate:delegate];
 
   NSDictionary* setClientConfig = @{
+    @"viewId" : @(kViewId),
     @"inputAction" : @"action",
     @"inputType" : @{@"name" : @"inputName"},
   };
@@ -225,14 +311,195 @@
                                           arguments:@[ @(1), expectedState ]]];
 
   OCMExpect(  // NOLINT(google-objc-avoid-throwing-exception)
-      [binaryMessengerMock sendOnChannel:@"flutter/textinput" message:updateCall]);
+      [binaryMessengerMock sendOnChannel:@"flutter/textinput"
+                                 message:JSONMessageWithContentOf(updateCall)]);
 
   @try {
     OCMVerify(  // NOLINT(google-objc-avoid-throwing-exception)
-        [binaryMessengerMock sendOnChannel:@"flutter/textinput" message:updateCall]);
+        [binaryMessengerMock sendOnChannel:@"flutter/textinput"
+                                   message:JSONMessageWithContentOf(updateCall)]);
   } @catch (...) {
     return false;
   }
+  return true;
+}
+
+- (bool)testSetMarkedTextWithSelectedRangeNotFound {
+  id engineMock = flutter::testing::CreateMockFlutterEngine(@"");
+  id binaryMessengerMock = OCMProtocolMock(@protocol(FlutterBinaryMessenger));
+  OCMStub(  // NOLINT(google-objc-avoid-throwing-exception)
+      [engineMock binaryMessenger])
+      .andReturn(binaryMessengerMock);
+
+  FlutterViewController* viewController = [[FlutterViewController alloc] initWithEngine:engineMock
+                                                                                nibName:@""
+                                                                                 bundle:nil];
+
+  FlutterTextInputPluginTestDelegate* delegate =
+      [[FlutterTextInputPluginTestDelegate alloc] initWithBinaryMessenger:binaryMessengerMock
+                                                           viewController:viewController];
+
+  FlutterTextInputPlugin* plugin = [[FlutterTextInputPlugin alloc] initWithDelegate:delegate];
+
+  NSDictionary* setClientConfig = @{
+    @"viewId" : @(kViewId),
+    @"inputAction" : @"action",
+    @"inputType" : @{@"name" : @"inputName"},
+  };
+  [plugin handleMethodCall:[FlutterMethodCall methodCallWithMethodName:@"TextInput.setClient"
+                                                             arguments:@[ @(1), setClientConfig ]]
+                    result:^(id){
+                    }];
+
+  FlutterMethodCall* call = [FlutterMethodCall methodCallWithMethodName:@"TextInput.setEditingState"
+                                                              arguments:@{
+                                                                @"text" : @"Text",
+                                                                @"selectionBase" : @(4),
+                                                                @"selectionExtent" : @(4),
+                                                                @"composingBase" : @(-1),
+                                                                @"composingExtent" : @(-1),
+                                                              }];
+  [plugin handleMethodCall:call
+                    result:^(id){
+                    }];
+
+  [plugin setMarkedText:@"marked"
+          selectedRange:NSMakeRange(1, 0)
+       replacementRange:NSMakeRange(NSNotFound, 0)];
+
+  // IMEs report no selection within the marked text by passing NSNotFound,
+  // which is not a valid offset. Clearing the marked text and marking again is
+  // the sequence an input method produces when the input source is switched
+  // mid-composing.
+  [plugin setMarkedText:@""
+          selectedRange:NSMakeRange(NSNotFound, 0)
+       replacementRange:NSMakeRange(NSNotFound, 0)];
+  [plugin setMarkedText:@"n"
+          selectedRange:NSMakeRange(NSNotFound, 0)
+       replacementRange:NSMakeRange(NSNotFound, 0)];
+
+  // A missing selection places the caret at the end of the marked text.
+  NSDictionary* editingState = [plugin editingState];
+  EXPECT_STREQ([editingState[@"text"] UTF8String], "Textn");
+  EXPECT_EQ([editingState[@"selectionBase"] intValue], 5);
+  EXPECT_EQ([editingState[@"selectionExtent"] intValue], 5);
+  EXPECT_EQ([editingState[@"composingBase"] intValue], 4);
+  EXPECT_EQ([editingState[@"composingExtent"] intValue], 5);
+  return true;
+}
+
+- (bool)testSetMarkedTextWithOutOfBoundsRanges {
+  id engineMock = flutter::testing::CreateMockFlutterEngine(@"");
+  id binaryMessengerMock = OCMProtocolMock(@protocol(FlutterBinaryMessenger));
+  OCMStub(  // NOLINT(google-objc-avoid-throwing-exception)
+      [engineMock binaryMessenger])
+      .andReturn(binaryMessengerMock);
+
+  FlutterViewController* viewController = [[FlutterViewController alloc] initWithEngine:engineMock
+                                                                                nibName:@""
+                                                                                 bundle:nil];
+
+  FlutterTextInputPluginTestDelegate* delegate =
+      [[FlutterTextInputPluginTestDelegate alloc] initWithBinaryMessenger:binaryMessengerMock
+                                                           viewController:viewController];
+
+  FlutterTextInputPlugin* plugin = [[FlutterTextInputPlugin alloc] initWithDelegate:delegate];
+
+  NSDictionary* setClientConfig = @{
+    @"viewId" : @(kViewId),
+    @"inputAction" : @"action",
+    @"inputType" : @{@"name" : @"inputName"},
+  };
+  [plugin handleMethodCall:[FlutterMethodCall methodCallWithMethodName:@"TextInput.setClient"
+                                                             arguments:@[ @(1), setClientConfig ]]
+                    result:^(id){
+                    }];
+
+  FlutterMethodCall* call = [FlutterMethodCall methodCallWithMethodName:@"TextInput.setEditingState"
+                                                              arguments:@{
+                                                                @"text" : @"1234",
+                                                                @"selectionBase" : @(3),
+                                                                @"selectionExtent" : @(3),
+                                                                @"composingBase" : @(-1),
+                                                                @"composingExtent" : @(-1),
+                                                              }];
+  [plugin handleMethodCall:call
+                    result:^(id){
+                    }];
+
+  // Both ranges are computed by the input method against its own version of the
+  // text, which can lag behind the engine's. Each is clamped to what actually
+  // exists rather than dropped.
+  [plugin setMarkedText:@"marked"
+          selectedRange:NSMakeRange(100, 20)
+       replacementRange:NSMakeRange(10, 2)];
+
+  NSDictionary* editingState = [plugin editingState];
+  EXPECT_STREQ([editingState[@"text"] UTF8String], "1234marked");
+  EXPECT_EQ([editingState[@"selectionBase"] intValue], 10);
+  EXPECT_EQ([editingState[@"selectionExtent"] intValue], 10);
+  EXPECT_EQ([editingState[@"composingBase"] intValue], 4);
+  EXPECT_EQ([editingState[@"composingExtent"] intValue], 10);
+  return true;
+}
+
+- (bool)testSetEditingStateWithOutOfBoundsSelection {
+  id engineMock = flutter::testing::CreateMockFlutterEngine(@"");
+  id binaryMessengerMock = OCMProtocolMock(@protocol(FlutterBinaryMessenger));
+  OCMStub(  // NOLINT(google-objc-avoid-throwing-exception)
+      [engineMock binaryMessenger])
+      .andReturn(binaryMessengerMock);
+
+  FlutterViewController* viewController = [[FlutterViewController alloc] initWithEngine:engineMock
+                                                                                nibName:@""
+                                                                                 bundle:nil];
+
+  FlutterTextInputPluginTestDelegate* delegate =
+      [[FlutterTextInputPluginTestDelegate alloc] initWithBinaryMessenger:binaryMessengerMock
+                                                           viewController:viewController];
+
+  FlutterTextInputPlugin* plugin = [[FlutterTextInputPlugin alloc] initWithDelegate:delegate];
+
+  NSDictionary* setClientConfig = @{
+    @"viewId" : @(kViewId),
+    @"inputAction" : @"action",
+    @"inputType" : @{@"name" : @"inputName"},
+  };
+  [plugin handleMethodCall:[FlutterMethodCall methodCallWithMethodName:@"TextInput.setClient"
+                                                             arguments:@[ @(1), setClientConfig ]]
+                    result:^(id){
+                    }];
+
+  // The framework computes the selection against its own copy of the text and
+  // may send one that does not fit the text accompanying it. The text must
+  // still be applied, with the selection clamped to it, because a selection
+  // that outlives the text it was measured against would be carried into the
+  // next edit as an index into the text buffer.
+  FlutterMethodCall* call = [FlutterMethodCall methodCallWithMethodName:@"TextInput.setEditingState"
+                                                              arguments:@{
+                                                                @"text" : @"Te",
+                                                                @"selectionBase" : @(4),
+                                                                @"selectionExtent" : @(4),
+                                                                @"composingBase" : @(-1),
+                                                                @"composingExtent" : @(-1),
+                                                              }];
+  [plugin handleMethodCall:call
+                    result:^(id){
+                    }];
+
+  NSDictionary* editingState = [plugin editingState];
+  EXPECT_STREQ([editingState[@"text"] UTF8String], "Te");
+  EXPECT_EQ([editingState[@"selectionBase"] intValue], 2);
+  EXPECT_EQ([editingState[@"selectionExtent"] intValue], 2);
+
+  [plugin setMarkedText:@"m" selectedRange:NSMakeRange(1, 0)];
+
+  editingState = [plugin editingState];
+  EXPECT_STREQ([editingState[@"text"] UTF8String], "Tem");
+  EXPECT_EQ([editingState[@"selectionBase"] intValue], 3);
+  EXPECT_EQ([editingState[@"selectionExtent"] intValue], 3);
+  EXPECT_EQ([editingState[@"composingBase"] intValue], 2);
+  EXPECT_EQ([editingState[@"composingExtent"] intValue], 3);
   return true;
 }
 
@@ -247,10 +514,14 @@
                                                                                 nibName:@""
                                                                                  bundle:nil];
 
-  FlutterTextInputPlugin* plugin =
-      [[FlutterTextInputPlugin alloc] initWithViewController:viewController];
+  FlutterTextInputPluginTestDelegate* delegate =
+      [[FlutterTextInputPluginTestDelegate alloc] initWithBinaryMessenger:binaryMessengerMock
+                                                           viewController:viewController];
+
+  FlutterTextInputPlugin* plugin = [[FlutterTextInputPlugin alloc] initWithDelegate:delegate];
 
   NSDictionary* setClientConfig = @{
+    @"viewId" : @(kViewId),
     @"inputAction" : @"action",
     @"inputType" : @{@"name" : @"inputName"},
   };
@@ -306,11 +577,15 @@
   FlutterViewController* viewController = [[FlutterViewController alloc] initWithEngine:engineMock
                                                                                 nibName:@""
                                                                                  bundle:nil];
-  FlutterTextInputPlugin* plugin =
-      [[FlutterTextInputPlugin alloc] initWithViewController:viewController];
+  FlutterTextInputPluginTestDelegate* delegate =
+      [[FlutterTextInputPluginTestDelegate alloc] initWithBinaryMessenger:binaryMessengerMock
+                                                           viewController:viewController];
+
+  FlutterTextInputPlugin* plugin = [[FlutterTextInputPlugin alloc] initWithDelegate:delegate];
 
   // Set input client 1.
   NSDictionary* setClientConfig = @{
+    @"viewId" : @(kViewId),
     @"inputAction" : @"action",
     @"inputType" : @{@"name" : @"inputName"},
   };
@@ -358,11 +633,15 @@
   FlutterViewController* viewController = [[FlutterViewController alloc] initWithEngine:engineMock
                                                                                 nibName:@""
                                                                                  bundle:nil];
-  FlutterTextInputPlugin* plugin =
-      [[FlutterTextInputPlugin alloc] initWithViewController:viewController];
+  FlutterTextInputPluginTestDelegate* delegate =
+      [[FlutterTextInputPluginTestDelegate alloc] initWithBinaryMessenger:binaryMessengerMock
+                                                           viewController:viewController];
+
+  FlutterTextInputPlugin* plugin = [[FlutterTextInputPlugin alloc] initWithDelegate:delegate];
 
   // Set input client 1.
   NSDictionary* setClientConfig = @{
+    @"viewId" : @(kViewId),
     @"inputAction" : @"action",
     @"inputType" : @{@"name" : @"inputName"},
   };
@@ -386,11 +665,15 @@
   FlutterViewController* viewController = [[FlutterViewController alloc] initWithEngine:engineMock
                                                                                 nibName:@""
                                                                                  bundle:nil];
-  FlutterTextInputPlugin* plugin =
-      [[FlutterTextInputPlugin alloc] initWithViewController:viewController];
+  FlutterTextInputPluginTestDelegate* delegate =
+      [[FlutterTextInputPluginTestDelegate alloc] initWithBinaryMessenger:binaryMessengerMock
+                                                           viewController:viewController];
+
+  FlutterTextInputPlugin* plugin = [[FlutterTextInputPlugin alloc] initWithDelegate:delegate];
 
   // Set input client 1.
   NSDictionary* setClientConfig = @{
+    @"viewId" : @(kViewId),
     @"inputAction" : @"action",
     @"inputType" : @{@"name" : @"inputName"},
     @"autofill" : @{
@@ -424,11 +707,15 @@
   FlutterViewController* viewController = [[FlutterViewController alloc] initWithEngine:engineMock
                                                                                 nibName:@""
                                                                                  bundle:nil];
-  FlutterTextInputPlugin* plugin =
-      [[FlutterTextInputPlugin alloc] initWithViewController:viewController];
+  FlutterTextInputPluginTestDelegate* delegate =
+      [[FlutterTextInputPluginTestDelegate alloc] initWithBinaryMessenger:binaryMessengerMock
+                                                           viewController:viewController];
+
+  FlutterTextInputPlugin* plugin = [[FlutterTextInputPlugin alloc] initWithDelegate:delegate];
 
   // Set input client 1.
   NSDictionary* setClientConfig = @{
+    @"viewId" : @(kViewId),
     @"inputAction" : @"action",
     @"inputType" : @{@"name" : @"inputName"},
     @"autofill" : @{
@@ -457,11 +744,15 @@
   FlutterViewController* viewController = [[FlutterViewController alloc] initWithEngine:engineMock
                                                                                 nibName:@""
                                                                                  bundle:nil];
-  FlutterTextInputPlugin* plugin =
-      [[FlutterTextInputPlugin alloc] initWithViewController:viewController];
+  FlutterTextInputPluginTestDelegate* delegate =
+      [[FlutterTextInputPluginTestDelegate alloc] initWithBinaryMessenger:binaryMessengerMock
+                                                           viewController:viewController];
+
+  FlutterTextInputPlugin* plugin = [[FlutterTextInputPlugin alloc] initWithDelegate:delegate];
 
   // Set input client 1.
   NSDictionary* setClientConfig = @{
+    @"viewId" : @(kViewId),
     @"inputAction" : @"action",
     @"inputType" : @{@"name" : @"inputName"},
     @"obscureText" : @YES,
@@ -490,11 +781,15 @@
   FlutterViewController* viewController = [[FlutterViewController alloc] initWithEngine:engineMock
                                                                                 nibName:@""
                                                                                  bundle:nil];
-  FlutterTextInputPlugin* plugin =
-      [[FlutterTextInputPlugin alloc] initWithViewController:viewController];
+  FlutterTextInputPluginTestDelegate* delegate =
+      [[FlutterTextInputPluginTestDelegate alloc] initWithBinaryMessenger:binaryMessengerMock
+                                                           viewController:viewController];
+
+  FlutterTextInputPlugin* plugin = [[FlutterTextInputPlugin alloc] initWithDelegate:delegate];
 
   // Set input client 1.
   NSDictionary* setClientConfig = @{
+    @"viewId" : @(kViewId),
     @"inputAction" : @"action",
     @"inputType" : @{@"name" : @"inputName"},
     @"autofill" : @{
@@ -528,11 +823,15 @@
   FlutterViewController* viewController = [[FlutterViewController alloc] initWithEngine:engineMock
                                                                                 nibName:@""
                                                                                  bundle:nil];
-  FlutterTextInputPlugin* plugin =
-      [[FlutterTextInputPlugin alloc] initWithViewController:viewController];
+  FlutterTextInputPluginTestDelegate* delegate =
+      [[FlutterTextInputPluginTestDelegate alloc] initWithBinaryMessenger:binaryMessengerMock
+                                                           viewController:viewController];
+
+  FlutterTextInputPlugin* plugin = [[FlutterTextInputPlugin alloc] initWithDelegate:delegate];
 
   // Set input client 1.
   NSDictionary* setClientConfig = @{
+    @"viewId" : @(kViewId),
     @"inputAction" : @"action",
     @"inputType" : @{@"name" : @"inputName"},
     @"fields" : @[
@@ -576,11 +875,15 @@
   FlutterViewController* viewController = [[FlutterViewController alloc] initWithEngine:engineMock
                                                                                 nibName:@""
                                                                                  bundle:nil];
-  FlutterTextInputPlugin* plugin =
-      [[FlutterTextInputPlugin alloc] initWithViewController:viewController];
+  FlutterTextInputPluginTestDelegate* delegate =
+      [[FlutterTextInputPluginTestDelegate alloc] initWithBinaryMessenger:binaryMessengerMock
+                                                           viewController:viewController];
+
+  FlutterTextInputPlugin* plugin = [[FlutterTextInputPlugin alloc] initWithDelegate:delegate];
 
   // Set input client 1.
   NSDictionary* setClientConfig = @{
+    @"viewId" : @(kViewId),
     @"inputAction" : @"action",
     @"inputType" : @{@"name" : @"inputName"},
     @"autofill" : @{
@@ -614,11 +917,15 @@
   FlutterViewController* viewController = [[FlutterViewController alloc] initWithEngine:engineMock
                                                                                 nibName:@""
                                                                                  bundle:nil];
-  FlutterTextInputPlugin* plugin =
-      [[FlutterTextInputPlugin alloc] initWithViewController:viewController];
+  FlutterTextInputPluginTestDelegate* delegate =
+      [[FlutterTextInputPluginTestDelegate alloc] initWithBinaryMessenger:binaryMessengerMock
+                                                           viewController:viewController];
+
+  FlutterTextInputPlugin* plugin = [[FlutterTextInputPlugin alloc] initWithDelegate:delegate];
 
   // Set input client 1.
   NSDictionary* setClientConfig = @{
+    @"viewId" : @(kViewId),
     @"inputAction" : @"action",
     @"inputType" : @{@"name" : @"inputName"},
     @"autofill" : @{
@@ -669,8 +976,19 @@
       [windowMock convertRectToScreen:NSMakeRect(28, 10, 2, 19)])
       .andReturn(NSMakeRect(38, 20, 2, 19));
 
-  FlutterTextInputPlugin* plugin =
-      [[FlutterTextInputPlugin alloc] initWithViewController:controllerMock];
+  FlutterTextInputPluginTestDelegate* delegate =
+      [[FlutterTextInputPluginTestDelegate alloc] initWithBinaryMessenger:binaryMessengerMock
+                                                           viewController:controllerMock];
+
+  FlutterTextInputPlugin* plugin = [[FlutterTextInputPlugin alloc] initWithDelegate:delegate];
+
+  NSDictionary* setClientConfig = @{
+    @"viewId" : @(kViewId),
+  };
+  [plugin handleMethodCall:[FlutterMethodCall methodCallWithMethodName:@"TextInput.setClient"
+                                                             arguments:@[ @(1), setClientConfig ]]
+                    result:^(id){
+                    }];
 
   FlutterMethodCall* call = [FlutterMethodCall
       methodCallWithMethodName:@"TextInput.setEditableSizeAndTransform"
@@ -729,8 +1047,19 @@
       [viewMock window])
       .andReturn(windowMock);
 
-  FlutterTextInputPlugin* plugin =
-      [[FlutterTextInputPlugin alloc] initWithViewController:controllerMock];
+  FlutterTextInputPluginTestDelegate* delegate =
+      [[FlutterTextInputPluginTestDelegate alloc] initWithBinaryMessenger:binaryMessengerMock
+                                                           viewController:controllerMock];
+
+  FlutterTextInputPlugin* plugin = [[FlutterTextInputPlugin alloc] initWithDelegate:delegate];
+
+  NSDictionary* setClientConfig = @{
+    @"viewId" : @(kViewId),
+  };
+  [plugin handleMethodCall:[FlutterMethodCall methodCallWithMethodName:@"TextInput.setClient"
+                                                             arguments:@[ @(1), setClientConfig ]]
+                    result:^(id){
+                    }];
 
   FlutterMethodCall* call = [FlutterMethodCall
       methodCallWithMethodName:@"TextInput.setEditableSizeAndTransform"
@@ -791,8 +1120,19 @@
       [windowMock convertRectToScreen:NSMakeRect(-18, 6, 3, 3)])
       .andReturn(NSMakeRect(-18, 6, 3, 3));
 
-  FlutterTextInputPlugin* plugin =
-      [[FlutterTextInputPlugin alloc] initWithViewController:controllerMock];
+  FlutterTextInputPluginTestDelegate* delegate =
+      [[FlutterTextInputPluginTestDelegate alloc] initWithBinaryMessenger:binaryMessengerMock
+                                                           viewController:controllerMock];
+
+  FlutterTextInputPlugin* plugin = [[FlutterTextInputPlugin alloc] initWithDelegate:delegate];
+
+  NSDictionary* setClientConfig = @{
+    @"viewId" : @(kViewId),
+  };
+  [plugin handleMethodCall:[FlutterMethodCall methodCallWithMethodName:@"TextInput.setClient"
+                                                             arguments:@[ @(1), setClientConfig ]]
+                    result:^(id){
+                    }];
 
   FlutterMethodCall* call = [FlutterMethodCall
       methodCallWithMethodName:@"TextInput.setEditableSizeAndTransform"
@@ -847,10 +1187,14 @@
                                                                                 nibName:@""
                                                                                  bundle:nil];
 
-  FlutterTextInputPlugin* plugin =
-      [[FlutterTextInputPlugin alloc] initWithViewController:viewController];
+  FlutterTextInputPluginTestDelegate* delegate =
+      [[FlutterTextInputPluginTestDelegate alloc] initWithBinaryMessenger:binaryMessengerMock
+                                                           viewController:viewController];
+
+  FlutterTextInputPlugin* plugin = [[FlutterTextInputPlugin alloc] initWithDelegate:delegate];
 
   NSDictionary* setClientConfig = @{
+    @"viewId" : @(kViewId),
     @"inputAction" : @"action",
     @"enableDeltaModel" : @"true",
     @"inputType" : @{@"name" : @"inputName"},
@@ -896,10 +1240,14 @@
                                                                                 nibName:@""
                                                                                  bundle:nil];
 
-  FlutterTextInputPlugin* plugin =
-      [[FlutterTextInputPlugin alloc] initWithViewController:viewController];
+  FlutterTextInputPluginTestDelegate* delegate =
+      [[FlutterTextInputPluginTestDelegate alloc] initWithBinaryMessenger:binaryMessengerMock
+                                                           viewController:viewController];
+
+  FlutterTextInputPlugin* plugin = [[FlutterTextInputPlugin alloc] initWithDelegate:delegate];
 
   NSDictionary* setClientConfig = @{
+    @"viewId" : @(kViewId),
     @"inputAction" : @"action",
     @"enableDeltaModel" : @"true",
     @"inputType" : @{@"name" : @"inputName"},
@@ -933,7 +1281,8 @@
 
   @try {
     OCMVerify(  // NOLINT(google-objc-avoid-throwing-exception)
-        [binaryMessengerMock sendOnChannel:@"flutter/textinput" message:updateCall]);
+        [binaryMessengerMock sendOnChannel:@"flutter/textinput"
+                                   message:JSONMessageWithContentOf(updateCall)]);
   } @catch (...) {
     return false;
   }
@@ -963,7 +1312,8 @@
 
   @try {
     OCMVerify(  // NOLINT(google-objc-avoid-throwing-exception)
-        [binaryMessengerMock sendOnChannel:@"flutter/textinput" message:updateCall]);
+        [binaryMessengerMock sendOnChannel:@"flutter/textinput"
+                                   message:JSONMessageWithContentOf(updateCall)]);
   } @catch (...) {
     return false;
   }
@@ -993,7 +1343,8 @@
 
   @try {
     OCMVerify(  // NOLINT(google-objc-avoid-throwing-exception)
-        [binaryMessengerMock sendOnChannel:@"flutter/textinput" message:updateCall]);
+        [binaryMessengerMock sendOnChannel:@"flutter/textinput"
+                                   message:JSONMessageWithContentOf(updateCall)]);
   } @catch (...) {
     return false;
   }
@@ -1011,10 +1362,14 @@
                                                                                 nibName:@""
                                                                                  bundle:nil];
 
-  FlutterTextInputPlugin* plugin =
-      [[FlutterTextInputPlugin alloc] initWithViewController:viewController];
+  FlutterTextInputPluginTestDelegate* delegate =
+      [[FlutterTextInputPluginTestDelegate alloc] initWithBinaryMessenger:binaryMessengerMock
+                                                           viewController:viewController];
+
+  FlutterTextInputPlugin* plugin = [[FlutterTextInputPlugin alloc] initWithDelegate:delegate];
 
   NSDictionary* setClientConfig = @{
+    @"viewId" : @(kViewId),
     @"inputAction" : @"action",
     @"enableDeltaModel" : @"true",
     @"inputType" : @{@"name" : @"inputName"},
@@ -1048,7 +1403,8 @@
 
   @try {
     OCMVerify(  // NOLINT(google-objc-avoid-throwing-exception)
-        [binaryMessengerMock sendOnChannel:@"flutter/textinput" message:updateCall]);
+        [binaryMessengerMock sendOnChannel:@"flutter/textinput"
+                                   message:JSONMessageWithContentOf(updateCall)]);
   } @catch (...) {
     return false;
   }
@@ -1078,7 +1434,8 @@
 
   @try {
     OCMVerify(  // NOLINT(google-objc-avoid-throwing-exception)
-        [binaryMessengerMock sendOnChannel:@"flutter/textinput" message:updateCall]);
+        [binaryMessengerMock sendOnChannel:@"flutter/textinput"
+                                   message:JSONMessageWithContentOf(updateCall)]);
   } @catch (...) {
     return false;
   }
@@ -1108,7 +1465,8 @@
 
   @try {
     OCMVerify(  // NOLINT(google-objc-avoid-throwing-exception)
-        [binaryMessengerMock sendOnChannel:@"flutter/textinput" message:updateCall]);
+        [binaryMessengerMock sendOnChannel:@"flutter/textinput"
+                                   message:JSONMessageWithContentOf(updateCall)]);
   } @catch (...) {
     return false;
   }
@@ -1138,7 +1496,8 @@
 
   @try {
     OCMVerify(  // NOLINT(google-objc-avoid-throwing-exception)
-        [binaryMessengerMock sendOnChannel:@"flutter/textinput" message:updateCall]);
+        [binaryMessengerMock sendOnChannel:@"flutter/textinput"
+                                   message:JSONMessageWithContentOf(updateCall)]);
   } @catch (...) {
     return false;
   }
@@ -1168,7 +1527,8 @@
 
   @try {
     OCMVerify(  // NOLINT(google-objc-avoid-throwing-exception)
-        [binaryMessengerMock sendOnChannel:@"flutter/textinput" message:updateCall]);
+        [binaryMessengerMock sendOnChannel:@"flutter/textinput"
+                                   message:JSONMessageWithContentOf(updateCall)]);
   } @catch (...) {
     return false;
   }
@@ -1198,7 +1558,8 @@
 
   @try {
     OCMVerify(  // NOLINT(google-objc-avoid-throwing-exception)
-        [binaryMessengerMock sendOnChannel:@"flutter/textinput" message:updateCall]);
+        [binaryMessengerMock sendOnChannel:@"flutter/textinput"
+                                   message:JSONMessageWithContentOf(updateCall)]);
   } @catch (...) {
     return false;
   }
@@ -1228,7 +1589,8 @@
 
   @try {
     OCMVerify(  // NOLINT(google-objc-avoid-throwing-exception)
-        [binaryMessengerMock sendOnChannel:@"flutter/textinput" message:updateCall]);
+        [binaryMessengerMock sendOnChannel:@"flutter/textinput"
+                                   message:JSONMessageWithContentOf(updateCall)]);
   } @catch (...) {
     return false;
   }
@@ -1246,10 +1608,14 @@
                                                                                 nibName:@""
                                                                                  bundle:nil];
 
-  FlutterTextInputPlugin* plugin =
-      [[FlutterTextInputPlugin alloc] initWithViewController:viewController];
+  FlutterTextInputPluginTestDelegate* delegate =
+      [[FlutterTextInputPluginTestDelegate alloc] initWithBinaryMessenger:binaryMessengerMock
+                                                           viewController:viewController];
+
+  FlutterTextInputPlugin* plugin = [[FlutterTextInputPlugin alloc] initWithDelegate:delegate];
 
   NSDictionary* setClientConfig = @{
+    @"viewId" : @(kViewId),
     @"inputAction" : @"action",
     @"enableDeltaModel" : @"true",
     @"inputType" : @{@"name" : @"inputName"},
@@ -1298,7 +1664,8 @@
 
   @try {
     OCMVerify(  // NOLINT(google-objc-avoid-throwing-exception)
-        [binaryMessengerMock sendOnChannel:@"flutter/textinput" message:updateCall]);
+        [binaryMessengerMock sendOnChannel:@"flutter/textinput"
+                                   message:JSONMessageWithContentOf(updateCall)]);
   } @catch (...) {
     return false;
   }
@@ -1306,6 +1673,7 @@
 }
 
 - (bool)testPerformKeyEquivalent {
+  id binaryMessengerMock = OCMProtocolMock(@protocol(FlutterBinaryMessenger));
   __block NSEvent* eventBeingDispatchedByKeyboardManager = nil;
   FlutterViewController* viewControllerMock = OCMClassMock([FlutterViewController class]);
   OCMStub([viewControllerMock isDispatchingKeyEvent:[OCMArg any]])
@@ -1327,8 +1695,19 @@
                                    isARepeat:NO
                                      keyCode:0x50];
 
-  FlutterTextInputPlugin* plugin =
-      [[FlutterTextInputPlugin alloc] initWithViewController:viewControllerMock];
+  FlutterTextInputPluginTestDelegate* delegate =
+      [[FlutterTextInputPluginTestDelegate alloc] initWithBinaryMessenger:binaryMessengerMock
+                                                           viewController:viewControllerMock];
+
+  FlutterTextInputPlugin* plugin = [[FlutterTextInputPlugin alloc] initWithDelegate:delegate];
+
+  NSDictionary* setClientConfig = @{
+    @"viewId" : @(kViewId),
+  };
+  [plugin handleMethodCall:[FlutterMethodCall methodCallWithMethodName:@"TextInput.setClient"
+                                                             arguments:@[ @(1), setClientConfig ]]
+                    result:^(id){
+                    }];
 
   OCMExpect([viewControllerMock keyDown:event]);
 
@@ -1379,12 +1758,16 @@
                                                                                 nibName:@""
                                                                                  bundle:nil];
 
-  FlutterTextInputPlugin* plugin =
-      [[FlutterTextInputPlugin alloc] initWithViewController:viewController];
+  FlutterTextInputPluginTestDelegate* delegate =
+      [[FlutterTextInputPluginTestDelegate alloc] initWithBinaryMessenger:binaryMessengerMock
+                                                           viewController:viewController];
+
+  FlutterTextInputPlugin* plugin = [[FlutterTextInputPlugin alloc] initWithDelegate:delegate];
 
   plugin.textInputContext = textInputContext;
 
   NSDictionary* setClientConfig = @{
+    @"viewId" : @(kViewId),
     @"inputAction" : @"action",
     @"enableDeltaModel" : @"true",
     @"inputType" : @{@"name" : @"inputName"},
@@ -1456,10 +1839,14 @@
                                                                                 nibName:@""
                                                                                  bundle:nil];
 
-  FlutterTextInputPlugin* plugin =
-      [[FlutterTextInputPlugin alloc] initWithViewController:viewController];
+  FlutterTextInputPluginTestDelegate* delegate =
+      [[FlutterTextInputPluginTestDelegate alloc] initWithBinaryMessenger:binaryMessengerMock
+                                                           viewController:viewController];
+
+  FlutterTextInputPlugin* plugin = [[FlutterTextInputPlugin alloc] initWithDelegate:delegate];
 
   NSDictionary* setClientConfig = @{
+    @"viewId" : @(kViewId),
     @"inputAction" : @"action",
     @"enableDeltaModel" : @"true",
     @"inputType" : @{@"name" : @"inputName"},
@@ -1533,10 +1920,14 @@
                                                                                 nibName:@""
                                                                                  bundle:nil];
 
-  FlutterTextInputPlugin* plugin =
-      [[FlutterTextInputPlugin alloc] initWithViewController:viewController];
+  FlutterTextInputPluginTestDelegate* delegate =
+      [[FlutterTextInputPluginTestDelegate alloc] initWithBinaryMessenger:binaryMessengerMock
+                                                           viewController:viewController];
+
+  FlutterTextInputPlugin* plugin = [[FlutterTextInputPlugin alloc] initWithDelegate:delegate];
 
   NSDictionary* setClientConfig = @{
+    @"viewId" : @(kViewId),
     @"inputType" : @{@"name" : @"TextInputType.multiline"},
     @"inputAction" : @"TextInputAction.newline",
   };
@@ -1597,10 +1988,14 @@
                                                                                 nibName:@""
                                                                                  bundle:nil];
 
-  FlutterTextInputPlugin* plugin =
-      [[FlutterTextInputPlugin alloc] initWithViewController:viewController];
+  FlutterTextInputPluginTestDelegate* delegate =
+      [[FlutterTextInputPluginTestDelegate alloc] initWithBinaryMessenger:binaryMessengerMock
+                                                           viewController:viewController];
+
+  FlutterTextInputPlugin* plugin = [[FlutterTextInputPlugin alloc] initWithDelegate:delegate];
 
   NSDictionary* setClientConfig = @{
+    @"viewId" : @(kViewId),
     @"inputType" : @{@"name" : @"TextInputType.multiline"},
     @"inputAction" : @"TextInputAction.send",
   };
@@ -1634,7 +2029,8 @@
                                           arguments:@[ @(1), expectedState ]]];
 
   OCMExpect(  // NOLINT(google-objc-avoid-throwing-exception)
-      [binaryMessengerMock sendOnChannel:@"flutter/textinput" message:updateCall]);
+      [binaryMessengerMock sendOnChannel:@"flutter/textinput"
+                                 message:JSONMessageWithContentOf(updateCall)]);
 
   [plugin handleMethodCall:call
                     result:^(id){
@@ -1650,7 +2046,8 @@
   // Input action should be notified.
   @try {
     OCMVerify(  // NOLINT(google-objc-avoid-throwing-exception)
-        [binaryMessengerMock sendOnChannel:@"flutter/textinput" message:performActionCall]);
+        [binaryMessengerMock sendOnChannel:@"flutter/textinput"
+                                   message:JSONMessageWithContentOf(performActionCall)]);
   } @catch (...) {
     return false;
   }
@@ -1673,7 +2070,8 @@
   // Verify that editing state was not be updated.
   @try {
     OCMVerify(  // NOLINT(google-objc-avoid-throwing-exception)
-        [binaryMessengerMock sendOnChannel:@"flutter/textinput" message:updateCall]);
+        [binaryMessengerMock sendOnChannel:@"flutter/textinput"
+                                   message:JSONMessageWithContentOf(updateCall)]);
     return false;
   } @catch (...) {
     // Expected.
@@ -1693,10 +2091,14 @@
                                                                                 nibName:@""
                                                                                  bundle:nil];
 
-  FlutterTextInputPlugin* plugin =
-      [[FlutterTextInputPlugin alloc] initWithViewController:viewController];
+  FlutterTextInputPluginTestDelegate* delegate =
+      [[FlutterTextInputPluginTestDelegate alloc] initWithBinaryMessenger:binaryMessengerMock
+                                                           viewController:viewController];
+
+  FlutterTextInputPlugin* plugin = [[FlutterTextInputPlugin alloc] initWithDelegate:delegate];
 
   NSDictionary* setClientConfig = @{
+    @"viewId" : @(kViewId),
     @"inputAction" : @"action",
     @"enableDeltaModel" : @"true",
     @"inputType" : @{@"name" : @"inputName"},
@@ -1730,7 +2132,8 @@
 
   @try {
     OCMVerify(  // NOLINT(google-objc-avoid-throwing-exception)
-        [binaryMessengerMock sendOnChannel:@"flutter/textinput" message:updateCall]);
+        [binaryMessengerMock sendOnChannel:@"flutter/textinput"
+                                   message:JSONMessageWithContentOf(updateCall)]);
   } @catch (...) {
     return false;
   }
@@ -1752,10 +2155,14 @@
                                                                                 nibName:@""
                                                                                  bundle:nil];
 
-  FlutterTextInputPlugin* plugin =
-      [[FlutterTextInputPlugin alloc] initWithViewController:viewController];
+  FlutterTextInputPluginTestDelegate* delegate =
+      [[FlutterTextInputPluginTestDelegate alloc] initWithBinaryMessenger:binaryMessengerMock
+                                                           viewController:viewController];
+
+  FlutterTextInputPlugin* plugin = [[FlutterTextInputPlugin alloc] initWithDelegate:delegate];
 
   NSDictionary* setClientConfig = @{
+    @"viewId" : @(kViewId),
     @"inputAction" : @"action",
     @"enableDeltaModel" : @"true",
     @"inputType" : @{@"name" : @"inputName"},
@@ -1793,7 +2200,8 @@
 
   @try {
     OCMVerify(  // NOLINT(google-objc-avoid-throwing-exception)
-        [binaryMessengerMock sendOnChannel:@"flutter/textinput" message:performSelectorCall]);
+        [binaryMessengerMock sendOnChannel:@"flutter/textinput"
+                                   message:JSONMessageWithContentOf(performSelectorCall)]);
   } @catch (...) {
     return false;
   }
@@ -1813,8 +2221,11 @@
                                                                                 nibName:@""
                                                                                  bundle:nil];
 
-  FlutterTextInputPlugin* plugin =
-      [[FlutterTextInputPlugin alloc] initWithViewController:viewController];
+  FlutterTextInputPluginTestDelegate* delegate =
+      [[FlutterTextInputPluginTestDelegate alloc] initWithBinaryMessenger:binaryMessengerMock
+                                                           viewController:viewController];
+
+  FlutterTextInputPlugin* plugin = [[FlutterTextInputPlugin alloc] initWithDelegate:delegate];
 
   // Can't run CFRunLoop in default mode because it causes crashes from scheduled
   // sources from other tests.
@@ -1834,6 +2245,51 @@
     CFRunLoopRunInMode((__bridge CFStringRef)runLoopMode, 0, true);
   }
   // At this point the selectors should be dropped; otherwise, OCMReject will throw.
+  return true;
+}
+
+- (bool)testInsertTextWithCollapsedSelectionInsideComposing {
+  id engineMock = flutter::testing::CreateMockFlutterEngine(@"");
+  id binaryMessengerMock = OCMProtocolMock(@protocol(FlutterBinaryMessenger));
+  OCMStub([engineMock binaryMessenger]).andReturn(binaryMessengerMock);
+
+  FlutterViewController* viewController = [[FlutterViewController alloc] initWithEngine:engineMock
+                                                                                nibName:@""
+                                                                                 bundle:nil];
+  FlutterTextInputPluginTestDelegate* delegate =
+      [[FlutterTextInputPluginTestDelegate alloc] initWithBinaryMessenger:binaryMessengerMock
+                                                           viewController:viewController];
+  FlutterTextInputPlugin* plugin = [[FlutterTextInputPlugin alloc] initWithDelegate:delegate];
+
+  NSDictionary* setClientConfig = @{
+    @"viewId" : @(kViewId),
+    @"inputAction" : @"action",
+    @"inputType" : @{@"name" : @"text"},
+  };
+  [plugin handleMethodCall:[FlutterMethodCall methodCallWithMethodName:@"TextInput.setClient"
+                                                             arguments:@[ @(1), setClientConfig ]]
+                    result:^(id result){
+                    }];
+
+  FlutterMethodCall* call = [FlutterMethodCall methodCallWithMethodName:@"TextInput.setEditingState"
+                                                              arguments:@{
+                                                                @"text" : @"今日は家に帰ります",
+                                                                @"selectionBase" : @(0),
+                                                                @"selectionExtent" : @(3),
+                                                                @"composingBase" : @(0),
+                                                                @"composingExtent" : @(9),
+                                                              }];
+  [plugin handleMethodCall:call
+                    result:^(id result){
+                    }];
+
+  [plugin insertText:@"今日は家に帰ります" replacementRange:NSMakeRange(NSNotFound, 0)];
+
+  NSDictionary* editingState = [plugin editingState];
+  EXPECT_STREQ([editingState[@"text"] UTF8String], "今日は家に帰ります");
+  EXPECT_EQ([editingState[@"selectionBase"] intValue], 9);
+  EXPECT_EQ([editingState[@"selectionExtent"] intValue], 9);
+
   return true;
 }
 
@@ -1862,6 +2318,18 @@ TEST(FlutterTextInputPluginTest, TestSetMarkedTextWithSelectionChange) {
 
 TEST(FlutterTextInputPluginTest, TestSetMarkedTextWithReplacementRange) {
   ASSERT_TRUE([[FlutterInputPluginTestObjc alloc] testSetMarkedTextWithReplacementRange]);
+}
+
+TEST(FlutterTextInputPluginTest, TestSetMarkedTextWithSelectedRangeNotFound) {
+  ASSERT_TRUE([[FlutterInputPluginTestObjc alloc] testSetMarkedTextWithSelectedRangeNotFound]);
+}
+
+TEST(FlutterTextInputPluginTest, TestSetMarkedTextWithOutOfBoundsRanges) {
+  ASSERT_TRUE([[FlutterInputPluginTestObjc alloc] testSetMarkedTextWithOutOfBoundsRanges]);
+}
+
+TEST(FlutterTextInputPluginTest, TestSetEditingStateWithOutOfBoundsSelection) {
+  ASSERT_TRUE([[FlutterInputPluginTestObjc alloc] testSetEditingStateWithOutOfBoundsSelection]);
 }
 
 TEST(FlutterTextInputPluginTest, TestComposingRegionRemovedByFramework) {
@@ -1969,10 +2437,14 @@ TEST(FlutterTextInputPluginTest, TestAttributedSubstringOutOfRange) {
                                                                                 nibName:@""
                                                                                  bundle:nil];
 
-  FlutterTextInputPlugin* plugin =
-      [[FlutterTextInputPlugin alloc] initWithViewController:viewController];
+  FlutterTextInputPluginTestDelegate* delegate =
+      [[FlutterTextInputPluginTestDelegate alloc] initWithBinaryMessenger:binaryMessengerMock
+                                                           viewController:viewController];
+
+  FlutterTextInputPlugin* plugin = [[FlutterTextInputPlugin alloc] initWithDelegate:delegate];
 
   NSDictionary* setClientConfig = @{
+    @"viewId" : @(kViewId),
     @"inputAction" : @"action",
     @"enableDeltaModel" : @"true",
     @"inputType" : @{@"name" : @"inputName"},
@@ -2034,11 +2506,12 @@ TEST(FlutterTextInputPluginTest, CanWorkWithFlutterTextField) {
 
     FlutterTextFieldMock* mockTextField =
         [[FlutterTextFieldMock alloc] initWithPlatformNode:&text_platform_node
-                                               fieldEditor:viewController.textInputPlugin];
+                                               fieldEditor:engine.textInputPlugin];
     [viewController.view addSubview:mockTextField];
     [mockTextField startEditing];
 
     NSDictionary* setClientConfig = @{
+      @"viewId" : @(flutter::kFlutterImplicitViewId),
       @"inputAction" : @"action",
       @"inputType" : @{@"name" : @"inputName"},
     };
@@ -2047,7 +2520,7 @@ TEST(FlutterTextInputPluginTest, CanWorkWithFlutterTextField) {
                                           arguments:@[ @(1), setClientConfig ]];
     FlutterResult result = ^(id result) {
     };
-    [viewController.textInputPlugin handleMethodCall:methodCall result:result];
+    [engine.textInputPlugin handleMethodCall:methodCall result:result];
 
     NSDictionary* arguments = @{
       @"text" : @"new text",
@@ -2058,7 +2531,7 @@ TEST(FlutterTextInputPluginTest, CanWorkWithFlutterTextField) {
     };
     methodCall = [FlutterMethodCall methodCallWithMethodName:@"TextInput.setEditingState"
                                                    arguments:arguments];
-    [viewController.textInputPlugin handleMethodCall:methodCall result:result];
+    [engine.textInputPlugin handleMethodCall:methodCall result:result];
     EXPECT_EQ([mockTextField.lastUpdatedString isEqualToString:@"new text"], YES);
     EXPECT_EQ(NSEqualRanges(mockTextField.lastUpdatedSelection, NSMakeRange(1, 1)), YES);
 
@@ -2118,24 +2591,33 @@ TEST(FlutterTextInputPluginTest, IsAddedAndRemovedFromViewHierarchy) {
                                                      defer:NO];
   window.contentView = viewController.view;
 
-  ASSERT_EQ(viewController.textInputPlugin.superview, nil);
-  ASSERT_FALSE(window.firstResponder == viewController.textInputPlugin);
+  ASSERT_EQ(engine.textInputPlugin.superview, nil);
+  ASSERT_FALSE(window.firstResponder == engine.textInputPlugin);
 
-  [viewController.textInputPlugin
+  NSDictionary* setClientConfig = @{
+    @"viewId" : @(flutter::kFlutterImplicitViewId),
+  };
+  [engine.textInputPlugin
+      handleMethodCall:[FlutterMethodCall methodCallWithMethodName:@"TextInput.setClient"
+                                                         arguments:@[ @(1), setClientConfig ]]
+                result:^(id){
+                }];
+
+  [engine.textInputPlugin
       handleMethodCall:[FlutterMethodCall methodCallWithMethodName:@"TextInput.show" arguments:@[]]
                 result:^(id){
                 }];
 
-  ASSERT_EQ(viewController.textInputPlugin.superview, viewController.view);
-  ASSERT_TRUE(window.firstResponder == viewController.textInputPlugin);
+  ASSERT_EQ(engine.textInputPlugin.superview, viewController.view);
+  ASSERT_TRUE(window.firstResponder == engine.textInputPlugin);
 
-  [viewController.textInputPlugin
+  [engine.textInputPlugin
       handleMethodCall:[FlutterMethodCall methodCallWithMethodName:@"TextInput.hide" arguments:@[]]
                 result:^(id){
                 }];
 
-  ASSERT_EQ(viewController.textInputPlugin.superview, nil);
-  ASSERT_FALSE(window.firstResponder == viewController.textInputPlugin);
+  ASSERT_EQ(engine.textInputPlugin.superview, nil);
+  ASSERT_FALSE(window.firstResponder == engine.textInputPlugin);
 }
 
 TEST(FlutterTextInputPluginTest, FirstResponderIsCorrect) {
@@ -2155,16 +2637,25 @@ TEST(FlutterTextInputPluginTest, FirstResponderIsCorrect) {
 
   [window makeFirstResponder:viewController.flutterView];
 
-  [viewController.textInputPlugin
+  NSDictionary* setClientConfig = @{
+    @"viewId" : @(flutter::kFlutterImplicitViewId),
+  };
+  [engine.textInputPlugin
+      handleMethodCall:[FlutterMethodCall methodCallWithMethodName:@"TextInput.setClient"
+                                                         arguments:@[ @(1), setClientConfig ]]
+                result:^(id){
+                }];
+
+  [engine.textInputPlugin
       handleMethodCall:[FlutterMethodCall methodCallWithMethodName:@"TextInput.show" arguments:@[]]
                 result:^(id){
                 }];
 
-  ASSERT_TRUE(window.firstResponder == viewController.textInputPlugin);
+  ASSERT_TRUE(window.firstResponder == engine.textInputPlugin);
 
   ASSERT_FALSE(viewController.flutterView.acceptsFirstResponder);
 
-  [viewController.textInputPlugin
+  [engine.textInputPlugin
       handleMethodCall:[FlutterMethodCall methodCallWithMethodName:@"TextInput.hide" arguments:@[]]
                 result:^(id){
                 }];
@@ -2184,11 +2675,238 @@ TEST(FlutterTextInputPluginTest, HasZeroSizeAndClipsToBounds) {
                                                                                 nibName:@""
                                                                                  bundle:nil];
 
-  FlutterTextInputPlugin* plugin =
-      [[FlutterTextInputPlugin alloc] initWithViewController:viewController];
+  FlutterTextInputPluginTestDelegate* delegate =
+      [[FlutterTextInputPluginTestDelegate alloc] initWithBinaryMessenger:binaryMessengerMock
+                                                           viewController:viewController];
+
+  FlutterTextInputPlugin* plugin = [[FlutterTextInputPlugin alloc] initWithDelegate:delegate];
 
   ASSERT_TRUE(NSIsEmptyRect(plugin.frame));
   ASSERT_TRUE(plugin.clipsToBounds);
+}
+
+TEST(FlutterTextInputPluginTest, WorksWithoutViewId) {
+  id engineMock = flutter::testing::CreateMockFlutterEngine(@"");
+  id binaryMessengerMock = OCMProtocolMock(@protocol(FlutterBinaryMessenger));
+  OCMStub(  // NOLINT(google-objc-avoid-throwing-exception)
+      [engineMock binaryMessenger])
+      .andReturn(binaryMessengerMock);
+
+  FlutterViewController* viewController = [[FlutterViewController alloc] initWithEngine:engineMock
+                                                                                nibName:@""
+                                                                                 bundle:nil];
+
+  FlutterTextInputPluginTestDelegate* delegate =
+      [[FlutterTextInputPluginTestDelegate alloc] initWithBinaryMessenger:binaryMessengerMock
+                                                   implicitViewController:viewController];
+
+  FlutterTextInputPlugin* plugin = [[FlutterTextInputPlugin alloc] initWithDelegate:delegate];
+
+  NSDictionary* setClientConfig = @{
+      // omit viewId
+  };
+  [plugin handleMethodCall:[FlutterMethodCall methodCallWithMethodName:@"TextInput.setClient"
+                                                             arguments:@[ @(1), setClientConfig ]]
+                    result:^(id){
+                    }];
+
+  ASSERT_TRUE(plugin.currentViewController == viewController);
+}
+
+TEST(FlutterTextInputPluginTest, InsertTextWithCollapsedSelectionInsideComposing) {
+  ASSERT_TRUE(
+      [[FlutterInputPluginTestObjc alloc] testInsertTextWithCollapsedSelectionInsideComposing]);
+}
+
+TEST(FlutterTextInputPluginTest, InsertTextHandlesNSAttributedString) {
+  id engineMock = flutter::testing::CreateMockFlutterEngine(@"");
+  id binaryMessengerMock = OCMProtocolMock(@protocol(FlutterBinaryMessenger));
+  OCMStub(  // NOLINT(google-objc-avoid-throwing-exception)
+      [engineMock binaryMessenger])
+      .andReturn(binaryMessengerMock);
+
+  FlutterViewController* viewController = [[FlutterViewController alloc] initWithEngine:engineMock
+                                                                                nibName:@""
+                                                                                 bundle:nil];
+
+  FlutterTextInputPluginTestDelegate* delegate =
+      [[FlutterTextInputPluginTestDelegate alloc] initWithBinaryMessenger:binaryMessengerMock
+                                                           viewController:viewController];
+
+  FlutterTextInputPlugin* plugin = [[FlutterTextInputPlugin alloc] initWithDelegate:delegate];
+
+  NSDictionary* setClientConfig = @{
+    @"viewId" : @(kViewId),
+    @"inputAction" : @"action",
+    @"inputType" : @{@"name" : @"inputName"},
+  };
+  [plugin handleMethodCall:[FlutterMethodCall methodCallWithMethodName:@"TextInput.setClient"
+                                                             arguments:@[ @(1), setClientConfig ]]
+                    result:^(id){
+                    }];
+
+  // Test with NSAttributedString
+  NSAttributedString* attributedString =
+      [[NSAttributedString alloc] initWithString:@"attributed text"];
+  [plugin insertText:attributedString replacementRange:NSMakeRange(NSNotFound, 0)];
+
+  NSDictionary* editingState = [plugin editingState];
+  EXPECT_STREQ([editingState[@"text"] UTF8String], "attributed text");
+  EXPECT_EQ([editingState[@"selectionBase"] intValue], 15);
+  EXPECT_EQ([editingState[@"selectionExtent"] intValue], 15);
+}
+
+TEST(FlutterTextInputPluginTest, InsertTextWithReversedReplacementRange) {
+  id engineMock = flutter::testing::CreateMockFlutterEngine(@"");
+  id binaryMessengerMock = OCMProtocolMock(@protocol(FlutterBinaryMessenger));
+  OCMStub(  // NOLINT(google-objc-avoid-throwing-exception)
+      [engineMock binaryMessenger])
+      .andReturn(binaryMessengerMock);
+
+  FlutterViewController* viewController = [[FlutterViewController alloc] initWithEngine:engineMock
+                                                                                nibName:@""
+                                                                                 bundle:nil];
+
+  FlutterTextInputPluginTestDelegate* delegate =
+      [[FlutterTextInputPluginTestDelegate alloc] initWithBinaryMessenger:binaryMessengerMock
+                                                           viewController:viewController];
+
+  FlutterTextInputPlugin* plugin = [[FlutterTextInputPlugin alloc] initWithDelegate:delegate];
+
+  NSDictionary* setClientConfig = @{
+    @"viewId" : @(kViewId),
+    @"inputAction" : @"action",
+    @"inputType" : @{@"name" : @"inputName"},
+  };
+  [plugin handleMethodCall:[FlutterMethodCall methodCallWithMethodName:@"TextInput.setClient"
+                                                             arguments:@[ @(1), setClientConfig ]]
+                    result:^(id){
+                    }];
+
+  [plugin handleMethodCall:[FlutterMethodCall methodCallWithMethodName:@"TextInput.setEditingState"
+                                                             arguments:@{
+                                                               @"text" : @"12345",
+                                                               @"selectionBase" : @(5),
+                                                               @"selectionExtent" : @(5),
+                                                               @"composingBase" : @(-1),
+                                                               @"composingExtent" : @(-1),
+                                                             }]
+                    result:^(id){
+                    }];
+
+  // A selection made backwards arrives as a range whose length is negative when
+  // read as a signed value. The two characters before the location are the ones
+  // replaced; read unsigned, the range would instead cover the text after it.
+  [plugin insertText:@"X" replacementRange:NSMakeRange(4, static_cast<NSUInteger>(-2))];
+
+  NSDictionary* editingState = [plugin editingState];
+  EXPECT_STREQ([editingState[@"text"] UTF8String], "12X5");
+  EXPECT_EQ([editingState[@"selectionBase"] intValue], 3);
+  EXPECT_EQ([editingState[@"selectionExtent"] intValue], 3);
+}
+
+TEST(FlutterTextInputPluginTest, InsertTextHandlesEmptyAttributedString) {
+  id engineMock = flutter::testing::CreateMockFlutterEngine(@"");
+  id binaryMessengerMock = OCMProtocolMock(@protocol(FlutterBinaryMessenger));
+  OCMStub(  // NOLINT(google-objc-avoid-throwing-exception)
+      [engineMock binaryMessenger])
+      .andReturn(binaryMessengerMock);
+
+  FlutterViewController* viewController = [[FlutterViewController alloc] initWithEngine:engineMock
+                                                                                nibName:@""
+                                                                                 bundle:nil];
+
+  FlutterTextInputPluginTestDelegate* delegate =
+      [[FlutterTextInputPluginTestDelegate alloc] initWithBinaryMessenger:binaryMessengerMock
+                                                           viewController:viewController];
+
+  FlutterTextInputPlugin* plugin = [[FlutterTextInputPlugin alloc] initWithDelegate:delegate];
+
+  NSDictionary* setClientConfig = @{
+    @"viewId" : @(kViewId),
+    @"inputAction" : @"action",
+    @"inputType" : @{@"name" : @"inputName"},
+  };
+  [plugin handleMethodCall:[FlutterMethodCall methodCallWithMethodName:@"TextInput.setClient"
+                                                             arguments:@[ @(1), setClientConfig ]]
+                    result:^(id){
+                    }];
+
+  // Test with empty NSAttributedString
+  NSAttributedString* emptyAttributedString = [[NSAttributedString alloc] initWithString:@""];
+  [plugin insertText:emptyAttributedString replacementRange:NSMakeRange(NSNotFound, 0)];
+
+  NSDictionary* editingState = [plugin editingState];
+  EXPECT_STREQ([editingState[@"text"] UTF8String], "");
+  EXPECT_EQ([editingState[@"selectionBase"] intValue], 0);
+  EXPECT_EQ([editingState[@"selectionExtent"] intValue], 0);
+}
+
+TEST(FlutterTextInputPluginTest, WillUseParentControllerIfCanNotBecomeKey) {
+  id engineMock = flutter::testing::CreateMockFlutterEngine(@"");
+  id binaryMessengerMock = OCMProtocolMock(@protocol(FlutterBinaryMessenger));
+  OCMStub(  // NOLINT(google-objc-avoid-throwing-exception)
+      [engineMock binaryMessenger])
+      .andReturn(binaryMessengerMock);
+
+  [engineMock enableMultiView];
+  [engineMock runWithEntrypoint:nil];
+
+  // Create popupContoller1 first so that its viewId (1) matches kViewId
+  FlutterViewController* popupController1 = [[FlutterViewController alloc] initWithEngine:engineMock
+                                                                                  nibName:nil
+                                                                                   bundle:nil];
+  FlutterViewController* popupController2 = [[FlutterViewController alloc] initWithEngine:engineMock
+                                                                                  nibName:nil
+                                                                                   bundle:nil];
+  FlutterViewController* rootViewController =
+      [[FlutterViewController alloc] initWithEngine:engineMock nibName:nil bundle:nil];
+
+  // Configure window hierarchy
+  // RootWindow (canBecomeKeyWindow=YES)
+  //   PopupWindow1 (canBecomeKeyWindow=NO)
+  //     PopupWindow2 (canBecomeKeyWindow=NO)
+
+  NSWindow* rootWindow = [[NSWindow alloc] initWithContentRect:NSZeroRect
+                                                     styleMask:NSWindowStyleMaskTitled
+                                                       backing:NSBackingStoreBuffered
+                                                         defer:NO];
+  rootWindow.contentViewController = rootViewController;
+
+  NSWindow* popupWindow1 = [[NSWindow alloc] initWithContentRect:NSZeroRect
+                                                       styleMask:NSWindowStyleMaskBorderless
+                                                         backing:NSBackingStoreBuffered
+                                                           defer:NO];
+  popupWindow1.contentViewController = popupController1;
+  [rootWindow addChildWindow:popupWindow1 ordered:NSWindowAbove];
+
+  NSWindow* popupWindow2 = [[NSWindow alloc] initWithContentRect:NSZeroRect
+                                                       styleMask:NSWindowStyleMaskBorderless
+                                                         backing:NSBackingStoreBuffered
+                                                           defer:NO];
+  popupWindow2.contentViewController = popupController2;
+  [popupWindow1 addChildWindow:popupWindow2 ordered:NSWindowAbove];
+
+  // Initialize delegate with PopupWindow2 (can not become key window)
+  FlutterTextInputPluginTestDelegate* delegate =
+      [[FlutterTextInputPluginTestDelegate alloc] initWithBinaryMessenger:binaryMessengerMock
+                                                           viewController:popupController2];
+
+  FlutterTextInputPlugin* plugin = [[FlutterTextInputPlugin alloc] initWithDelegate:delegate];
+
+  NSDictionary* setClientConfig = @{
+    @"viewId" : @(kViewId),
+    @"inputAction" : @"action",
+    @"inputType" : @{@"name" : @"inputName"},
+  };
+  [plugin handleMethodCall:[FlutterMethodCall methodCallWithMethodName:@"TextInput.setClient"
+                                                             arguments:@[ @(1), setClientConfig ]]
+                    result:^(id){
+                    }];
+
+  // Make sure that TextInputPlugin uses the ancestor controller that has
+  // canBecomeKey set to YES.
+  EXPECT_EQ(plugin.currentViewController, rootViewController);
 }
 
 }  // namespace flutter::testing

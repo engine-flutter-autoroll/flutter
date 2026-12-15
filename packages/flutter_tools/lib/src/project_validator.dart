@@ -2,11 +2,17 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+import 'package:process/process.dart';
+
 import 'base/file_system.dart';
 import 'base/logger.dart';
 import 'base/platform.dart';
 import 'cache.dart';
+import 'context/android_context.dart';
+import 'context/tool_context.dart';
+import 'features.dart';
 import 'flutter_manifest.dart';
+import 'git.dart';
 import 'project.dart';
 import 'project_validator_result.dart';
 import 'version.dart';
@@ -32,18 +38,16 @@ abstract class MachineProjectValidator extends ProjectValidator {
 ///
 /// Specific info from different platforms should be written in their own ProjectValidator.
 class VariableDumpMachineProjectValidator extends MachineProjectValidator {
-  VariableDumpMachineProjectValidator({
-    required this.logger,
-    required this.fileSystem,
-    required this.platform,
+  const VariableDumpMachineProjectValidator({
+    required this._featureFlags,
+    required this._toolContext,
   });
 
-  final Logger logger;
-  final FileSystem fileSystem;
-  final Platform platform;
+  final FeatureFlags _featureFlags;
+  final ToolContext _toolContext;
 
   String _toJsonValue(Object? obj) {
-    String value = obj.toString();
+    var value = obj.toString();
     if (obj is String) {
       value = '"$obj"';
     }
@@ -53,8 +57,18 @@ class VariableDumpMachineProjectValidator extends MachineProjectValidator {
 
   @override
   Future<List<ProjectValidatorResult>> start(FlutterProject project) async {
-    final FlutterVersion version = FlutterVersion(flutterRoot: Cache.flutterRoot!, fs: fileSystem);
-    final Map<String, Object?> result = <String, Object?>{
+    final ToolContext(:Cache cache, :FileSystem fs, :Git git, :Logger logger, :Platform platform) =
+        _toolContext;
+    final version = FlutterVersion(
+      cache: cache,
+      flutterRoot: cache.flutterRoot,
+      fs: fs,
+      git: git,
+      isOmitLegacyVersionFileEnabled: () => _featureFlags.isOmitLegacyVersionFileEnabled,
+      logger: logger,
+      platform: platform,
+    );
+    final result = <String, Object?>{
       'FlutterProject.directory': project.directory.absolute.path,
       'FlutterProject.metadataFile': project.metadataFile.absolute.path,
       'FlutterProject.android.exists': project.android.existsSync(),
@@ -86,7 +100,7 @@ class VariableDumpMachineProjectValidator extends MachineProjectValidator {
       'Platform.pathSeparator': platform.pathSeparator,
 
       // Cache
-      'Cache.flutterRoot': Cache.flutterRoot,
+      'Cache.flutterRoot': cache.flutterRoot,
     };
 
     return <ProjectValidatorResult>[
@@ -113,17 +127,27 @@ class VariableDumpMachineProjectValidator extends MachineProjectValidator {
 ///
 /// Specific info from different platforms should be written in their own ProjectValidator.
 class GeneralInfoProjectValidator extends ProjectValidator {
+  const GeneralInfoProjectValidator({
+    required this.androidContext,
+    required this.logger,
+    required this.processManager,
+  });
+
+  final AndroidContext androidContext;
+  final Logger logger;
+  final ProcessManager processManager;
+
   @override
   Future<List<ProjectValidatorResult>> start(FlutterProject project) async {
     final FlutterManifest flutterManifest = project.manifest;
-    final List<ProjectValidatorResult> result = <ProjectValidatorResult>[];
+    final result = <ProjectValidatorResult>[];
     final ProjectValidatorResult appNameValidatorResult = _getAppNameResult(flutterManifest);
     result.add(appNameValidatorResult);
     final String supportedPlatforms = _getSupportedPlatforms(project);
     if (supportedPlatforms.isEmpty) {
       return result;
     }
-    final ProjectValidatorResult supportedPlatformsResult = ProjectValidatorResult(
+    final supportedPlatformsResult = ProjectValidatorResult(
       name: 'Supported Platforms',
       value: supportedPlatforms,
       status: StatusProjectValidator.success,
@@ -136,13 +160,19 @@ class GeneralInfoProjectValidator extends ProjectValidator {
       result.add(_materialDesignResult(flutterManifest));
       result.add(_pluginValidatorResult(flutterManifest));
     }
-    result.add(await project.android.validateJavaAndGradleAgpVersions());
+    result.add(
+      await project.android.validateJavaAndGradleAgpVersions(
+        java: androidContext.java,
+        logger: logger,
+        processManager: processManager,
+      ),
+    );
     return result;
   }
 
   ProjectValidatorResult _getAppNameResult(FlutterManifest flutterManifest) {
     final String appName = flutterManifest.appName;
-    const String name = 'App Name';
+    const name = 'App Name';
     if (appName.isEmpty) {
       return const ProjectValidatorResult(
         name: name,

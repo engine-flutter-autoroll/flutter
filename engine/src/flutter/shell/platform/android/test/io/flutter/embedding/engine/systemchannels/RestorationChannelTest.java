@@ -6,6 +6,7 @@ package io.flutter.embedding.engine.systemchannels;
 
 import static io.flutter.Build.API_LEVELS;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
 import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.eq;
 import static org.mockito.Mockito.mock;
@@ -25,9 +26,7 @@ import org.junit.runner.RunWith;
 import org.mockito.ArgumentCaptor;
 import org.robolectric.annotation.Config;
 
-@Config(
-    manifest = Config.NONE,
-    shadows = {})
+@Config(shadows = {})
 @RunWith(AndroidJUnit4.class)
 @TargetApi(API_LEVELS.API_24)
 public class RestorationChannelTest {
@@ -88,7 +87,7 @@ public class RestorationChannelTest {
     verify(result).success(expected);
 
     restorationChannel.setRestorationData(data);
-    assertEquals(restorationChannel.getRestorationData(), null);
+    assertNull(restorationChannel.getRestorationData());
 
     ArgumentCaptor<MethodChannel.Result> resultCapture =
         ArgumentCaptor.forClass(MethodChannel.Result.class);

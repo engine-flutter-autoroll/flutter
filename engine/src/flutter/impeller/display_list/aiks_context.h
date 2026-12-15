@@ -9,6 +9,7 @@
 
 #include "impeller/entity/contents/content_context.h"
 #include "impeller/renderer/context.h"
+
 #include "impeller/renderer/render_target.h"
 #include "impeller/typographer/typographer_context.h"
 
@@ -34,13 +35,19 @@ class AiksContext {
               std::optional<std::shared_ptr<RenderTargetAllocator>>
                   render_target_allocator = std::nullopt);
 
-  ~AiksContext();
+  virtual ~AiksContext();
 
   bool IsValid() const;
 
   std::shared_ptr<Context> GetContext() const;
 
   ContentContext& GetContentContext() const;
+
+  /// @brief Clear all cached render targets from the content context.
+  virtual void ClearRenderTargetCache() const;
+
+  /// @brief Clear all cached DL image textures from the content context.
+  virtual void ClearCachedTextures() const;
 
  private:
   std::shared_ptr<Context> context_;

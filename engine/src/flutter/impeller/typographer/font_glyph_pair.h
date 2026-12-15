@@ -5,30 +5,59 @@
 #ifndef FLUTTER_IMPELLER_TYPOGRAPHER_FONT_GLYPH_PAIR_H_
 #define FLUTTER_IMPELLER_TYPOGRAPHER_FONT_GLYPH_PAIR_H_
 
+#include <optional>
+#include <variant>
+
 #include "impeller/geometry/color.h"
-#include "impeller/geometry/path.h"
-#include "impeller/geometry/point.h"
+#include "impeller/geometry/rational.h"
+#include "impeller/geometry/scalar.h"
+#include "impeller/geometry/stroke_parameters.h"
 #include "impeller/typographer/font.h"
 #include "impeller/typographer/glyph.h"
 
 namespace impeller {
 
 struct GlyphProperties {
-  Color color = Color::Black();
-  Scalar stroke_width = 0.0;
-  Cap stroke_cap = Cap::kButt;
-  Join stroke_join = Join::kMiter;
-  Scalar stroke_miter = 4.0;
-  bool stroke = false;
+  enum class Tone {
+    kDark,
+    kLight,
+  };
+
+  using ToneOrColor = std::variant<Tone, Color>;
+  static constexpr ToneOrColor kDarkTone{Tone::kDark};
+  static constexpr ToneOrColor kLightTone{Tone::kLight};
+
+  // The tone or color of the glyph. Defaults to Tone::kDark.
+  //
+  // For alpha-channel-only glyphs, this stores a Tone (kDark or kLight). Use
+  // `ComputeTone` to determine the tone from a color.
+  //
+  // For glyphs with a built-in color, this stores the specific Color.
+  ToneOrColor tone_or_color;
+  std::optional<StrokeParameters> stroke;
+
+  // Computes a Tone from a color. Use to set `tone_or_color` for an alpha-only
+  // Glyph.
+  //
+  // kLight is only used for macOS, where Apple's CoreText renders dark and
+  // light text differently, requiring different glyphs for each. On other
+  // platforms, this always returns kDark.
+  static Tone ComputeTone(const Color& c) {
+#if FML_OS_MACOSX && !FML_OS_IOS
+    // Uses BT.709 luma coefficients
+    // (https://en.wikipedia.org/wiki/Rec._709#Luma_coefficients) to determine
+    // whether a color is light or dark.
+    Scalar luma = c.red * 0.2126f + c.green * 0.7152f + c.blue * 0.0722f;
+    return (luma > 0.5f) ? Tone::kLight : Tone::kDark;
+#else
+    return Tone::kDark;
+#endif
+  }
 
   struct Equal {
-    constexpr bool operator()(const impeller::GlyphProperties& lhs,
-                              const impeller::GlyphProperties& rhs) const {
-      return lhs.color.ToARGB() == rhs.color.ToARGB() &&
-             lhs.stroke == rhs.stroke && lhs.stroke_cap == rhs.stroke_cap &&
-             lhs.stroke_join == rhs.stroke_join &&
-             lhs.stroke_miter == rhs.stroke_miter &&
-             lhs.stroke_width == rhs.stroke_width;
+    inline bool operator()(const impeller::GlyphProperties& lhs,
+                           const impeller::GlyphProperties& rhs) const {
+      return lhs.tone_or_color == rhs.tone_or_color && lhs.stroke == rhs.stroke;
     }
   };
 };
@@ -39,19 +68,48 @@ struct GlyphProperties {
 ///
 struct ScaledFont {
   Font font;
-  Scalar scale;
+  Rational scale;
 
   template <typename H>
   friend H AbslHashValue(H h, const ScaledFont& sf) {
-    return H::combine(std::move(h), sf.font.GetHash(), sf.scale);
+    return H::combine(std::move(h), sf.font.GetHash(), sf.scale.GetHash());
   }
 
   struct Equal {
-    constexpr bool operator()(const impeller::ScaledFont& lhs,
-                              const impeller::ScaledFont& rhs) const {
+    inline bool operator()(const impeller::ScaledFont& lhs,
+                           const impeller::ScaledFont& rhs) const {
       return lhs.font.IsEqual(rhs.font) && lhs.scale == rhs.scale;
     }
   };
+};
+
+/// All possible positions for a subpixel alignment.
+/// The name is in the format kSubpixelXY where X and Y are numerators to 1/4
+/// fractions in their respective directions.
+enum SubpixelPosition : uint8_t {
+  // Subpixel at {0, 0}.
+  kSubpixel00 = 0x0,
+  // Subpixel at {0.25, 0}.
+  kSubpixel10 = 0x1,
+  // Subpixel at {0.5, 0}.
+  kSubpixel20 = 0x2,
+  // Subpixel at {0.75, 0}.
+  kSubpixel30 = 0x3,
+  // Subpixel at {0, 0.25}.
+  kSubpixel01 = kSubpixel10 << 2,
+  // Subpixel at {0, 0.5}.
+  kSubpixel02 = kSubpixel20 << 2,
+  // Subpixel at {0, 0.75}.
+  kSubpixel03 = kSubpixel30 << 2,
+  kSubpixel11 = kSubpixel10 | kSubpixel01,
+  kSubpixel12 = kSubpixel10 | kSubpixel02,
+  kSubpixel13 = kSubpixel10 | kSubpixel03,
+  kSubpixel21 = kSubpixel20 | kSubpixel01,
+  kSubpixel22 = kSubpixel20 | kSubpixel02,
+  kSubpixel23 = kSubpixel20 | kSubpixel03,
+  kSubpixel31 = kSubpixel30 | kSubpixel01,
+  kSubpixel32 = kSubpixel30 | kSubpixel02,
+  kSubpixel33 = kSubpixel30 | kSubpixel03,
 };
 
 //------------------------------------------------------------------------------
@@ -59,27 +117,47 @@ struct ScaledFont {
 ///
 struct SubpixelGlyph {
   Glyph glyph;
-  Point subpixel_offset;
-  std::optional<GlyphProperties> properties;
+  SubpixelPosition subpixel_offset;
+  GlyphProperties properties;
 
   SubpixelGlyph(Glyph p_glyph,
-                Point p_subpixel_offset,
-                std::optional<GlyphProperties> p_properties)
+                SubpixelPosition p_subpixel_offset,
+                GlyphProperties p_properties)
       : glyph(p_glyph),
         subpixel_offset(p_subpixel_offset),
         properties(p_properties) {}
 
   template <typename H>
   friend H AbslHashValue(H h, const SubpixelGlyph& sg) {
-    if (!sg.properties.has_value()) {
-      return H::combine(std::move(h), sg.glyph.index, sg.subpixel_offset.x,
-                        sg.subpixel_offset.y);
+    // Evaluated per glyph every frame. Pack always-present fields into one word
+    // to avoid a 64-bit mix per field (costly on 32-bit ARM), and only mix
+    // uncommon optional fields when set. Combine |key| last so the presence
+    // bits keep the hash expansion suffix-free.
+    static_assert(sizeof(sg.glyph.index) == 2);
+    static_assert(sizeof(sg.subpixel_offset) == 1);
+    static_assert(sizeof(GlyphProperties::Tone) <= 4);
+    static_assert(std::variant_size_v<GlyphProperties::ToneOrColor> == 2);
+
+    const auto* tone =
+        std::get_if<GlyphProperties::Tone>(&sg.properties.tone_or_color);
+    const bool has_color = tone == nullptr;
+    const bool has_stroke = sg.properties.stroke.has_value();
+    uint64_t key = static_cast<uint64_t>(sg.glyph.index) |
+                   (static_cast<uint64_t>(sg.subpixel_offset) << 16) |
+                   (static_cast<uint64_t>(has_color) << 24) |
+                   (static_cast<uint64_t>(has_stroke) << 25);
+    if (tone != nullptr) {
+      key |= static_cast<uint64_t>(*tone) << 32;
+    } else if (const auto* color =
+                   std::get_if<Color>(&sg.properties.tone_or_color)) {
+      h = H::combine(std::move(h), *color);
     }
-    return H::combine(std::move(h), sg.glyph.index, sg.subpixel_offset.x,
-                      sg.subpixel_offset.y, sg.properties->color.ToARGB(),
-                      sg.properties->stroke, sg.properties->stroke_cap,
-                      sg.properties->stroke_join, sg.properties->stroke_miter,
-                      sg.properties->stroke_width);
+    if (has_stroke) {
+      const StrokeParameters& stroke = sg.properties.stroke.value();
+      h = H::combine(std::move(h), stroke.cap, stroke.join, stroke.miter_limit,
+                     stroke.width);
+    }
+    return H::combine(std::move(h), key);
   }
 
   struct Equal {
@@ -88,17 +166,10 @@ struct SubpixelGlyph {
       // Check simple non-optionals first.
       if (lhs.glyph.index != rhs.glyph.index ||
           lhs.glyph.type != rhs.glyph.type ||
-          lhs.subpixel_offset != rhs.subpixel_offset ||
-          // Mixmatch properties.
-          lhs.properties.has_value() != rhs.properties.has_value()) {
+          lhs.subpixel_offset != rhs.subpixel_offset) {
         return false;
       }
-      if (lhs.properties.has_value()) {
-        // Both have properties.
-        return GlyphProperties::Equal{}(lhs.properties.value(),
-                                        rhs.properties.value());
-      }
-      return true;
+      return GlyphProperties::Equal{}(lhs.properties, rhs.properties);
     }
   };
 };

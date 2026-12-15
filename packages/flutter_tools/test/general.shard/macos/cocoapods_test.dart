@@ -2,42 +2,54 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+import 'dart:ffi' show Abi;
+
 import 'package:file/file.dart';
 import 'package:file/memory.dart';
+import 'package:flutter_tools/src/base/config.dart';
 import 'package:flutter_tools/src/base/logger.dart';
 import 'package:flutter_tools/src/base/platform.dart';
+import 'package:flutter_tools/src/base/process.dart';
 import 'package:flutter_tools/src/base/version.dart';
 import 'package:flutter_tools/src/build_info.dart';
 import 'package:flutter_tools/src/cache.dart';
-import 'package:flutter_tools/src/dart/pub.dart';
+import 'package:flutter_tools/src/convert.dart';
 import 'package:flutter_tools/src/features.dart';
 import 'package:flutter_tools/src/flutter_plugins.dart';
 import 'package:flutter_tools/src/ios/xcodeproj.dart';
+import 'package:flutter_tools/src/isolated/mustache_template.dart';
 import 'package:flutter_tools/src/macos/cocoapods.dart';
 import 'package:flutter_tools/src/project.dart';
 import 'package:test/fake.dart';
 import 'package:unified_analytics/unified_analytics.dart';
 
 import '../../src/common.dart';
-import '../../src/context.dart';
 import '../../src/fake_process_manager.dart';
-import '../../src/fake_pub_deps.dart';
 import '../../src/fakes.dart';
+import '../../src/package_config.dart';
 
 enum _StdioStream { stdout, stderr }
 
 void main() {
+  const kWhichSysctlCommand = FakeCommand(command: <String>['which', 'sysctl']);
+
+  // x64 host.
+  const kx64CheckCommand = FakeCommand(
+    command: <String>['sysctl', 'hw.optional.arm64'],
+    exitCode: 1,
+  );
+
+  // ARM host.
+  const kARMCheckCommand = FakeCommand(
+    command: <String>['sysctl', 'hw.optional.arm64'],
+    stdout: 'hw.optional.arm64: 1',
+  );
+
   late MemoryFileSystem fileSystem;
   late FakeProcessManager fakeProcessManager;
   late CocoaPods cocoaPodsUnderTest;
   late BufferLogger logger;
   late FakeAnalytics fakeAnalytics;
-
-  // TODO(matanlurey): Remove after `explicit-package-dependencies` is enabled by default.
-  // See https://github.com/flutter/flutter/issues/160257 for details.
-  FeatureFlags enableExplicitPackageDependencies() {
-    return TestFeatureFlags(isExplicitPackageDependenciesEnabled: true);
-  }
 
   void pretendPodVersionFails() {
     fakeProcessManager.addCommand(
@@ -57,18 +69,35 @@ void main() {
         .createSync(recursive: true);
   }
 
-  FlutterProject setupProjectUnderTest() {
-    // This needs to be run within testWithoutContext and not setUp since FlutterProject uses context.
-    final FlutterProject projectUnderTest = FlutterProject.fromDirectory(
-      fileSystem.directory('project'),
-    );
+  FlutterProject setupProjectUnderTest({
+    FeatureFlags? featureFlags,
+    XcodeProjectInterpreter? xcodeProjectInterpreter,
+  }) {
+    fileSystem.directory('project').childFile('pubspec.yaml')
+      ..createSync(recursive: true)
+      ..writeAsStringSync('''
+name: my_app
+environment:
+  sdk: '^3.5.0'
+''');
+
+    final FlutterProject projectUnderTest = FlutterProjectFactory(
+      config: Config.test(),
+      featureFlags: featureFlags ?? TestFeatureFlags(),
+      fileSystem: fileSystem,
+      logger: logger,
+      plistParser: FakePlistParser(),
+      xcode: FakeXcode(),
+      xcodeProjectInterpreter: xcodeProjectInterpreter ?? FakeXcodeProjectInterpreter(),
+    ).fromDirectory(fileSystem.directory('project'));
+    writePackageConfigFiles(directory: projectUnderTest.directory, mainLibName: 'my_app');
     projectUnderTest.ios.xcodeProject.createSync(recursive: true);
     projectUnderTest.macos.xcodeProject.createSync(recursive: true);
     return projectUnderTest;
   }
 
   setUp(() async {
-    Cache.flutterRoot = 'flutter';
+    const flutterRoot = 'flutter';
     fileSystem = MemoryFileSystem.test();
     fakeProcessManager = FakeProcessManager.empty();
     logger = BufferLogger.test();
@@ -77,40 +106,31 @@ void main() {
       fakeFlutterVersion: FakeFlutterVersion(),
     );
     cocoaPodsUnderTest = CocoaPods(
-      fileSystem: fileSystem,
-      processManager: fakeProcessManager,
-      logger: logger,
-      platform: FakePlatform(operatingSystem: 'macos'),
-      xcodeProjectInterpreter: FakeXcodeProjectInterpreter(),
       analytics: fakeAnalytics,
+      toolContext: FakeToolContext(
+        cache: Cache.test(processManager: FakeProcessManager.any(), flutterRoot: flutterRoot),
+        fs: fileSystem,
+        logger: logger,
+        platform: FakePlatform(operatingSystem: 'macos'),
+        processManager: fakeProcessManager,
+      ),
+      xcodeProjectInterpreter: FakeXcodeProjectInterpreter(),
     );
     fileSystem.file(
         fileSystem.path.join(
-          Cache.flutterRoot!,
+          flutterRoot,
           'packages',
           'flutter_tools',
           'templates',
           'cocoapods',
-          'Podfile-ios-objc',
+          'Podfile-ios',
         ),
       )
       ..createSync(recursive: true)
-      ..writeAsStringSync('Objective-C iOS podfile template');
+      ..writeAsStringSync('iOS podfile template');
     fileSystem.file(
         fileSystem.path.join(
-          Cache.flutterRoot!,
-          'packages',
-          'flutter_tools',
-          'templates',
-          'cocoapods',
-          'Podfile-ios-swift',
-        ),
-      )
-      ..createSync(recursive: true)
-      ..writeAsStringSync('Swift iOS podfile template');
-    fileSystem.file(
-        fileSystem.path.join(
-          Cache.flutterRoot!,
+          flutterRoot,
           'packages',
           'flutter_tools',
           'templates',
@@ -144,18 +164,18 @@ void main() {
   }
 
   group('Evaluate installation', () {
-    testWithoutContext('detects not installed, if pod exec does not exist', () async {
+    test('detects not installed, if pod exec does not exist', () async {
       pretendPodIsNotInstalled();
       expect(await cocoaPodsUnderTest.evaluateCocoaPodsInstallation, CocoaPodsStatus.notInstalled);
     });
 
-    testWithoutContext('detects not installed, if pod is installed but version fails', () async {
+    test('detects not installed, if pod is installed but version fails', () async {
       pretendPodIsInstalled();
       pretendPodVersionFails();
       expect(await cocoaPodsUnderTest.evaluateCocoaPodsInstallation, CocoaPodsStatus.brokenInstall);
     });
 
-    testWithoutContext('detects installed', () async {
+    test('detects installed', () async {
       pretendPodIsInstalled();
       pretendPodVersionIs('0.0.1');
       expect(
@@ -164,7 +184,7 @@ void main() {
       );
     });
 
-    testWithoutContext('detects unknown version', () async {
+    test('detects unknown version', () async {
       pretendPodIsInstalled();
       pretendPodVersionIs('Plugin loaded.\n1.5.3');
       expect(
@@ -173,7 +193,7 @@ void main() {
       );
     });
 
-    testWithoutContext('detects below minimum version', () async {
+    test('detects below minimum version', () async {
       pretendPodIsInstalled();
       pretendPodVersionIs('1.9.0');
       expect(
@@ -182,7 +202,7 @@ void main() {
       );
     });
 
-    testWithoutContext('detects below recommended version', () async {
+    test('detects below recommended version', () async {
       pretendPodIsInstalled();
       pretendPodVersionIs('1.12.5');
       expect(
@@ -191,13 +211,13 @@ void main() {
       );
     });
 
-    testWithoutContext('detects at recommended version', () async {
+    test('detects at recommended version', () async {
       pretendPodIsInstalled();
       pretendPodVersionIs('1.16.2');
       expect(await cocoaPodsUnderTest.evaluateCocoaPodsInstallation, CocoaPodsStatus.recommended);
     });
 
-    testWithoutContext('detects above recommended version', () async {
+    test('detects above recommended version', () async {
       pretendPodIsInstalled();
       pretendPodVersionIs('1.16.3');
       expect(await cocoaPodsUnderTest.evaluateCocoaPodsInstallation, CocoaPodsStatus.recommended);
@@ -205,36 +225,15 @@ void main() {
   });
 
   group('Setup Podfile', () {
-    testUsingContext('creates objective-c Podfile when not present', () async {
+    test('creates iOS Podfile when not present', () async {
       final FlutterProject projectUnderTest = setupProjectUnderTest();
+      projectUnderTest.ios.xcodeProject.createSync(recursive: true);
       await cocoaPodsUnderTest.setupPodfile(projectUnderTest.ios);
 
-      expect(projectUnderTest.ios.podfile.readAsStringSync(), 'Objective-C iOS podfile template');
+      expect(projectUnderTest.ios.podfile.readAsStringSync(), 'iOS podfile template');
     });
 
-    testUsingContext('creates swift Podfile if swift', () async {
-      final FlutterProject projectUnderTest = setupProjectUnderTest();
-      final FakeXcodeProjectInterpreter fakeXcodeProjectInterpreter = FakeXcodeProjectInterpreter(
-        buildSettings: <String, String>{'SWIFT_VERSION': '5.0'},
-      );
-      final CocoaPods cocoaPodsUnderTest = CocoaPods(
-        fileSystem: fileSystem,
-        processManager: fakeProcessManager,
-        logger: logger,
-        platform: FakePlatform(operatingSystem: 'macos'),
-        xcodeProjectInterpreter: fakeXcodeProjectInterpreter,
-        analytics: fakeAnalytics,
-      );
-
-      final FlutterProject project = FlutterProject.fromDirectoryTest(
-        fileSystem.directory('project'),
-      );
-      await cocoaPodsUnderTest.setupPodfile(project.ios);
-
-      expect(projectUnderTest.ios.podfile.readAsStringSync(), 'Swift iOS podfile template');
-    });
-
-    testUsingContext('creates macOS Podfile when not present', () async {
+    test('creates macOS Podfile when not present', () async {
       final FlutterProject projectUnderTest = setupProjectUnderTest();
       projectUnderTest.macos.xcodeProject.createSync(recursive: true);
       await cocoaPodsUnderTest.setupPodfile(projectUnderTest.macos);
@@ -242,7 +241,7 @@ void main() {
       expect(projectUnderTest.macos.podfile.readAsStringSync(), 'macOS podfile template');
     });
 
-    testUsingContext('does not recreate Podfile when already present', () async {
+    test('does not recreate Podfile when already present', () async {
       final FlutterProject projectUnderTest = setupProjectUnderTest();
       projectUnderTest.ios.podfile
         ..createSync()
@@ -256,15 +255,18 @@ void main() {
       expect(projectUnderTest.ios.podfile.readAsStringSync(), 'Existing Podfile');
     });
 
-    testUsingContext('does not create Podfile when we cannot interpret Xcode projects', () async {
+    test('does not create Podfile when we cannot interpret Xcode projects', () async {
       final FlutterProject projectUnderTest = setupProjectUnderTest();
-      final CocoaPods cocoaPodsUnderTest = CocoaPods(
-        fileSystem: fileSystem,
-        processManager: fakeProcessManager,
-        logger: logger,
-        platform: FakePlatform(operatingSystem: 'macos'),
-        xcodeProjectInterpreter: FakeXcodeProjectInterpreter(isInstalled: false),
+      final cocoaPodsUnderTest = CocoaPods(
         analytics: fakeAnalytics,
+        toolContext: FakeToolContext(
+          cache: Cache.test(processManager: FakeProcessManager.any(), flutterRoot: 'flutter'),
+          fs: fileSystem,
+          logger: logger,
+          platform: FakePlatform(operatingSystem: 'macos'),
+          processManager: fakeProcessManager,
+        ),
+        xcodeProjectInterpreter: FakeXcodeProjectInterpreter(isInstalled: false),
       );
 
       final FlutterProject project = FlutterProject.fromDirectoryTest(
@@ -275,7 +277,7 @@ void main() {
       expect(projectUnderTest.ios.podfile.existsSync(), false);
     });
 
-    testUsingContext('includes Pod config in xcconfig files, if not present', () async {
+    test('includes Pod config in xcconfig files, if not present', () async {
       final FlutterProject projectUnderTest = setupProjectUnderTest();
       projectUnderTest.ios.podfile
         ..createSync()
@@ -298,8 +300,9 @@ void main() {
         contains('#include? "Pods/Target Support Files/Pods-Runner/Pods-Runner.debug.xcconfig"\n'),
       );
       expect(debugContents, contains('Existing debug config'));
-      final String releaseContents =
-          projectUnderTest.ios.xcodeConfigFor('Release').readAsStringSync();
+      final String releaseContents = projectUnderTest.ios
+          .xcodeConfigFor('Release')
+          .readAsStringSync();
       expect(
         releaseContents,
         contains(
@@ -309,7 +312,7 @@ void main() {
       expect(releaseContents, contains('Existing release config'));
     });
 
-    testUsingContext(
+    test(
       'does not include Pod config in xcconfig files, if legacy non-option include present',
       () async {
         final FlutterProject projectUnderTest = setupProjectUnderTest();
@@ -317,12 +320,12 @@ void main() {
           ..createSync()
           ..writeAsStringSync('Existing Podfile');
 
-        const String legacyDebugInclude =
+        const legacyDebugInclude =
             '#include "Pods/Target Support Files/Pods-Runner/Pods-Runner.debug.xcconfig';
         projectUnderTest.ios.xcodeConfigFor('Debug')
           ..createSync(recursive: true)
           ..writeAsStringSync(legacyDebugInclude);
-        const String legacyReleaseInclude =
+        const legacyReleaseInclude =
             '#include "Pods/Target Support Files/Pods-Runner/Pods-Runner.release.xcconfig';
         projectUnderTest.ios.xcodeConfigFor('Release')
           ..createSync(recursive: true)
@@ -333,111 +336,108 @@ void main() {
         );
         await cocoaPodsUnderTest.setupPodfile(project.ios);
 
-        final String debugContents =
-            projectUnderTest.ios.xcodeConfigFor('Debug').readAsStringSync();
+        final String debugContents = projectUnderTest.ios
+            .xcodeConfigFor('Debug')
+            .readAsStringSync();
         // Redundant contains check, but this documents what we're testing--that the optional
         // #include? doesn't get written in addition to the previous style #include.
         expect(debugContents, isNot(contains('#include?')));
         expect(debugContents, equals(legacyDebugInclude));
-        final String releaseContents =
-            projectUnderTest.ios.xcodeConfigFor('Release').readAsStringSync();
+        final String releaseContents = projectUnderTest.ios
+            .xcodeConfigFor('Release')
+            .readAsStringSync();
         expect(releaseContents, isNot(contains('#include?')));
         expect(releaseContents, equals(legacyReleaseInclude));
       },
     );
 
-    testUsingContext(
-      'does not include Pod config in xcconfig files, if flavor include present',
-      () async {
-        final FlutterProject projectUnderTest = setupProjectUnderTest();
-        projectUnderTest.ios.podfile
-          ..createSync()
-          ..writeAsStringSync('Existing Podfile');
+    test('does not include Pod config in xcconfig files, if flavor include present', () async {
+      final FlutterProject projectUnderTest = setupProjectUnderTest();
+      projectUnderTest.ios.podfile
+        ..createSync()
+        ..writeAsStringSync('Existing Podfile');
 
-        const String flavorDebugInclude =
-            '#include? "Pods/Target Support Files/Pods-Free App/Pods-Free App.debug free.xcconfig"';
-        projectUnderTest.ios.xcodeConfigFor('Debug')
-          ..createSync(recursive: true)
-          ..writeAsStringSync(flavorDebugInclude);
-        const String flavorReleaseInclude =
-            '#include? "Pods/Target Support Files/Pods-Free App/Pods-Free App.release free.xcconfig"';
-        projectUnderTest.ios.xcodeConfigFor('Release')
-          ..createSync(recursive: true)
-          ..writeAsStringSync(flavorReleaseInclude);
+      const flavorDebugInclude =
+          '#include? "Pods/Target Support Files/Pods-Free App/Pods-Free App.debug free.xcconfig"';
+      projectUnderTest.ios.xcodeConfigFor('Debug')
+        ..createSync(recursive: true)
+        ..writeAsStringSync(flavorDebugInclude);
+      const flavorReleaseInclude =
+          '#include? "Pods/Target Support Files/Pods-Free App/Pods-Free App.release free.xcconfig"';
+      projectUnderTest.ios.xcodeConfigFor('Release')
+        ..createSync(recursive: true)
+        ..writeAsStringSync(flavorReleaseInclude);
 
-        final FlutterProject project = FlutterProject.fromDirectoryTest(
-          fileSystem.directory('project'),
-        );
-        await cocoaPodsUnderTest.setupPodfile(project.ios);
+      final FlutterProject project = FlutterProject.fromDirectoryTest(
+        fileSystem.directory('project'),
+      );
+      await cocoaPodsUnderTest.setupPodfile(project.ios);
 
-        final String debugContents =
-            projectUnderTest.ios.xcodeConfigFor('Debug').readAsStringSync();
-        // Redundant contains check, but this documents what we're testing--that the optional
-        // #include? doesn't get written in addition to the previous style #include.
-        expect(debugContents, isNot(contains('Pods-Runner/Pods-Runner.debug')));
-        expect(debugContents, equals(flavorDebugInclude));
-        final String releaseContents =
-            projectUnderTest.ios.xcodeConfigFor('Release').readAsStringSync();
-        expect(releaseContents, isNot(contains('Pods-Runner/Pods-Runner.release')));
-        expect(releaseContents, equals(flavorReleaseInclude));
-      },
-    );
+      final String debugContents = projectUnderTest.ios.xcodeConfigFor('Debug').readAsStringSync();
+      // Redundant contains check, but this documents what we're testing--that the optional
+      // #include? doesn't get written in addition to the previous style #include.
+      expect(debugContents, isNot(contains('Pods-Runner/Pods-Runner.debug')));
+      expect(debugContents, equals(flavorDebugInclude));
+      final String releaseContents = projectUnderTest.ios
+          .xcodeConfigFor('Release')
+          .readAsStringSync();
+      expect(releaseContents, isNot(contains('Pods-Runner/Pods-Runner.release')));
+      expect(releaseContents, equals(flavorReleaseInclude));
+    });
   });
 
   group('Update xcconfig', () {
-    testUsingContext(
-      'includes Pod config in xcconfig files, if the user manually added Pod dependencies without using Flutter plugins',
-      () async {
-        final FlutterProject projectUnderTest = setupProjectUnderTest();
-        final File packageConfigFile = fileSystem.file(
-          fileSystem.path.join('project', '.dart_tool', 'package_config.json'),
-        );
-        packageConfigFile.createSync(recursive: true);
-        packageConfigFile.writeAsStringSync('{"configVersion":2,"packages":[]}');
-        projectUnderTest.ios.podfile
-          ..createSync()
-          ..writeAsStringSync('Custom Podfile');
-        projectUnderTest.ios.podfileLock
-          ..createSync()
-          ..writeAsStringSync('Podfile.lock from user executed `pod install`');
-        projectUnderTest.ios.xcodeConfigFor('Debug')
-          ..createSync(recursive: true)
-          ..writeAsStringSync('Existing debug config');
-        projectUnderTest.ios.xcodeConfigFor('Release')
-          ..createSync(recursive: true)
-          ..writeAsStringSync('Existing release config');
+    test('includes Pod config in xcconfig files, if the user manually added Pod dependencies without using Flutter plugins', () async {
+      final FlutterProject projectUnderTest = setupProjectUnderTest();
+      projectUnderTest.ios.podfile
+        ..createSync()
+        ..writeAsStringSync('Custom Podfile');
+      projectUnderTest.ios.podfileLock
+        ..createSync()
+        ..writeAsStringSync('Podfile.lock from user executed `pod install`');
+      projectUnderTest.ios.xcodeConfigFor('Debug')
+        ..createSync(recursive: true)
+        ..writeAsStringSync('Existing debug config');
+      projectUnderTest.ios.xcodeConfigFor('Release')
+        ..createSync(recursive: true)
+        ..writeAsStringSync('Existing release config');
 
-        final FlutterProject project = FlutterProject.fromDirectoryTest(
-          fileSystem.directory('project'),
-        );
-        await injectPlugins(project, iosPlatform: true);
+      final FlutterProject project = FlutterProject.fromDirectoryTest(
+        fileSystem.directory('project'),
+      );
+      await injectPlugins(
+        project,
+        analytics: fakeAnalytics,
+        cocoaPods: cocoaPodsUnderTest,
+        featureFlags: TestFeatureFlags(),
+        releaseMode: false,
+        templateRenderer: const MustacheTemplateRenderer(),
+        toolContext: FakeToolContext(
+          config: Config.test(),
+          fs: fileSystem,
+          logger: logger,
+          processUtils: ProcessUtils(processManager: fakeProcessManager, logger: logger),
+        ),
+        iosPlatform: true,
+      );
 
-        final String debugContents =
-            projectUnderTest.ios.xcodeConfigFor('Debug').readAsStringSync();
-        expect(
-          debugContents,
-          contains(
-            '#include? "Pods/Target Support Files/Pods-Runner/Pods-Runner.debug.xcconfig"\n',
-          ),
-        );
-        expect(debugContents, contains('Existing debug config'));
-        final String releaseContents =
-            projectUnderTest.ios.xcodeConfigFor('Release').readAsStringSync();
-        expect(
-          releaseContents,
-          contains(
-            '#include? "Pods/Target Support Files/Pods-Runner/Pods-Runner.release.xcconfig"\n',
-          ),
-        );
-        expect(releaseContents, contains('Existing release config'));
-      },
-      overrides: <Type, Generator>{
-        FileSystem: () => fileSystem,
-        ProcessManager: () => FakeProcessManager.any(),
-        FeatureFlags: enableExplicitPackageDependencies,
-        Pub: FakePubWithPrimedDeps.new,
-      },
-    );
+      final String debugContents = projectUnderTest.ios.xcodeConfigFor('Debug').readAsStringSync();
+      expect(
+        debugContents,
+        contains('#include? "Pods/Target Support Files/Pods-Runner/Pods-Runner.debug.xcconfig"\n'),
+      );
+      expect(debugContents, contains('Existing debug config'));
+      final String releaseContents = projectUnderTest.ios
+          .xcodeConfigFor('Release')
+          .readAsStringSync();
+      expect(
+        releaseContents,
+        contains(
+          '#include? "Pods/Target Support Files/Pods-Runner/Pods-Runner.release.xcconfig"\n',
+        ),
+      );
+      expect(releaseContents, contains('Existing release config'));
+    });
   });
 
   group('Process pods', () {
@@ -445,7 +445,7 @@ void main() {
       podsIsInHomeDir();
     });
 
-    testUsingContext('throwsToolExit if CocoaPods is not installed', () async {
+    test('throwsToolExit if CocoaPods is not installed', () async {
       final FlutterProject projectUnderTest = setupProjectUnderTest();
       pretendPodIsNotInstalled();
       projectUnderTest.ios.podfile.createSync();
@@ -460,7 +460,7 @@ void main() {
       expect(fakeProcessManager, hasNoRemainingExpectations);
     });
 
-    testUsingContext('throwsToolExit if CocoaPods install is broken', () async {
+    test('throwsToolExit if CocoaPods install is broken', () async {
       final FlutterProject projectUnderTest = setupProjectUnderTest();
       pretendPodIsBroken();
       projectUnderTest.ios.podfile.createSync();
@@ -475,7 +475,7 @@ void main() {
       expect(fakeProcessManager, hasNoRemainingExpectations);
     });
 
-    testUsingContext('exits if Podfile creates the Flutter engine symlink', () async {
+    test('exits if Podfile creates the Flutter engine symlink', () async {
       final FlutterProject projectUnderTest = setupProjectUnderTest();
       fileSystem.file(fileSystem.path.join('project', 'ios', 'Podfile'))
         ..createSync()
@@ -494,7 +494,7 @@ void main() {
       expect(fakeProcessManager, hasNoRemainingExpectations);
     });
 
-    testUsingContext('exits if iOS Podfile parses .flutter-plugins', () async {
+    test('exits if iOS Podfile parses .flutter-plugins', () async {
       final FlutterProject projectUnderTest = setupProjectUnderTest();
       fileSystem.file(fileSystem.path.join('project', 'ios', 'Podfile'))
         ..createSync()
@@ -510,7 +510,7 @@ void main() {
       expect(fakeProcessManager, hasNoRemainingExpectations);
     });
 
-    testUsingContext('prints warning if macOS Podfile parses .flutter-plugins', () async {
+    test('prints warning if macOS Podfile parses .flutter-plugins', () async {
       final FlutterProject projectUnderTest = setupProjectUnderTest();
       pretendPodIsInstalled();
       pretendPodVersionIs('100.0.0');
@@ -536,7 +536,7 @@ void main() {
       expect(fakeProcessManager, hasNoRemainingExpectations);
     });
 
-    testUsingContext('throws, if Podfile is missing.', () async {
+    test('throws, if Podfile is missing.', () async {
       final FlutterProject projectUnderTest = setupProjectUnderTest();
       await expectLater(
         cocoaPodsUnderTest.processPods(
@@ -548,24 +548,20 @@ void main() {
       expect(fakeProcessManager, hasNoRemainingExpectations);
     });
 
-    testUsingContext(
-      "doesn't throw, if using Swift Package Manager and Podfile is missing.",
-      () async {
-        final FlutterProject projectUnderTest = setupProjectUnderTest();
-        final bool didInstall = await cocoaPodsUnderTest.processPods(
-          xcodeProject: projectUnderTest.ios,
-          buildMode: BuildMode.debug,
-        );
-        expect(didInstall, isFalse);
-        expect(fakeProcessManager, hasNoRemainingExpectations);
-      },
-      overrides: <Type, Generator>{
-        FeatureFlags: () => TestFeatureFlags(isSwiftPackageManagerEnabled: true),
-        XcodeProjectInterpreter: () => FakeXcodeProjectInterpreter(version: Version(15, 0, 0)),
-      },
-    );
+    test("doesn't throw, if using Swift Package Manager and Podfile is missing.", () async {
+      final FlutterProject projectUnderTest = setupProjectUnderTest(
+        featureFlags: TestFeatureFlags(isSwiftPackageManagerEnabled: true),
+        xcodeProjectInterpreter: FakeXcodeProjectInterpreter(version: Version(15, 0, 0)),
+      );
+      final bool didInstall = await cocoaPodsUnderTest.processPods(
+        xcodeProject: projectUnderTest.ios,
+        buildMode: BuildMode.debug,
+      );
+      expect(didInstall, isFalse);
+      expect(fakeProcessManager, hasNoRemainingExpectations);
+    });
 
-    testUsingContext('throws, if specs repo is outdated.', () async {
+    test('throws, if specs repo is outdated.', () async {
       final FlutterProject projectUnderTest = setupProjectUnderTest();
       pretendPodIsInstalled();
       pretendPodVersionIs('100.0.0');
@@ -610,7 +606,7 @@ Note: as of CocoaPods 1.0, `pod repo update` does not happen on `pod install` by
       );
     });
 
-    testUsingContext('throws if using a version of Cocoapods '
+    test('throws if using a version of Cocoapods '
         'that is unable to handle synchronized folders/groups', () async {
       final FlutterProject projectUnderTest = setupProjectUnderTest();
       pretendPodIsInstalled();
@@ -656,23 +652,21 @@ If this ISA was generated by Xcode please file an issue: https://github.com/Coco
       );
     });
 
-    testUsingContext(
-      'throws if plugin requires higher minimum iOS version using "platform"',
-      () async {
-        final FlutterProject projectUnderTest = setupProjectUnderTest();
-        pretendPodIsInstalled();
-        pretendPodVersionIs('100.0.0');
-        fileSystem.file(fileSystem.path.join('project', 'ios', 'Podfile'))
-          ..createSync()
-          ..writeAsStringSync('Existing Podfile');
-        const String fakePluginName = 'some_plugin';
-        final File podspec = projectUnderTest.ios.symlinks
-            .childDirectory('plugins')
-            .childDirectory(fakePluginName)
-            .childDirectory('ios')
-            .childFile('$fakePluginName.podspec');
-        podspec.createSync(recursive: true);
-        podspec.writeAsStringSync('''
+    test('throws if plugin requires higher minimum iOS version using "platform"', () async {
+      final FlutterProject projectUnderTest = setupProjectUnderTest();
+      pretendPodIsInstalled();
+      pretendPodVersionIs('100.0.0');
+      fileSystem.file(fileSystem.path.join('project', 'ios', 'Podfile'))
+        ..createSync()
+        ..writeAsStringSync('Existing Podfile');
+      const fakePluginName = 'some_plugin';
+      final File podspec = projectUnderTest.ios.symlinks
+          .childDirectory('plugins')
+          .childDirectory(fakePluginName)
+          .childDirectory('ios')
+          .childFile('$fakePluginName.podspec');
+      podspec.createSync(recursive: true);
+      podspec.writeAsStringSync('''
 Pod::Spec.new do |s|
   s.name             = '$fakePluginName'
   s.version          = '0.0.1'
@@ -683,46 +677,45 @@ Pod::Spec.new do |s|
   s.platform = :ios, '15.0'
 end''');
 
-        fakeProcessManager.addCommand(
-          FakeCommand(
-            command: const <String>['pod', 'install', '--verbose'],
-            workingDirectory: 'project/ios',
-            environment: const <String, String>{
-              'COCOAPODS_DISABLE_STATS': 'true',
-              'LANG': 'en_US.UTF-8',
-            },
-            exitCode: 1,
-            stdout: _fakeHigherMinimumIOSVersionPodInstallOutput(fakePluginName),
-          ),
-        );
+      fakeProcessManager.addCommand(
+        FakeCommand(
+          command: const <String>['pod', 'install', '--verbose'],
+          workingDirectory: 'project/ios',
+          environment: const <String, String>{
+            'COCOAPODS_DISABLE_STATS': 'true',
+            'LANG': 'en_US.UTF-8',
+          },
+          exitCode: 1,
+          stdout: _fakeHigherMinimumIOSVersionPodInstallOutput(fakePluginName),
+        ),
+      );
 
-        await expectLater(
-          cocoaPodsUnderTest.processPods(
-            xcodeProject: projectUnderTest.ios,
-            buildMode: BuildMode.debug,
-          ),
-          throwsToolExit(),
-        );
-        expect(
-          logger.errorText,
-          contains(
-            'The plugin "$fakePluginName" requires a higher minimum iOS '
-            'deployment version than your application is targeting.',
-          ),
-        );
-        // The error should contain specific instructions for fixing the build
-        // based on parsing the plugin's podspec.
-        expect(
-          logger.errorText,
-          contains(
-            "To build, increase your application's deployment target to at least "
-            '15.0 as described at https://flutter.dev/to/ios-deploy',
-          ),
-        );
-      },
-    );
+      await expectLater(
+        cocoaPodsUnderTest.processPods(
+          xcodeProject: projectUnderTest.ios,
+          buildMode: BuildMode.debug,
+        ),
+        throwsToolExit(),
+      );
+      expect(
+        logger.errorText,
+        contains(
+          'The plugin "$fakePluginName" requires a higher minimum iOS '
+          'deployment version than your application is targeting.',
+        ),
+      );
+      // The error should contain specific instructions for fixing the build
+      // based on parsing the plugin's podspec.
+      expect(
+        logger.errorText,
+        contains(
+          "To build, increase your application's deployment target to at least "
+          '15.0 as described at https://flutter.dev/to/ios-deploy',
+        ),
+      );
+    });
 
-    testUsingContext(
+    test(
       'throws if plugin requires higher minimum iOS version using "deployment_target"',
       () async {
         final FlutterProject projectUnderTest = setupProjectUnderTest();
@@ -731,7 +724,7 @@ end''');
         fileSystem.file(fileSystem.path.join('project', 'ios', 'Podfile'))
           ..createSync()
           ..writeAsStringSync('Existing Podfile');
-        const String fakePluginName = 'some_plugin';
+        const fakePluginName = 'some_plugin';
         final File podspec = projectUnderTest.ios.symlinks
             .childDirectory('plugins')
             .childDirectory(fakePluginName)
@@ -788,23 +781,21 @@ end''');
       },
     );
 
-    testUsingContext(
-      'throws if plugin requires higher minimum iOS version with darwin layout',
-      () async {
-        final FlutterProject projectUnderTest = setupProjectUnderTest();
-        pretendPodIsInstalled();
-        pretendPodVersionIs('100.0.0');
-        fileSystem.file(fileSystem.path.join('project', 'ios', 'Podfile'))
-          ..createSync()
-          ..writeAsStringSync('Existing Podfile');
-        const String fakePluginName = 'some_plugin';
-        final File podspec = projectUnderTest.ios.symlinks
-            .childDirectory('plugins')
-            .childDirectory(fakePluginName)
-            .childDirectory('darwin')
-            .childFile('$fakePluginName.podspec');
-        podspec.createSync(recursive: true);
-        podspec.writeAsStringSync('''
+    test('throws if plugin requires higher minimum iOS version with darwin layout', () async {
+      final FlutterProject projectUnderTest = setupProjectUnderTest();
+      pretendPodIsInstalled();
+      pretendPodVersionIs('100.0.0');
+      fileSystem.file(fileSystem.path.join('project', 'ios', 'Podfile'))
+        ..createSync()
+        ..writeAsStringSync('Existing Podfile');
+      const fakePluginName = 'some_plugin';
+      final File podspec = projectUnderTest.ios.symlinks
+          .childDirectory('plugins')
+          .childDirectory(fakePluginName)
+          .childDirectory('darwin')
+          .childFile('$fakePluginName.podspec');
+      podspec.createSync(recursive: true);
+      podspec.writeAsStringSync('''
 Pod::Spec.new do |s|
   s.name             = '$fakePluginName'
   s.version          = '0.0.1'
@@ -812,57 +803,56 @@ Pod::Spec.new do |s|
   s.source_files = 'Classes/**/*.{h,m}'
   s.dependency 'Flutter'
   s.static_framework = true
-  s.osx.deployment_target = '10.15'
+  s.osx.deployment_target = '12.0'
   s.ios.deployment_target = '15.0'
 end''');
 
-        fakeProcessManager.addCommand(
-          FakeCommand(
-            command: const <String>['pod', 'install', '--verbose'],
-            workingDirectory: 'project/ios',
-            environment: const <String, String>{
-              'COCOAPODS_DISABLE_STATS': 'true',
-              'LANG': 'en_US.UTF-8',
-            },
-            exitCode: 1,
-            stdout: _fakeHigherMinimumIOSVersionPodInstallOutput(fakePluginName, subdir: 'darwin'),
-          ),
-        );
+      fakeProcessManager.addCommand(
+        FakeCommand(
+          command: const <String>['pod', 'install', '--verbose'],
+          workingDirectory: 'project/ios',
+          environment: const <String, String>{
+            'COCOAPODS_DISABLE_STATS': 'true',
+            'LANG': 'en_US.UTF-8',
+          },
+          exitCode: 1,
+          stdout: _fakeHigherMinimumIOSVersionPodInstallOutput(fakePluginName, subdir: 'darwin'),
+        ),
+      );
 
-        await expectLater(
-          cocoaPodsUnderTest.processPods(
-            xcodeProject: projectUnderTest.ios,
-            buildMode: BuildMode.debug,
-          ),
-          throwsToolExit(),
-        );
-        expect(
-          logger.errorText,
-          contains(
-            'The plugin "$fakePluginName" requires a higher minimum iOS '
-            'deployment version than your application is targeting.',
-          ),
-        );
-        // The error should contain specific instructions for fixing the build
-        // based on parsing the plugin's podspec.
-        expect(
-          logger.errorText,
-          contains(
-            "To build, increase your application's deployment target to at least "
-            '15.0 as described at https://flutter.dev/to/ios-deploy',
-          ),
-        );
-      },
-    );
+      await expectLater(
+        cocoaPodsUnderTest.processPods(
+          xcodeProject: projectUnderTest.ios,
+          buildMode: BuildMode.debug,
+        ),
+        throwsToolExit(),
+      );
+      expect(
+        logger.errorText,
+        contains(
+          'The plugin "$fakePluginName" requires a higher minimum iOS '
+          'deployment version than your application is targeting.',
+        ),
+      );
+      // The error should contain specific instructions for fixing the build
+      // based on parsing the plugin's podspec.
+      expect(
+        logger.errorText,
+        contains(
+          "To build, increase your application's deployment target to at least "
+          '15.0 as described at https://flutter.dev/to/ios-deploy',
+        ),
+      );
+    });
 
-    testUsingContext('throws if plugin requires unknown higher minimum iOS version', () async {
+    test('throws if plugin requires unknown higher minimum iOS version', () async {
       final FlutterProject projectUnderTest = setupProjectUnderTest();
       pretendPodIsInstalled();
       pretendPodVersionIs('100.0.0');
       fileSystem.file(fileSystem.path.join('project', 'ios', 'Podfile'))
         ..createSync()
         ..writeAsStringSync('Existing Podfile');
-      const String fakePluginName = 'some_plugin';
+      const fakePluginName = 'some_plugin';
       final File podspec = projectUnderTest.ios.symlinks
           .childDirectory('plugins')
           .childDirectory(fakePluginName)
@@ -929,27 +919,25 @@ end''');
       );
     });
 
-    testUsingContext(
-      'throws if plugin has a dependency that requires a higher minimum iOS version',
-      () async {
-        final FlutterProject projectUnderTest = setupProjectUnderTest();
-        pretendPodIsInstalled();
-        pretendPodVersionIs('100.0.0');
-        fileSystem.file(fileSystem.path.join('project', 'ios', 'Podfile'))
-          ..createSync()
-          ..writeAsStringSync('Existing Podfile');
+    test('throws if plugin has a dependency that requires a higher minimum iOS version', () async {
+      final FlutterProject projectUnderTest = setupProjectUnderTest();
+      pretendPodIsInstalled();
+      pretendPodVersionIs('100.0.0');
+      fileSystem.file(fileSystem.path.join('project', 'ios', 'Podfile'))
+        ..createSync()
+        ..writeAsStringSync('Existing Podfile');
 
-        fakeProcessManager.addCommand(
-          const FakeCommand(
-            command: <String>['pod', 'install', '--verbose'],
-            workingDirectory: 'project/ios',
-            environment: <String, String>{'COCOAPODS_DISABLE_STATS': 'true', 'LANG': 'en_US.UTF-8'},
-            exitCode: 1,
-            // This is the (very slightly abridged) output from updating the
-            // minimum version of the GoogleMaps dependency in
-            // google_maps_flutter_ios without updating the minimum iOS version to
-            // match, as an example of a misconfigured plugin.
-            stdout: '''
+      fakeProcessManager.addCommand(
+        const FakeCommand(
+          command: <String>['pod', 'install', '--verbose'],
+          workingDirectory: 'project/ios',
+          environment: <String, String>{'COCOAPODS_DISABLE_STATS': 'true', 'LANG': 'en_US.UTF-8'},
+          exitCode: 1,
+          // This is the (very slightly abridged) output from updating the
+          // minimum version of the GoogleMaps dependency in
+          // google_maps_flutter_ios without updating the minimum iOS version to
+          // match, as an example of a misconfigured plugin.
+          stdout: '''
 Analyzing dependencies
 
 Inspecting targets to integrate
@@ -969,38 +957,37 @@ Resolving dependencies of `Podfile`
       GoogleMaps (~> 8.0)
 
 Specs satisfying the `GoogleMaps (~> 8.0)` dependency were found, but they required a higher minimum deployment target.''',
-          ),
-        );
+        ),
+      );
 
-        await expectLater(
-          cocoaPodsUnderTest.processPods(
-            xcodeProject: projectUnderTest.ios,
-            buildMode: BuildMode.debug,
-          ),
-          throwsToolExit(),
-        );
-        expect(
-          logger.errorText,
-          contains(
-            'The pod "GoogleMaps" required by the plugin "google_maps_flutter_ios" '
-            "requires a higher minimum iOS deployment version than the plugin's "
-            'reported minimum version.',
-          ),
-        );
-        // The error should tell the user to contact the plugin author, as this
-        // case is hard for us to give exact advice on, and should only be
-        // possible if there's a mistake in the plugin's podspec.
-        expect(
-          logger.errorText,
-          contains(
-            'To build, remove the plugin "google_maps_flutter_ios", or contact '
-            "the plugin's developers for assistance.",
-          ),
-        );
-      },
-    );
+      await expectLater(
+        cocoaPodsUnderTest.processPods(
+          xcodeProject: projectUnderTest.ios,
+          buildMode: BuildMode.debug,
+        ),
+        throwsToolExit(),
+      );
+      expect(
+        logger.errorText,
+        contains(
+          'The pod "GoogleMaps" required by the plugin "google_maps_flutter_ios" '
+          "requires a higher minimum iOS deployment version than the plugin's "
+          'reported minimum version.',
+        ),
+      );
+      // The error should tell the user to contact the plugin author, as this
+      // case is hard for us to give exact advice on, and should only be
+      // possible if there's a mistake in the plugin's podspec.
+      expect(
+        logger.errorText,
+        contains(
+          'To build, remove the plugin "google_maps_flutter_ios", or contact '
+          "the plugin's developers for assistance.",
+        ),
+      );
+    });
 
-    testUsingContext(
+    test(
       'throws if plugin has a dependency that requires a higher minimum macOS version',
       () async {
         final FlutterProject projectUnderTest = setupProjectUnderTest();
@@ -1072,24 +1059,22 @@ Specs satisfying the `GoogleMaps (~> 8.0)` dependency were found, but they requi
       },
     );
 
-    testUsingContext(
-      'throws if plugin requires higher minimum macOS version using "platform"',
-      () async {
-        final FlutterProject projectUnderTest = setupProjectUnderTest();
-        pretendPodIsInstalled();
-        pretendPodVersionIs('100.0.0');
-        fileSystem.file(fileSystem.path.join('project', 'macos', 'Podfile'))
-          ..createSync()
-          ..writeAsStringSync('Existing Podfile');
-        const String fakePluginName = 'some_plugin';
-        final File podspec = projectUnderTest.macos.ephemeralDirectory
-            .childDirectory('.symlinks')
-            .childDirectory('plugins')
-            .childDirectory(fakePluginName)
-            .childDirectory('macos')
-            .childFile('$fakePluginName.podspec');
-        podspec.createSync(recursive: true);
-        podspec.writeAsStringSync('''
+    test('throws if plugin requires higher minimum macOS version using "platform"', () async {
+      final FlutterProject projectUnderTest = setupProjectUnderTest();
+      pretendPodIsInstalled();
+      pretendPodVersionIs('100.0.0');
+      fileSystem.file(fileSystem.path.join('project', 'macos', 'Podfile'))
+        ..createSync()
+        ..writeAsStringSync('Existing Podfile');
+      const fakePluginName = 'some_plugin';
+      final File podspec = projectUnderTest.macos.ephemeralDirectory
+          .childDirectory('.symlinks')
+          .childDirectory('plugins')
+          .childDirectory(fakePluginName)
+          .childDirectory('macos')
+          .childFile('$fakePluginName.podspec');
+      podspec.createSync(recursive: true);
+      podspec.writeAsStringSync('''
 Pod::Spec.new do |spec|
   spec.name             = '$fakePluginName'
   spec.version          = '0.0.1'
@@ -1100,46 +1085,45 @@ Pod::Spec.new do |spec|
   spec.platform = :osx, "12.7"
 end''');
 
-        fakeProcessManager.addCommand(
-          FakeCommand(
-            command: const <String>['pod', 'install', '--verbose'],
-            workingDirectory: 'project/macos',
-            environment: const <String, String>{
-              'COCOAPODS_DISABLE_STATS': 'true',
-              'LANG': 'en_US.UTF-8',
-            },
-            exitCode: 1,
-            stdout: _fakeHigherMinimumMacOSVersionPodInstallOutput(fakePluginName),
-          ),
-        );
+      fakeProcessManager.addCommand(
+        FakeCommand(
+          command: const <String>['pod', 'install', '--verbose'],
+          workingDirectory: 'project/macos',
+          environment: const <String, String>{
+            'COCOAPODS_DISABLE_STATS': 'true',
+            'LANG': 'en_US.UTF-8',
+          },
+          exitCode: 1,
+          stdout: _fakeHigherMinimumMacOSVersionPodInstallOutput(fakePluginName),
+        ),
+      );
 
-        await expectLater(
-          cocoaPodsUnderTest.processPods(
-            xcodeProject: projectUnderTest.macos,
-            buildMode: BuildMode.debug,
-          ),
-          throwsToolExit(),
-        );
-        expect(
-          logger.errorText,
-          contains(
-            'The plugin "$fakePluginName" requires a higher minimum macOS '
-            'deployment version than your application is targeting.',
-          ),
-        );
-        // The error should contain specific instructions for fixing the build
-        // based on parsing the plugin's podspec.
-        expect(
-          logger.errorText,
-          contains(
-            "To build, increase your application's deployment target to at least "
-            '12.7 as described at https://flutter.dev/to/macos-deploy',
-          ),
-        );
-      },
-    );
+      await expectLater(
+        cocoaPodsUnderTest.processPods(
+          xcodeProject: projectUnderTest.macos,
+          buildMode: BuildMode.debug,
+        ),
+        throwsToolExit(),
+      );
+      expect(
+        logger.errorText,
+        contains(
+          'The plugin "$fakePluginName" requires a higher minimum macOS '
+          'deployment version than your application is targeting.',
+        ),
+      );
+      // The error should contain specific instructions for fixing the build
+      // based on parsing the plugin's podspec.
+      expect(
+        logger.errorText,
+        contains(
+          "To build, increase your application's deployment target to at least "
+          '12.7 as described at https://flutter.dev/to/macos-deploy',
+        ),
+      );
+    });
 
-    testUsingContext(
+    test(
       'throws if plugin requires higher minimum macOS version using "deployment_target"',
       () async {
         final FlutterProject projectUnderTest = setupProjectUnderTest();
@@ -1148,7 +1132,7 @@ end''');
         fileSystem.file(fileSystem.path.join('project', 'macos', 'Podfile'))
           ..createSync()
           ..writeAsStringSync('Existing Podfile');
-        const String fakePluginName = 'some_plugin';
+        const fakePluginName = 'some_plugin';
         final File podspec = projectUnderTest.macos.ephemeralDirectory
             .childDirectory('.symlinks')
             .childDirectory('plugins')
@@ -1206,70 +1190,74 @@ end''');
       },
     );
 
-    final Map<String, String> possibleErrors = <String, String>{
-      'symbol not found':
-          'LoadError - dlsym(0x7fbbeb6837d0, Init_ffi_c): symbol not found - /Library/Ruby/Gems/2.6.0/gems/ffi-1.13.1/lib/ffi_c.bundle',
-      'incompatible architecture':
-          "LoadError - (mach-o file, but is an incompatible architecture (have 'arm64', need 'x86_64')), '/usr/lib/ffi_c.bundle' (no such file) - /Library/Ruby/Gems/2.6.0/gems/ffi-1.15.4/lib/ffi_c.bundle",
-      'bus error':
-          '/Library/Ruby/Gems/2.6.0/gems/ffi-1.15.5/lib/ffi/library.rb:275: [BUG] Bus Error at 0x000000010072c000',
+    final possibleErrors = <String, String>{
+      'symbol not found': 'LoadError - dlsym(0x7fbbeb6837d0, Init_ffi_c): symbol not found - /Library/Ruby/Gems/2.6.0/gems/ffi-1.13.1/lib/ffi_c.bundle',
+      'incompatible architecture': "LoadError - (mach-o file, but is an incompatible architecture (have 'arm64', need 'x86_64')), '/usr/lib/ffi_c.bundle' (no such file) - /Library/Ruby/Gems/2.6.0/gems/ffi-1.15.4/lib/ffi_c.bundle",
+      'bus error': '/Library/Ruby/Gems/2.6.0/gems/ffi-1.15.5/lib/ffi/library.rb:275: [BUG] Bus Error at 0x000000010072c000',
     };
     possibleErrors.forEach((String errorName, String cocoaPodsError) {
       void testToolExitsWithCocoapodsMessage(_StdioStream outputStream) {
-        final String streamName = outputStream == _StdioStream.stdout ? 'stdout' : 'stderr';
-        testUsingContext(
-          'ffi $errorName failure to $streamName on ARM macOS prompts gem install',
-          () async {
-            final FlutterProject projectUnderTest = setupProjectUnderTest();
-            pretendPodIsInstalled();
-            pretendPodVersionIs('100.0.0');
-            fileSystem.file(fileSystem.path.join('project', 'ios', 'Podfile'))
-              ..createSync()
-              ..writeAsStringSync('Existing Podfile');
+        final streamName = outputStream == _StdioStream.stdout ? 'stdout' : 'stderr';
+        test('ffi $errorName failure to $streamName on ARM macOS prompts gem install', () async {
+          final FlutterProject projectUnderTest = setupProjectUnderTest();
+          pretendPodIsInstalled();
+          pretendPodVersionIs('100.0.0');
+          fileSystem.file(fileSystem.path.join('project', 'ios', 'Podfile'))
+            ..createSync()
+            ..writeAsStringSync('Existing Podfile');
 
-            fakeProcessManager.addCommands(<FakeCommand>[
-              FakeCommand(
-                command: const <String>['pod', 'install', '--verbose'],
-                workingDirectory: 'project/ios',
-                environment: const <String, String>{
-                  'COCOAPODS_DISABLE_STATS': 'true',
-                  'LANG': 'en_US.UTF-8',
-                },
-                exitCode: 1,
-                stdout: outputStream == _StdioStream.stdout ? cocoaPodsError : '',
-                stderr: outputStream == _StdioStream.stderr ? cocoaPodsError : '',
-              ),
-              const FakeCommand(command: <String>['which', 'sysctl']),
-              const FakeCommand(
-                command: <String>['sysctl', 'hw.optional.arm64'],
-                stdout: 'hw.optional.arm64: 1',
-              ),
-            ]);
+          cocoaPodsUnderTest = CocoaPods(
+            analytics: fakeAnalytics,
+            currentAbi: Abi.macosArm64,
+            toolContext: FakeToolContext(
+              cache: Cache.test(processManager: FakeProcessManager.any(), flutterRoot: 'flutter'),
+              fs: fileSystem,
+              logger: logger,
+              platform: FakePlatform(operatingSystem: 'macos'),
+              processManager: fakeProcessManager,
+            ),
+            xcodeProjectInterpreter: XcodeProjectInterpreter.test(
+              toolContext: FakeToolContext.macosHost(processManager: fakeProcessManager),
+            ),
+          );
 
-            await expectToolExitLater(
-              cocoaPodsUnderTest.processPods(
-                xcodeProject: projectUnderTest.ios,
-                buildMode: BuildMode.debug,
-              ),
-              equals('Error running pod install'),
-            );
-            expect(logger.errorText, contains('set up CocoaPods for ARM macOS'));
-            expect(logger.errorText, contains('enable-libffi-alloc'));
-            expect(
-              fakeAnalytics.sentEvents,
-              contains(
-                Event.appleUsageEvent(workflow: 'pod-install-failure', parameter: 'arm-ffi'),
-              ),
-            );
-          },
-        );
+          fakeProcessManager.addCommands(<FakeCommand>[
+            FakeCommand(
+              command: const <String>['pod', 'install', '--verbose'],
+              workingDirectory: 'project/ios',
+              environment: const <String, String>{
+                'COCOAPODS_DISABLE_STATS': 'true',
+                'LANG': 'en_US.UTF-8',
+              },
+              exitCode: 1,
+              stdout: outputStream == _StdioStream.stdout ? cocoaPodsError : '',
+              stderr: outputStream == _StdioStream.stderr ? cocoaPodsError : '',
+            ),
+            kWhichSysctlCommand,
+            kARMCheckCommand,
+          ]);
+
+          await expectToolExitLater(
+            cocoaPodsUnderTest.processPods(
+              xcodeProject: projectUnderTest.ios,
+              buildMode: BuildMode.debug,
+            ),
+            equals('Error running pod install'),
+          );
+          expect(logger.errorText, contains('set up CocoaPods for ARM macOS'));
+          expect(logger.errorText, contains('enable-libffi-alloc'));
+          expect(
+            fakeAnalytics.sentEvents,
+            contains(Event.appleUsageEvent(workflow: 'pod-install-failure', parameter: 'arm-ffi')),
+          );
+        });
       }
 
       testToolExitsWithCocoapodsMessage(_StdioStream.stdout);
       testToolExitsWithCocoapodsMessage(_StdioStream.stderr);
     });
 
-    testUsingContext('ffi failure on x86 macOS does not prompt gem install', () async {
+    test('ffi failure on x86 macOS does not prompt gem install', () async {
       final FlutterProject projectUnderTest = setupProjectUnderTest();
       pretendPodIsInstalled();
       pretendPodVersionIs('100.0.0');
@@ -1277,17 +1265,31 @@ end''');
         ..createSync()
         ..writeAsStringSync('Existing Podfile');
 
+      cocoaPodsUnderTest = CocoaPods(
+        analytics: fakeAnalytics,
+        currentAbi: Abi.macosX64,
+        toolContext: FakeToolContext(
+          cache: Cache.test(processManager: FakeProcessManager.any(), flutterRoot: 'flutter'),
+          fs: fileSystem,
+          logger: logger,
+          platform: FakePlatform(operatingSystem: 'macos'),
+          processManager: fakeProcessManager,
+        ),
+        xcodeProjectInterpreter: XcodeProjectInterpreter.test(
+          toolContext: FakeToolContext.macosHost(processManager: fakeProcessManager),
+        ),
+      );
+
       fakeProcessManager.addCommands(<FakeCommand>[
         const FakeCommand(
           command: <String>['pod', 'install', '--verbose'],
           workingDirectory: 'project/ios',
           environment: <String, String>{'COCOAPODS_DISABLE_STATS': 'true', 'LANG': 'en_US.UTF-8'},
           exitCode: 1,
-          stderr:
-              'LoadError - dlsym(0x7fbbeb6837d0, Init_ffi_c): symbol not found - /Library/Ruby/Gems/2.6.0/gems/ffi-1.13.1/lib/ffi_c.bundle',
+          stderr: 'LoadError - dlsym(0x7fbbeb6837d0, Init_ffi_c): symbol not found - /Library/Ruby/Gems/2.6.0/gems/ffi-1.13.1/lib/ffi_c.bundle',
         ),
-        const FakeCommand(command: <String>['which', 'sysctl']),
-        const FakeCommand(command: <String>['sysctl', 'hw.optional.arm64'], exitCode: 1),
+        kWhichSysctlCommand,
+        kx64CheckCommand,
       ]);
 
       // Capture Usage.test() events.
@@ -1304,7 +1306,7 @@ end''');
       expect(buffer.isEmpty, true);
     });
 
-    testUsingContext('run pod install, if Podfile.lock is missing', () async {
+    test('run pod install, if Podfile.lock is missing', () async {
       final FlutterProject projectUnderTest = setupProjectUnderTest();
       pretendPodIsInstalled();
       pretendPodVersionIs('100.0.0');
@@ -1331,7 +1333,7 @@ end''');
       expect(fakeProcessManager, hasNoRemainingExpectations);
     });
 
-    testUsingContext('runs iOS pod install, if Manifest.lock is missing', () async {
+    test('runs iOS pod install, if Manifest.lock is missing', () async {
       final FlutterProject projectUnderTest = setupProjectUnderTest();
       pretendPodIsInstalled();
       pretendPodVersionIs('100.0.0');
@@ -1358,7 +1360,7 @@ end''');
       expect(fakeProcessManager, hasNoRemainingExpectations);
     });
 
-    testUsingContext('runs macOS pod install, if Manifest.lock is missing', () async {
+    test('runs macOS pod install, if Manifest.lock is missing', () async {
       final FlutterProject projectUnderTest = setupProjectUnderTest();
       pretendPodIsInstalled();
       pretendPodVersionIs('100.0.0');
@@ -1385,7 +1387,7 @@ end''');
       expect(fakeProcessManager, hasNoRemainingExpectations);
     });
 
-    testUsingContext('runs pod install, if Manifest.lock different from Podspec.lock', () async {
+    test('runs pod install, if Manifest.lock different from Podspec.lock', () async {
       final FlutterProject projectUnderTest = setupProjectUnderTest();
       pretendPodIsInstalled();
       pretendPodVersionIs('100.0.0');
@@ -1415,7 +1417,7 @@ end''');
       expect(fakeProcessManager, hasNoRemainingExpectations);
     });
 
-    testUsingContext('runs pod install, if flutter framework changed', () async {
+    test('runs pod install, if flutter framework changed', () async {
       final FlutterProject projectUnderTest = setupProjectUnderTest();
       pretendPodIsInstalled();
       pretendPodVersionIs('100.0.0');
@@ -1445,7 +1447,7 @@ end''');
       expect(logger.traceText, contains('CocoaPods Pods-Runner-frameworks.sh script not found'));
     });
 
-    testUsingContext('runs CocoaPods Pod runner script migrator', () async {
+    test('runs CocoaPods Pod runner script migrator', () async {
       final FlutterProject projectUnderTest = setupProjectUnderTest();
       pretendPodIsInstalled();
       pretendPodVersionIs('100.0.0');
@@ -1471,19 +1473,21 @@ end''');
         FakeCommand(command: <String>['touch', 'project/ios/Podfile.lock']),
       ]);
 
-      final CocoaPods cocoaPodsUnderTestXcode143 = CocoaPods(
-        fileSystem: fileSystem,
-        processManager: fakeProcessManager,
-        logger: logger,
-        platform: FakePlatform(operatingSystem: 'macos'),
-        xcodeProjectInterpreter: XcodeProjectInterpreter.test(
-          processManager: fakeProcessManager,
-          version: Version(14, 3, 0),
-        ),
+      final cocoaPods = CocoaPods(
         analytics: fakeAnalytics,
+        toolContext: FakeToolContext(
+          cache: Cache.test(processManager: FakeProcessManager.any(), flutterRoot: 'flutter'),
+          fs: fileSystem,
+          logger: logger,
+          platform: FakePlatform(operatingSystem: 'macos'),
+          processManager: fakeProcessManager,
+        ),
+        xcodeProjectInterpreter: XcodeProjectInterpreter.test(
+          toolContext: FakeToolContext.macosHost(processManager: fakeProcessManager),
+        ),
       );
 
-      final bool didInstall = await cocoaPodsUnderTestXcode143.processPods(
+      final bool didInstall = await cocoaPods.processPods(
         xcodeProject: projectUnderTest.ios,
         buildMode: BuildMode.debug,
       );
@@ -1497,7 +1501,7 @@ end''');
       expect(logger.statusText, contains('Upgrading Pods-Runner-frameworks.sh'));
     });
 
-    testUsingContext('runs pod install, if Podfile.lock is older than Podfile', () async {
+    test('runs pod install, if Podfile.lock is older than Podfile', () async {
       final FlutterProject projectUnderTest = setupProjectUnderTest();
       pretendPodIsInstalled();
       pretendPodVersionIs('100.0.0');
@@ -1528,7 +1532,7 @@ end''');
       expect(fakeProcessManager, hasNoRemainingExpectations);
     });
 
-    testUsingContext('skips pod install, if nothing changed', () async {
+    test('skips pod install, if nothing changed', () async {
       final FlutterProject projectUnderTest = setupProjectUnderTest();
       projectUnderTest.ios.podfile
         ..createSync()
@@ -1548,7 +1552,7 @@ end''');
       expect(fakeProcessManager, hasNoRemainingExpectations);
     });
 
-    testUsingContext('a failed pod install deletes Pods/Manifest.lock', () async {
+    test('a failed pod install deletes Pods/Manifest.lock', () async {
       final FlutterProject projectUnderTest = setupProjectUnderTest();
       pretendPodIsInstalled();
       pretendPodVersionIs('100.0.0');
@@ -1578,6 +1582,56 @@ end''');
         throwsToolExit(message: 'Error running pod install'),
       );
       expect(projectUnderTest.ios.podManifestLock.existsSync(), isFalse);
+    });
+
+    test('throws, if unable to find a specification', () async {
+      final FlutterProject projectUnderTest = setupProjectUnderTest(
+        featureFlags: TestFeatureFlags(isSwiftPackageManagerEnabled: true),
+      );
+      pretendPodIsInstalled();
+      pretendPodVersionIs('100.0.0');
+      projectUnderTest.ios.podfile.createSync(recursive: true);
+      final pluginNames = <String>['plugin_1_name', 'plugin_2_name'];
+      createFakePlugins(projectUnderTest, fileSystem, pluginNames);
+      fileSystem.systemTempDirectory
+          .childFile('/.tmp_rand0/fake_pub_cache/plugin_1_name/ios/plugin_1_name/Package.swift')
+          .createSync(recursive: true);
+
+      fakeProcessManager.addCommand(
+        const FakeCommand(
+          command: <String>['pod', 'install', '--verbose'],
+          workingDirectory: 'project/ios',
+          environment: <String, String>{'COCOAPODS_DISABLE_STATS': 'true', 'LANG': 'en_US.UTF-8'},
+          exitCode: 1,
+          // This output is the output that a real CocoaPods install would generate.
+          stdout: '''
+    [!] Unable to find a specification for `plugin_1_name` depended upon by `plugin_2_name`
+
+    You have either:
+     * out-of-date source repos which you can update with `pod repo update` or with `pod install --repo-update`.
+     * mistyped the name or version.
+     * not added the source repo that hosts the Podspec to your Podfile.''',
+        ),
+      );
+
+      await expectLater(
+        cocoaPodsUnderTest.processPods(
+          xcodeProject: projectUnderTest.ios,
+          buildMode: BuildMode.debug,
+        ),
+        throwsToolExit(),
+      );
+      expect(logger.errorText, contains('Error: A dependency conflict has occurred because'));
+      expect(
+        fakeAnalytics.sentEvents,
+        contains(
+          Event.appleUsageEvent(
+            workflow: 'cocoapod-swiftpm-interdependency-failure',
+            parameter: 'plugin_2_name',
+            result: 'plugin_1_name',
+          ),
+        ),
+      );
     });
   });
 }
@@ -1636,24 +1690,55 @@ Resolving dependencies of `Podfile`
 Specs satisfying the `$fakePluginName (from `Flutter/ephemeral/.symlinks/plugins/$fakePluginName/$subdir`)` dependency were found, but they required a higher minimum deployment target.''';
 }
 
+void createFakePlugins(
+  FlutterProject flutterProject,
+  FileSystem fileSystem,
+  List<String> pluginNames,
+) {
+  const pluginYamlTemplate = '''
+  flutter:
+    plugin:
+      platforms:
+        ios:
+          pluginClass: PLUGIN_CLASS
+        macos:
+          pluginClass: PLUGIN_CLASS
+  ''';
+
+  final Directory fakePubCache = fileSystem.systemTempDirectory.childDirectory('fake_pub_cache');
+
+  writePackageConfigFiles(
+    directory: flutterProject.directory,
+    mainLibName: 'my_app',
+    packages: <String, String>{
+      for (final String name in pluginNames) name: fakePubCache.childDirectory(name).path,
+    },
+  );
+
+  for (final name in pluginNames) {
+    final Directory pluginDirectory = fakePubCache.childDirectory(name);
+    pluginDirectory.childFile('pubspec.yaml')
+      ..createSync(recursive: true)
+      ..writeAsStringSync(pluginYamlTemplate.replaceAll('PLUGIN_CLASS', name));
+  }
+
+  final File graph = flutterProject.dartTool.childFile('package_graph.json')
+    ..createSync(recursive: true);
+
+  final packages = <Map<String, Object>>[
+    <String, Object>{'name': 'my_app', 'dependencies': pluginNames, 'devDependencies': <String>[]},
+    for (final String name in pluginNames)
+      <String, Object>{'name': name, 'dependencies': <String>[], 'devDependencies': <String>[]},
+  ];
+
+  graph.writeAsStringSync(jsonEncode(<String, Object>{'configVersion': 1, 'packages': packages}));
+}
+
 class FakeXcodeProjectInterpreter extends Fake implements XcodeProjectInterpreter {
-  FakeXcodeProjectInterpreter({
-    this.isInstalled = true,
-    this.buildSettings = const <String, String>{},
-    this.version,
-  });
+  FakeXcodeProjectInterpreter({this.isInstalled = true, this.version});
 
   @override
   final bool isInstalled;
-
-  @override
-  Future<Map<String, String>> getBuildSettings(
-    String projectPath, {
-    XcodeProjectBuildContext? buildContext,
-    Duration timeout = const Duration(minutes: 1),
-  }) async => buildSettings;
-
-  final Map<String, String> buildSettings;
 
   @override
   Version? version;

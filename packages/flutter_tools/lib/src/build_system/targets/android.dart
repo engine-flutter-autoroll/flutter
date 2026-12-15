@@ -4,11 +4,13 @@
 
 import '../../artifacts.dart';
 import '../../base/build.dart';
+import '../../base/common.dart';
 import '../../base/deferred_component.dart';
 import '../../base/file_system.dart';
+import '../../base/os.dart';
 import '../../build_info.dart';
 import '../../devfs.dart';
-import '../../globals.dart' as globals show xcode;
+import '../../isolated/native_assets/dart_hook_result.dart';
 import '../../project.dart';
 import '../build_system.dart';
 import '../depfile.dart';
@@ -30,6 +32,7 @@ abstract class AndroidAssetBundle extends Target {
   @override
   List<Source> get inputs => const <Source>[
     Source.pattern('{BUILD_DIR}/app.dill'),
+    Source.pattern('{BUILD_DIR}/${LinkHooks.resultFilename}'),
     ...IconTreeShaker.inputs,
   ];
 
@@ -46,7 +49,7 @@ abstract class AndroidAssetBundle extends Target {
       throw MissingDefineException(kBuildMode, name);
     }
 
-    final BuildMode buildMode = BuildMode.fromCliName(buildModeEnvironment);
+    final buildMode = BuildMode.fromCliName(buildModeEnvironment);
     final Directory outputDirectory = environment.outputDir.childDirectory('flutter_assets')
       ..createSync(recursive: true);
 
@@ -69,10 +72,20 @@ abstract class AndroidAssetBundle extends Target {
       environment.fileSystem
           .file(isolateSnapshotData)
           .copySync(outputDirectory.childFile('isolate_snapshot_data').path);
+
+      final String vmserviceDill = environment.artifacts.getArtifactPath(
+        Artifact.vmserviceKernelDill,
+        mode: BuildMode.debug,
+      );
+      environment.fileSystem
+          .file(vmserviceDill)
+          .copySync(outputDirectory.childFile('vmservice_snapshot.dill').path);
     }
+    final DartHooksResult dartHookResult = await LinkHooks.loadHookResult(environment);
     final Depfile assetDepfile = await copyAssets(
       environment,
       outputDirectory,
+      dartHookResult: dartHookResult,
       targetPlatform: TargetPlatform.android,
       buildMode: buildMode,
       flavor: environment.defines[kFlavor],
@@ -89,7 +102,11 @@ abstract class AndroidAssetBundle extends Target {
   }
 
   @override
-  List<Target> get dependencies => const <Target>[KernelSnapshot(), InstallCodeAssets()];
+  List<Target> get dependencies => const <Target>[
+    LinkHooks(),
+    KernelSnapshot(),
+    InstallCodeAssets(),
+  ];
 }
 
 /// An implementation of [AndroidAssetBundle] that includes dependencies on vm
@@ -105,6 +122,7 @@ class DebugAndroidApplication extends AndroidAssetBundle {
     ...super.inputs,
     const Source.artifact(Artifact.vmSnapshotData, mode: BuildMode.debug),
     const Source.artifact(Artifact.isolateSnapshotData, mode: BuildMode.debug),
+    const Source.artifact(Artifact.vmserviceKernelDill, mode: BuildMode.debug),
   ];
 
   @override
@@ -113,6 +131,7 @@ class DebugAndroidApplication extends AndroidAssetBundle {
     const Source.pattern('{OUTPUT_DIR}/flutter_assets/vm_snapshot_data'),
     const Source.pattern('{OUTPUT_DIR}/flutter_assets/isolate_snapshot_data'),
     const Source.pattern('{OUTPUT_DIR}/flutter_assets/kernel_blob.bin'),
+    const Source.pattern('{OUTPUT_DIR}/flutter_assets/vmservice_snapshot.dill'),
   ];
 }
 
@@ -169,13 +188,13 @@ class AndroidAot extends AotElfBase {
 
   /// The name of the produced Android ABI.
   String get _androidAbiName {
-    return getAndroidArchForName(getNameForTargetPlatform(targetPlatform)).archName;
+    return getCpuArchForName(targetPlatform.getName()).androidArchName;
   }
 
   @override
   String get name =>
       'android_aot_${buildMode.cliName}_'
-      '${getNameForTargetPlatform(targetPlatform)}';
+      '${targetPlatform.getName()}';
 
   /// The specific Android ABI we are building for.
   final TargetPlatform targetPlatform;
@@ -207,10 +226,9 @@ class AndroidAot extends AotElfBase {
 
   @override
   Future<void> build(Environment environment) async {
-    final AOTSnapshotter snapshotter = AOTSnapshotter(
+    final snapshotter = AOTSnapshotter(
       fileSystem: environment.fileSystem,
       logger: environment.logger,
-      xcode: globals.xcode!,
       processManager: environment.processManager,
       artifacts: environment.artifacts,
     );
@@ -226,14 +244,39 @@ class AndroidAot extends AotElfBase {
       environment.defines,
       kExtraGenSnapshotOptions,
     );
-    final List<File> outputs = <File>[]; // outputs for the depfile
-    final String manifestPath = '${output.path}${environment.platform.pathSeparator}manifest.json';
+    final outputs = <File>[]; // outputs for the depfile
+    final manifestPath = '${output.path}${environment.platform.pathSeparator}manifest.json';
     if (environment.defines[kDeferredComponents] == 'true') {
       extraGenSnapshotOptions.add('--loading_unit_manifest=$manifestPath');
       outputs.add(environment.fileSystem.file(manifestPath));
     }
-    final BuildMode buildMode = BuildMode.fromCliName(buildModeEnvironment);
-    final bool dartObfuscation = environment.defines[kDartObfuscation] == 'true';
+    final buildMode = BuildMode.fromCliName(buildModeEnvironment);
+
+    // The Flutter SDK does not include gen_snapshot for Linux arm64 hosts
+    // targeting Android. Fail with an actionable message instead of a
+    // ProcessException, but still allow a gen_snapshot placed at the expected
+    // path to be used. The cached artifacts keep gen_snapshot in a directory
+    // named after the host platform.
+    final FileSystem fileSystem = environment.fileSystem;
+    final String genSnapshotPath = environment.artifacts.getArtifactPath(
+      Artifact.genSnapshot,
+      platform: targetPlatform,
+      mode: buildMode,
+    );
+    final String genSnapshotHost = fileSystem.path.basename(
+      fileSystem.path.dirname(genSnapshotPath),
+    );
+    if (genSnapshotHost == HostPlatform.linux_arm64.cliName &&
+        !fileSystem.file(genSnapshotPath).existsSync()) {
+      throwToolExit(
+        'Building Android apps in ${buildMode.cliName} mode is not supported on Linux arm64 '
+        'hosts because the Flutter SDK does not include gen_snapshot for this host '
+        '(expected at $genSnapshotPath).\n'
+        'See https://github.com/flutter/flutter/issues/75864 for details.',
+      );
+    }
+
+    final dartObfuscation = environment.defines[kDartObfuscation] == 'true';
     final String? codeSizeDirectory = environment.defines[kCodeSizeDirectory];
 
     if (codeSizeDirectory != null) {
@@ -266,7 +309,7 @@ class AndroidAot extends AotElfBase {
         environment.fileSystem.file(manifestPath),
         environment.logger,
       );
-      for (final LoadingUnit unit in loadingUnits) {
+      for (final unit in loadingUnits) {
         outputs.add(environment.fileSystem.file(unit.path));
       }
     }
@@ -279,12 +322,12 @@ class AndroidAot extends AotElfBase {
 }
 
 // AndroidAot instances used by the bundle rules below.
-const AndroidAot androidArmProfile = AndroidAot(TargetPlatform.android_arm, BuildMode.profile);
-const AndroidAot androidArm64Profile = AndroidAot(TargetPlatform.android_arm64, BuildMode.profile);
-const AndroidAot androidx64Profile = AndroidAot(TargetPlatform.android_x64, BuildMode.profile);
-const AndroidAot androidArmRelease = AndroidAot(TargetPlatform.android_arm, BuildMode.release);
-const AndroidAot androidArm64Release = AndroidAot(TargetPlatform.android_arm64, BuildMode.release);
-const AndroidAot androidx64Release = AndroidAot(TargetPlatform.android_x64, BuildMode.release);
+const androidArmProfile = AndroidAot(TargetPlatform.android_arm, BuildMode.profile);
+const androidArm64Profile = AndroidAot(TargetPlatform.android_arm64, BuildMode.profile);
+const androidx64Profile = AndroidAot(TargetPlatform.android_x64, BuildMode.profile);
+const androidArmRelease = AndroidAot(TargetPlatform.android_arm, BuildMode.release);
+const androidArm64Release = AndroidAot(TargetPlatform.android_arm64, BuildMode.release);
+const androidx64Release = AndroidAot(TargetPlatform.android_x64, BuildMode.release);
 
 /// A rule paired with [AndroidAot] that copies the produced so file and manifest.json (if present) into the output directory.
 class AndroidAotBundle extends Target {
@@ -296,13 +339,13 @@ class AndroidAotBundle extends Target {
 
   /// The name of the produced Android ABI.
   String get _androidAbiName {
-    return getAndroidArchForName(getNameForTargetPlatform(dependency.targetPlatform)).archName;
+    return getCpuArchForName(dependency.targetPlatform.getName()).androidArchName;
   }
 
   @override
   String get name =>
       'android_aot_bundle_${dependency.buildMode.cliName}_'
-      '${getNameForTargetPlatform(dependency.targetPlatform)}';
+      '${dependency.targetPlatform.getName()}';
 
   TargetPlatform get targetPlatform => dependency.targetPlatform;
 
@@ -334,8 +377,8 @@ class AndroidAotBundle extends Target {
     final File outputLibFile = buildDir.childFile('app.so');
     outputLibFile.copySync(outputDirectory.childFile('app.so').path);
 
-    final List<File> inputs = <File>[];
-    final List<File> outputs = <File>[];
+    final inputs = <File>[];
+    final outputs = <File>[];
     final File manifestFile = buildDir.childFile('manifest.json');
     if (manifestFile.existsSync()) {
       final File destinationFile = outputDirectory.childFile('manifest.json');
@@ -352,20 +395,19 @@ class AndroidAotBundle extends Target {
 }
 
 // AndroidBundleAot instances.
-const AndroidAotBundle androidArmProfileBundle = AndroidAotBundle(androidArmProfile);
-const AndroidAotBundle androidArm64ProfileBundle = AndroidAotBundle(androidArm64Profile);
-const AndroidAotBundle androidx64ProfileBundle = AndroidAotBundle(androidx64Profile);
-const AndroidAotBundle androidArmReleaseBundle = AndroidAotBundle(androidArmRelease);
-const AndroidAotBundle androidArm64ReleaseBundle = AndroidAotBundle(androidArm64Release);
-const AndroidAotBundle androidx64ReleaseBundle = AndroidAotBundle(androidx64Release);
+const androidArmProfileBundle = AndroidAotBundle(androidArmProfile);
+const androidArm64ProfileBundle = AndroidAotBundle(androidArm64Profile);
+const androidx64ProfileBundle = AndroidAotBundle(androidx64Profile);
+const androidArmReleaseBundle = AndroidAotBundle(androidArmRelease);
+const androidArm64ReleaseBundle = AndroidAotBundle(androidArm64Release);
+const androidx64ReleaseBundle = AndroidAotBundle(androidx64Release);
 
 // Rule that copies split aot library files to the intermediate dirs of each deferred component.
 class AndroidAotDeferredComponentsBundle extends Target {
-  /// Create an [AndroidAotDeferredComponentsBundle] implementation for a given [targetPlatform] and [buildMode].
+  /// Create an [AndroidAotDeferredComponentsBundle] implementation for a given [targetPlatform] and [BuildInfo.mode].
   ///
-  /// If [components] is not provided, it will be read from the pubspec.yaml manifest.
-  AndroidAotDeferredComponentsBundle(this.dependency, {List<DeferredComponent>? components})
-    : _components = components;
+  /// If [_components] is not provided, it will be read from the `pubspec.yaml` manifest.
+  AndroidAotDeferredComponentsBundle(this.dependency, {this._components});
 
   /// The [AndroidAotBundle] instance this bundle rule depends on.
   final AndroidAotBundle dependency;
@@ -374,13 +416,13 @@ class AndroidAotDeferredComponentsBundle extends Target {
 
   /// The name of the produced Android ABI.
   String get _androidAbiName {
-    return getAndroidArchForName(getNameForTargetPlatform(dependency.targetPlatform)).archName;
+    return getCpuArchForName(dependency.targetPlatform.getName()).androidArchName;
   }
 
   @override
   String get name =>
       'android_aot_deferred_components_bundle_${dependency.buildMode.cliName}_'
-      '${getNameForTargetPlatform(dependency.targetPlatform)}';
+      '${dependency.targetPlatform.getName()}';
 
   TargetPlatform get targetPlatform => dependency.targetPlatform;
 
@@ -405,8 +447,12 @@ class AndroidAotDeferredComponentsBundle extends Target {
 
   @override
   Future<void> build(Environment environment) async {
-    _components ??= FlutterProject.current().manifest.deferredComponents ?? <DeferredComponent>[];
-    final List<String> abis = <String>[_androidAbiName];
+    final FlutterProject project = FlutterProject.fromDirectory(
+      environment.projectDir,
+      logger: environment.logger,
+    );
+    _components ??= project.manifest.deferredComponents ?? <DeferredComponent>[];
+    final abis = <String>[_androidAbiName];
     final List<LoadingUnit> generatedLoadingUnits = LoadingUnit.parseGeneratedLoadingUnits(
       environment.outputDir,
       environment.logger,
@@ -419,7 +465,7 @@ class AndroidAotDeferredComponentsBundle extends Target {
       environment,
       _components!,
       generatedLoadingUnits,
-      environment.projectDir.childDirectory('build'),
+      project.buildDirectory,
       abis,
       dependency.buildMode,
     );
@@ -482,12 +528,12 @@ Depfile copyDeferredComponentSoFiles(
   List<String> abis,
   BuildMode buildMode,
 ) {
-  final List<File> inputs = <File>[];
-  final List<File> outputs = <File>[];
-  final Set<int> usedLoadingUnits = <int>{};
+  final inputs = <File>[];
+  final outputs = <File>[];
+  final usedLoadingUnits = <int>{};
   // Copy all .so files for loading units that are paired with a deferred component.
-  for (final String abi in abis) {
-    for (final DeferredComponent component in components) {
+  for (final abi in abis) {
+    for (final component in components) {
       final Set<LoadingUnit>? loadingUnits = component.loadingUnits;
       if (loadingUnits == null || !component.assigned) {
         env.logger.printError('Deferred component require loading units to be assigned.');
@@ -520,8 +566,8 @@ Depfile copyDeferredComponentSoFiles(
     }
   }
   // Copy unused loading units, which are included in the base module.
-  for (final String abi in abis) {
-    for (final LoadingUnit unit in loadingUnits) {
+  for (final abi in abis) {
+    for (final unit in loadingUnits) {
       if (usedLoadingUnits.contains(unit.id)) {
         continue;
       }

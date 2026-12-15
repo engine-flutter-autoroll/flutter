@@ -12,11 +12,12 @@ import 'package:flutter_tools/src/build_info.dart';
 import 'package:flutter_tools/src/build_system/build_system.dart';
 import 'package:flutter_tools/src/build_system/depfile.dart';
 import 'package:flutter_tools/src/build_system/targets/android.dart';
-import 'package:flutter_tools/src/convert.dart';
+import 'package:test/fake.dart';
 
 import '../../../src/common.dart';
-import '../../../src/context.dart';
 import '../../../src/fake_process_manager.dart';
+import '../../../src/fakes.dart';
+import '../../../src/package_config.dart';
 
 void main() {
   late FakeProcessManager processManager;
@@ -31,17 +32,18 @@ void main() {
     artifacts = Artifacts.test();
   });
 
-  testWithoutContext('Android AOT targets has analyticsName', () {
+  test('Android AOT targets has analyticsName', () {
     expect(androidArmProfile.analyticsName, 'android_aot');
   });
 
-  testUsingContext('debug bundle contains expected resources', () async {
-    final Environment environment = Environment.test(
+  test('debug bundle contains expected resources', () async {
+    final environment = Environment.test(
       fileSystem.currentDirectory,
       outputDir: fileSystem.directory('out')..createSync(),
       defines: <String, String>{kBuildMode: 'debug'},
       processManager: processManager,
       artifacts: artifacts,
+      featureFlags: TestFeatureFlags(),
       fileSystem: fileSystem,
       logger: logger,
     );
@@ -55,6 +57,9 @@ void main() {
         .createSync(recursive: true);
     fileSystem
         .file(artifacts.getArtifactPath(Artifact.isolateSnapshotData, mode: BuildMode.debug))
+        .createSync(recursive: true);
+    fileSystem
+        .file(artifacts.getArtifactPath(Artifact.vmserviceKernelDill, mode: BuildMode.debug))
         .createSync(recursive: true);
 
     await const DebugAndroidApplication().build(environment);
@@ -77,30 +82,27 @@ void main() {
           .existsSync(),
       true,
     );
+    expect(
+      fileSystem
+          .file(fileSystem.path.join('out', 'flutter_assets', 'vmservice_snapshot.dill'))
+          .existsSync(),
+      true,
+    );
   });
 
-  testUsingContext('debug bundle contains expected resources with bundle SkSL', () async {
-    final Environment environment = Environment.test(
+  test('debug bundle contains expected resources with bundle SkSL', () async {
+    final environment = Environment.test(
       fileSystem.currentDirectory,
       outputDir: fileSystem.directory('out')..createSync(),
       defines: <String, String>{kBuildMode: 'debug'},
-      inputs: <String, String>{kBundleSkSLPath: 'bundle.sksl'},
       processManager: processManager,
       artifacts: artifacts,
+      featureFlags: TestFeatureFlags(),
       fileSystem: fileSystem,
       logger: logger,
       engineVersion: '2',
     );
     environment.buildDir.createSync(recursive: true);
-    fileSystem
-        .file('bundle.sksl')
-        .writeAsStringSync(
-          json.encode(<String, Object>{
-            'engineRevision': '2',
-            'platform': 'android',
-            'data': <String, Object>{'A': 'B'},
-          }),
-        );
 
     // create pre-requisites.
     environment.buildDir.childFile('app.dill').writeAsStringSync('abcd');
@@ -110,6 +112,9 @@ void main() {
         .createSync(recursive: true);
     fileSystem
         .file(artifacts.getArtifactPath(Artifact.isolateSnapshotData, mode: BuildMode.debug))
+        .createSync(recursive: true);
+    fileSystem
+        .file(artifacts.getArtifactPath(Artifact.vmserviceKernelDill, mode: BuildMode.debug))
         .createSync(recursive: true);
 
     await const DebugAndroidApplication().build(environment);
@@ -126,18 +131,15 @@ void main() {
       fileSystem.file(fileSystem.path.join('out', 'flutter_assets', 'kernel_blob.bin')),
       exists,
     );
-    expect(
-      fileSystem.file(fileSystem.path.join('out', 'flutter_assets', 'io.flutter.shaders.json')),
-      exists,
-    );
   });
 
-  testWithoutContext('profile bundle contains expected resources', () async {
-    final Environment environment = Environment.test(
+  test('profile bundle contains expected resources', () async {
+    final environment = Environment.test(
       fileSystem.currentDirectory,
       outputDir: fileSystem.directory('out')..createSync(),
       defines: <String, String>{kBuildMode: 'profile'},
       artifacts: artifacts,
+      featureFlags: TestFeatureFlags(),
       processManager: processManager,
       fileSystem: fileSystem,
       logger: logger,
@@ -152,12 +154,13 @@ void main() {
     expect(fileSystem.file(fileSystem.path.join('out', 'app.so')).existsSync(), true);
   });
 
-  testWithoutContext('release bundle contains expected resources', () async {
-    final Environment environment = Environment.test(
+  test('release bundle contains expected resources', () async {
+    final environment = Environment.test(
       fileSystem.currentDirectory,
       outputDir: fileSystem.directory('out')..createSync(),
       defines: <String, String>{kBuildMode: 'release'},
       artifacts: artifacts,
+      featureFlags: TestFeatureFlags(),
       processManager: processManager,
       fileSystem: fileSystem,
       logger: logger,
@@ -172,13 +175,14 @@ void main() {
     expect(fileSystem.file(fileSystem.path.join('out', 'app.so')).existsSync(), true);
   });
 
-  testUsingContext('AndroidAot can build provided target platform', () async {
+  test('AndroidAot can build provided target platform', () async {
     processManager = FakeProcessManager.empty();
-    final Environment environment = Environment.test(
+    final environment = Environment.test(
       fileSystem.currentDirectory,
       outputDir: fileSystem.directory('out')..createSync(),
       defines: <String, String>{kBuildMode: 'release'},
       artifacts: artifacts,
+      featureFlags: TestFeatureFlags(),
       processManager: processManager,
       fileSystem: fileSystem,
       logger: logger,
@@ -194,7 +198,6 @@ void main() {
           '--deterministic',
           '--snapshot_kind=app-aot-elf',
           '--elf=${environment.buildDir.childDirectory('arm64-v8a').childFile('app.so').path}',
-          '--strip',
           environment.buildDir.childFile('app.dill').path,
         ],
       ),
@@ -202,20 +205,79 @@ void main() {
     environment.buildDir.createSync(recursive: true);
     environment.buildDir.childFile('app.dill').createSync();
     environment.buildDir.childFile('native_assets.json').createSync();
-    const AndroidAot androidAot = AndroidAot(TargetPlatform.android_arm64, BuildMode.release);
+    const androidAot = AndroidAot(TargetPlatform.android_arm64, BuildMode.release);
 
     await androidAot.build(environment);
 
     expect(processManager, hasNoRemainingExpectations);
   });
 
-  testUsingContext('AndroidAot provide code size information.', () async {
+  test('AndroidAot throws ToolExit on Linux arm64 hosts when gen_snapshot is missing', () async {
     processManager = FakeProcessManager.empty();
-    final Environment environment = Environment.test(
+    final environment = Environment.test(
+      fileSystem.currentDirectory,
+      outputDir: fileSystem.directory('out')..createSync(),
+      defines: <String, String>{kBuildMode: 'release'},
+      artifacts: _LinuxArm64GenSnapshotArtifacts(artifacts),
+      featureFlags: TestFeatureFlags(),
+      processManager: processManager,
+      fileSystem: fileSystem,
+      logger: logger,
+    );
+    environment.buildDir.createSync(recursive: true);
+    environment.buildDir.childFile('app.dill').createSync();
+    environment.buildDir.childFile('native_assets.json').createSync();
+    const androidAot = AndroidAot(TargetPlatform.android_arm64, BuildMode.release);
+
+    await expectLater(
+      androidAot.build(environment),
+      throwsToolExit(message: 'not supported on Linux arm64 hosts'),
+    );
+    expect(processManager, hasNoRemainingExpectations);
+  });
+
+  test('AndroidAot runs gen_snapshot on Linux arm64 hosts when it is present', () async {
+    processManager = FakeProcessManager.empty();
+    final environment = Environment.test(
+      fileSystem.currentDirectory,
+      outputDir: fileSystem.directory('out')..createSync(),
+      defines: <String, String>{kBuildMode: 'release'},
+      artifacts: _LinuxArm64GenSnapshotArtifacts(artifacts),
+      featureFlags: TestFeatureFlags(),
+      processManager: processManager,
+      fileSystem: fileSystem,
+      logger: logger,
+    );
+    fileSystem.file(_LinuxArm64GenSnapshotArtifacts.genSnapshotPath).createSync(recursive: true);
+    processManager.addCommand(
+      FakeCommand(
+        command: <String>[
+          _LinuxArm64GenSnapshotArtifacts.genSnapshotPath,
+          '--deterministic',
+          '--snapshot_kind=app-aot-elf',
+          '--elf=${environment.buildDir.childDirectory('arm64-v8a').childFile('app.so').path}',
+          environment.buildDir.childFile('app.dill').path,
+        ],
+      ),
+    );
+    environment.buildDir.createSync(recursive: true);
+    environment.buildDir.childFile('app.dill').createSync();
+    environment.buildDir.childFile('native_assets.json').createSync();
+    const androidAot = AndroidAot(TargetPlatform.android_arm64, BuildMode.release);
+
+    await androidAot.build(environment);
+
+    expect(processManager, hasNoRemainingExpectations);
+  });
+
+  test('AndroidAot provide code size information.', () async {
+    processManager = FakeProcessManager.empty();
+    final environment = Environment.test(
       fileSystem.currentDirectory,
       outputDir: fileSystem.directory('out')..createSync(),
       defines: <String, String>{kBuildMode: 'release', kCodeSizeDirectory: 'code_size_1'},
       artifacts: artifacts,
+      featureFlags: TestFeatureFlags(),
       processManager: processManager,
       fileSystem: fileSystem,
       logger: logger,
@@ -233,7 +295,6 @@ void main() {
           '--trace-precompiler-to=code_size_1/trace.arm64-v8a.json',
           '--snapshot_kind=app-aot-elf',
           '--elf=${environment.buildDir.childDirectory('arm64-v8a').childFile('app.so').path}',
-          '--strip',
           environment.buildDir.childFile('app.dill').path,
         ],
       ),
@@ -241,16 +302,16 @@ void main() {
     environment.buildDir.createSync(recursive: true);
     environment.buildDir.childFile('app.dill').createSync();
     environment.buildDir.childFile('native_assets.json').createSync();
-    const AndroidAot androidAot = AndroidAot(TargetPlatform.android_arm64, BuildMode.release);
+    const androidAot = AndroidAot(TargetPlatform.android_arm64, BuildMode.release);
 
     await androidAot.build(environment);
 
     expect(processManager, hasNoRemainingExpectations);
   });
 
-  testUsingContext('kExtraGenSnapshotOptions passes values to gen_snapshot', () async {
+  test('kExtraGenSnapshotOptions passes values to gen_snapshot', () async {
     processManager = FakeProcessManager.empty();
-    final Environment environment = Environment.test(
+    final environment = Environment.test(
       fileSystem.currentDirectory,
       outputDir: fileSystem.directory('out')..createSync(),
       defines: <String, String>{
@@ -260,6 +321,7 @@ void main() {
       },
       processManager: processManager,
       artifacts: artifacts,
+      featureFlags: TestFeatureFlags(),
       fileSystem: fileSystem,
       logger: logger,
     );
@@ -277,7 +339,6 @@ void main() {
           'baz=2',
           '--snapshot_kind=app-aot-elf',
           '--elf=${environment.buildDir.childDirectory('arm64-v8a').childFile('app.so').path}',
-          '--strip',
           environment.buildDir.childFile('app.dill').path,
         ],
       ),
@@ -289,61 +350,61 @@ void main() {
     await const AndroidAot(TargetPlatform.android_arm64, BuildMode.release).build(environment);
   });
 
-  testUsingContext(
-    '--no-strip in kExtraGenSnapshotOptions suppresses --strip gen_snapshot flag',
-    () async {
-      processManager = FakeProcessManager.empty();
-      final Environment environment = Environment.test(
-        fileSystem.currentDirectory,
-        outputDir: fileSystem.directory('out')..createSync(),
-        defines: <String, String>{
-          kBuildMode: 'release',
-          kExtraGenSnapshotOptions: 'foo,--no-strip,bar',
-          kTargetPlatform: 'android-arm',
-        },
-        processManager: processManager,
-        artifacts: artifacts,
-        fileSystem: fileSystem,
-        logger: logger,
-      );
-      processManager.addCommand(
-        FakeCommand(
-          command: <String>[
-            artifacts.getArtifactPath(
-              Artifact.genSnapshot,
-              platform: TargetPlatform.android_arm64,
-              mode: BuildMode.release,
-            ),
-            '--deterministic',
-            'foo',
-            'bar',
-            '--snapshot_kind=app-aot-elf',
-            '--elf=${environment.buildDir.childDirectory('arm64-v8a').childFile('app.so').path}',
-            environment.buildDir.childFile('app.dill').path,
-          ],
-        ),
-      );
-      environment.buildDir.createSync(recursive: true);
-      environment.buildDir.childFile('app.dill').createSync();
-      environment.buildDir.childFile('native_assets.json').createSync();
+  test('--strip in kExtraGenSnapshotOptions provides --strip gen_snapshot flag', () async {
+    processManager = FakeProcessManager.empty();
+    final environment = Environment.test(
+      fileSystem.currentDirectory,
+      outputDir: fileSystem.directory('out')..createSync(),
+      defines: <String, String>{
+        kBuildMode: 'release',
+        kExtraGenSnapshotOptions: 'foo,--strip,bar',
+        kTargetPlatform: 'android-arm',
+      },
+      processManager: processManager,
+      artifacts: artifacts,
+      featureFlags: TestFeatureFlags(),
+      fileSystem: fileSystem,
+      logger: logger,
+    );
+    processManager.addCommand(
+      FakeCommand(
+        command: <String>[
+          artifacts.getArtifactPath(
+            Artifact.genSnapshot,
+            platform: TargetPlatform.android_arm64,
+            mode: BuildMode.release,
+          ),
+          '--deterministic',
+          'foo',
+          '--strip',
+          'bar',
+          '--snapshot_kind=app-aot-elf',
+          '--elf=${environment.buildDir.childDirectory('arm64-v8a').childFile('app.so').path}',
+          environment.buildDir.childFile('app.dill').path,
+        ],
+      ),
+    );
+    environment.buildDir.createSync(recursive: true);
+    environment.buildDir.childFile('app.dill').createSync();
+    environment.buildDir.childFile('native_assets.json').createSync();
 
-      await const AndroidAot(TargetPlatform.android_arm64, BuildMode.release).build(environment);
-    },
-  );
+    await const AndroidAot(TargetPlatform.android_arm64, BuildMode.release).build(environment);
+  });
 
-  testWithoutContext('android aot bundle copies so from abi directory', () async {
-    final Environment environment = Environment.test(
+  test('android aot bundle copies so from abi directory', () async {
+    final environment = Environment.test(
       fileSystem.currentDirectory,
       outputDir: fileSystem.directory('out')..createSync(),
       defines: <String, String>{kBuildMode: 'release'},
       processManager: processManager,
       artifacts: artifacts,
+      featureFlags: TestFeatureFlags(),
       fileSystem: fileSystem,
       logger: logger,
     );
     environment.buildDir.createSync(recursive: true);
-    const AndroidAot androidAot = AndroidAot(TargetPlatform.android_arm64, BuildMode.release);
-    const AndroidAotBundle androidAotBundle = AndroidAotBundle(androidAot);
+    const androidAot = AndroidAot(TargetPlatform.android_arm64, BuildMode.release);
+    const androidAotBundle = AndroidAotBundle(androidAot);
     // Create required files.
     environment.buildDir
         .childDirectory('arm64-v8a')
@@ -359,12 +420,13 @@ void main() {
   });
 
   test('copyDeferredComponentSoFiles copies all files to correct locations', () {
-    final Environment environment = Environment.test(
+    final environment = Environment.test(
       fileSystem.currentDirectory,
       outputDir: fileSystem.directory('/out')..createSync(),
       defines: <String, String>{kBuildMode: 'release'},
       processManager: processManager,
       artifacts: artifacts,
+      featureFlags: TestFeatureFlags(),
       fileSystem: fileSystem,
       logger: logger,
     );
@@ -388,11 +450,11 @@ void main() {
     so6.createSync(recursive: true);
     so6.writeAsStringSync('lib3');
 
-    final List<DeferredComponent> components = <DeferredComponent>[
+    final components = <DeferredComponent>[
       DeferredComponent(name: 'component2', libraries: <String>['lib1']),
       DeferredComponent(name: 'component3', libraries: <String>['lib2']),
     ];
-    final List<LoadingUnit> loadingUnits = <LoadingUnit>[
+    final loadingUnits = <LoadingUnit>[
       LoadingUnit(id: 2, libraries: <String>['lib1'], path: '/unit2/abi1/part.so'),
       LoadingUnit(id: 3, libraries: <String>['lib2'], path: '/unit3/abi1/part.so'),
       LoadingUnit(id: 4, libraries: <String>['lib3'], path: '/unit4/abi1/part.so'),
@@ -401,7 +463,7 @@ void main() {
       LoadingUnit(id: 3, libraries: <String>['lib2'], path: '/unit3/abi2/part.so'),
       LoadingUnit(id: 4, libraries: <String>['lib3'], path: '/unit4/abi2/part.so'),
     ];
-    for (final DeferredComponent component in components) {
+    for (final component in components) {
       component.assignLoadingUnits(loadingUnits);
     }
     final Directory buildDir = fileSystem.directory('/build');
@@ -456,12 +518,13 @@ void main() {
   });
 
   test('copyDeferredComponentSoFiles copies files for only listed abis', () {
-    final Environment environment = Environment.test(
+    final environment = Environment.test(
       fileSystem.currentDirectory,
       outputDir: fileSystem.directory('/out')..createSync(),
       defines: <String, String>{kBuildMode: 'release'},
       processManager: processManager,
       artifacts: artifacts,
+      featureFlags: TestFeatureFlags(),
       fileSystem: fileSystem,
       logger: logger,
     );
@@ -485,11 +548,11 @@ void main() {
     so6.createSync(recursive: true);
     so6.writeAsStringSync('lib3');
 
-    final List<DeferredComponent> components = <DeferredComponent>[
+    final components = <DeferredComponent>[
       DeferredComponent(name: 'component2', libraries: <String>['lib1']),
       DeferredComponent(name: 'component3', libraries: <String>['lib2']),
     ];
-    final List<LoadingUnit> loadingUnits = <LoadingUnit>[
+    final loadingUnits = <LoadingUnit>[
       LoadingUnit(id: 2, libraries: <String>['lib1'], path: '/unit2/abi1/part.so'),
       LoadingUnit(id: 3, libraries: <String>['lib2'], path: '/unit3/abi1/part.so'),
       LoadingUnit(id: 4, libraries: <String>['lib3'], path: '/unit4/abi1/part.so'),
@@ -498,7 +561,7 @@ void main() {
       LoadingUnit(id: 3, libraries: <String>['lib2'], path: '/unit3/abi2/part.so'),
       LoadingUnit(id: 4, libraries: <String>['lib3'], path: '/unit4/abi2/part.so'),
     ];
-    for (final DeferredComponent component in components) {
+    for (final component in components) {
       component.assignLoadingUnits(loadingUnits);
     }
     final Directory buildDir = fileSystem.directory('/build');
@@ -536,87 +599,108 @@ void main() {
     expect(depfile.outputs[2].path, '/out/abi1/app.so-4.part.so');
   });
 
-  testUsingContext(
-    'DebugAndroidApplication with impeller and shader compilation',
-    () async {
-      // Create impellerc to work around fallback detection logic.
-      fileSystem
-          .file(artifacts.getHostArtifact(HostArtifact.impellerc))
-          .createSync(recursive: true);
+  test('DebugAndroidApplication with impeller and shader compilation', () async {
+    // Create impellerc to work around fallback detection logic.
+    fileSystem.file(artifacts.getHostArtifact(HostArtifact.impellerc)).createSync(recursive: true);
 
-      final Environment environment = Environment.test(
-        fileSystem.currentDirectory,
-        outputDir: fileSystem.directory('out')..createSync(),
-        defines: <String, String>{kBuildMode: 'debug'},
-        processManager: processManager,
-        artifacts: artifacts,
-        fileSystem: fileSystem,
-        logger: logger,
-      );
-      environment.buildDir.createSync(recursive: true);
+    final environment = Environment.test(
+      fileSystem.currentDirectory,
+      outputDir: fileSystem.directory('out')..createSync(),
+      defines: <String, String>{kBuildMode: 'debug'},
+      processManager: processManager,
+      artifacts: artifacts,
+      featureFlags: TestFeatureFlags(),
+      fileSystem: fileSystem,
+      logger: logger,
+    );
+    environment.buildDir.createSync(recursive: true);
 
-      // create pre-requisites.
-      environment.buildDir.childFile('app.dill').writeAsStringSync('abcd');
-      environment.buildDir.childFile('native_assets.json').createSync();
-      fileSystem
-          .file(artifacts.getArtifactPath(Artifact.vmSnapshotData, mode: BuildMode.debug))
-          .createSync(recursive: true);
-      fileSystem
-          .file(artifacts.getArtifactPath(Artifact.isolateSnapshotData, mode: BuildMode.debug))
-          .createSync(recursive: true);
-      fileSystem
-          .file('pubspec.yaml')
-          .writeAsStringSync('name: hello\nflutter:\n  shaders:\n    - shader.glsl');
-      fileSystem
-          .directory('.dart_tool')
-          .childFile('package_config.json')
-          .createSync(recursive: true);
-      fileSystem.file('shader.glsl').writeAsStringSync('test');
+    // create pre-requisites.
+    environment.buildDir.childFile('app.dill').writeAsStringSync('abcd');
+    environment.buildDir.childFile('native_assets.json').createSync();
+    fileSystem
+        .file(artifacts.getArtifactPath(Artifact.vmSnapshotData, mode: BuildMode.debug))
+        .createSync(recursive: true);
+    fileSystem
+        .file(artifacts.getArtifactPath(Artifact.isolateSnapshotData, mode: BuildMode.debug))
+        .createSync(recursive: true);
+    fileSystem
+        .file(artifacts.getArtifactPath(Artifact.vmserviceKernelDill, mode: BuildMode.debug))
+        .createSync(recursive: true);
+    fileSystem
+        .file('pubspec.yaml')
+        .writeAsStringSync('name: hello\nflutter:\n  shaders:\n    - shader.glsl');
+    writePackageConfigFiles(directory: fileSystem.currentDirectory, mainLibName: 'hello');
+    fileSystem.file('shader.glsl').writeAsStringSync('test');
 
-      processManager.addCommands(<FakeCommand>[
-        const FakeCommand(
-          command: <String>[
-            'HostArtifact.impellerc',
-            '--sksl',
-            '--runtime-stage-gles',
-            '--runtime-stage-gles3',
-            '--runtime-stage-vulkan',
-            '--iplr',
-            '--sl=out/flutter_assets/shader.glsl',
-            '--spirv=out/flutter_assets/shader.glsl.spirv',
-            '--input=/shader.glsl',
-            '--input-type=frag',
-            '--include=/',
-            '--include=/./shader_lib',
-          ],
-        ),
-      ]);
+    processManager.addCommands(<FakeCommand>[
+      const FakeCommand(
+        command: <String>[
+          'HostArtifact.impellerc',
+          '--sksl',
+          '--runtime-stage-gles',
+          '--runtime-stage-gles3',
+          '--runtime-stage-vulkan',
+          '--iplr',
+          '--sl=out/flutter_assets/shader.glsl',
+          '--spirv=out/flutter_assets/shader.glsl.spirv',
+          '--input=/shader.glsl',
+          '--input-type=frag',
+          '--include=/',
+          '--include=/./shader_lib',
+        ],
+      ),
+    ]);
 
-      await const DebugAndroidApplication().build(environment);
-      expect(processManager, hasNoRemainingExpectations);
+    await const DebugAndroidApplication().build(environment);
+    expect(processManager, hasNoRemainingExpectations);
 
-      expect(
-        fileSystem
-            .file(fileSystem.path.join('out', 'flutter_assets', 'isolate_snapshot_data'))
-            .existsSync(),
-        true,
-      );
-      expect(
-        fileSystem
-            .file(fileSystem.path.join('out', 'flutter_assets', 'vm_snapshot_data'))
-            .existsSync(),
-        true,
-      );
-      expect(
-        fileSystem
-            .file(fileSystem.path.join('out', 'flutter_assets', 'kernel_blob.bin'))
-            .existsSync(),
-        true,
-      );
-    },
-    overrides: <Type, Generator>{
-      FileSystem: () => fileSystem,
-      ProcessManager: () => processManager,
-    },
-  );
+    expect(
+      fileSystem
+          .file(fileSystem.path.join('out', 'flutter_assets', 'isolate_snapshot_data'))
+          .existsSync(),
+      true,
+    );
+    expect(
+      fileSystem
+          .file(fileSystem.path.join('out', 'flutter_assets', 'vm_snapshot_data'))
+          .existsSync(),
+      true,
+    );
+    expect(
+      fileSystem
+          .file(fileSystem.path.join('out', 'flutter_assets', 'kernel_blob.bin'))
+          .existsSync(),
+      true,
+    );
+  });
+}
+
+/// Places the Android gen_snapshot in a `linux-arm64` host directory, as the
+/// cached artifacts do on Linux arm64 hosts.
+class _LinuxArm64GenSnapshotArtifacts extends Fake implements Artifacts {
+  _LinuxArm64GenSnapshotArtifacts(this._delegate);
+
+  static const genSnapshotPath =
+      '/cache/artifacts/engine/android-arm64-release/linux-arm64/gen_snapshot';
+
+  final Artifacts _delegate;
+
+  @override
+  String getArtifactPath(
+    Artifact artifact, {
+    TargetPlatform? platform,
+    BuildMode? mode,
+    EnvironmentType? environmentType,
+  }) {
+    if (artifact == Artifact.genSnapshot) {
+      return genSnapshotPath;
+    }
+    return _delegate.getArtifactPath(
+      artifact,
+      platform: platform,
+      mode: mode,
+      environmentType: environmentType,
+    );
+  }
 }

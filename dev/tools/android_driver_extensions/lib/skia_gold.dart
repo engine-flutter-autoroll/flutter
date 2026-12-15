@@ -13,9 +13,11 @@ import 'dart:typed_data';
 
 import 'package:file/local.dart';
 import 'package:flutter_goldens/skia_client.dart';
+import 'package:meta/meta.dart';
 import 'package:path/path.dart' as path;
 import 'package:platform/platform.dart';
 import 'package:process/process.dart';
+import 'package:test_api/test_api.dart';
 
 import 'native_driver.dart';
 
@@ -33,7 +35,11 @@ const String _kGoldctlPresubmitKey = 'GOLD_TRYJOB';
 /// for more information.
 ///
 /// May optionally provide a [namePrefix] to be used when uploading images.
-Future<void> enableSkiaGoldComparator({String? namePrefix}) async {
+///
+/// If [localOutputDir] is provided, local screenshots downloaded from Skia Gold
+/// will be stored flat in this directory relative to the script execution path
+/// (nested subdirectories in golden file URIs are not currently supported).
+Future<void> enableSkiaGoldComparator({String? namePrefix, String? localOutputDir}) async {
   assert(
     goldenFileComparator is NaiveLocalFileComparator,
     'The flutter_goldens_fork library should be used from a *_test.dart file '
@@ -61,7 +67,7 @@ Future<void> enableSkiaGoldComparator({String? namePrefix}) async {
     '  - namePrefix:  $namePrefix\n'
     '  - isPresubmit: $isPresubmit\n',
   );
-  final SkiaGoldClient skiaGoldClient = SkiaGoldClient(
+  final skiaGoldClient = SkiaGoldClient(
     _localFs.directory(tmpDir.path),
     fs: _localFs,
     process: const LocalProcessManager(),
@@ -69,21 +75,48 @@ Future<void> enableSkiaGoldComparator({String? namePrefix}) async {
     httpClient: io.HttpClient(),
     log: io.stderr.writeln,
   );
-  await skiaGoldClient.auth();
-  goldenFileComparator = _GoldenFileComparator(
+  await enableSkiaGoldComparatorForTesting(
     skiaGoldClient,
     namePrefix: namePrefix,
-    isPresubmit: isPresubmit,
+    presubmit: isPresubmit,
+    localOutputDir: localOutputDir,
   );
 }
 
-final class _GoldenFileComparator extends GoldenFileComparator {
-  _GoldenFileComparator(this.skiaClient, {required this.isPresubmit, this.namePrefix, Uri? baseDir})
-    : baseDir = baseDir ?? Uri.parse(path.dirname(io.Platform.script.path));
+/// Configures [goldenFileComparator] to use Skia Gold (for unit testing).
+///
+/// If [localOutputDir] is provided, local screenshots downloaded from Skia Gold
+/// will be stored flat in this directory relative to the script execution path
+/// (nested subdirectories in golden file URIs are not currently supported).
+@visibleForTesting
+Future<void> enableSkiaGoldComparatorForTesting(
+  SkiaGoldClient skiaGoldClient, {
+  required bool presubmit,
+  String? namePrefix,
+  String? localOutputDir,
+}) async {
+  await skiaGoldClient.auth();
+  goldenFileComparator = _SkiaGoldComparator(
+    skiaGoldClient,
+    namePrefix: namePrefix,
+    isPresubmit: presubmit,
+    localOutputDir: localOutputDir,
+  );
+}
+
+final class _SkiaGoldComparator extends GoldenFileComparator {
+  _SkiaGoldComparator(
+    this.skiaClient, {
+    required this.isPresubmit,
+    this.namePrefix,
+    this.localOutputDir,
+    Uri? baseDir,
+  }) : baseDir = baseDir ?? Uri.directory(path.dirname(io.Platform.script.toFilePath()));
 
   final Uri baseDir;
   final SkiaGoldClient skiaClient;
   final String? namePrefix;
+  final String? localOutputDir;
   final bool isPresubmit;
 
   @override
@@ -108,8 +141,18 @@ final class _GoldenFileComparator extends GoldenFileComparator {
         io.stderr.writeln('Skia Gold comparison succeeded comparing "$golden".');
       }
       return true;
-    } else {
-      return skiaClient.imgtestAdd(golden.path, _localFs.file(goldenFile.path));
+    }
+
+    try {
+      return await skiaClient.imgtestAdd(golden.path, _localFs.file(goldenFile.path));
+    } on SkiaException catch (e) {
+      // Convert SkiaException -> TestFailure so that this class implements the
+      // contract of GoldenFileComparator, and matchesGoldenFile() converts the
+      // TestFailure into a standard reported test error (with a better stack
+      // trace, for example).
+      //
+      // https://github.com/flutter/flutter/issues/162621
+      throw TestFailure('$e');
     }
   }
 
@@ -123,6 +166,10 @@ final class _GoldenFileComparator extends GoldenFileComparator {
   }
 
   io.File _getGoldenFile(Uri uri) {
+    if (localOutputDir != null) {
+      final String fileName = uri.pathSegments.last;
+      return io.File(path.join(baseDir.toFilePath(), localOutputDir, fileName));
+    }
     return io.File.fromUri(baseDir.resolveUri(uri));
   }
 
@@ -132,6 +179,6 @@ final class _GoldenFileComparator extends GoldenFileComparator {
       'Golden files in the Flutter framework must end with the file extension '
       '.png.',
     );
-    return Uri.parse(<String>[if (namePrefix != null) namePrefix!, golden.toString()].join('.'));
+    return Uri.parse(<String>[?namePrefix, golden.toString()].join('.'));
   }
 }

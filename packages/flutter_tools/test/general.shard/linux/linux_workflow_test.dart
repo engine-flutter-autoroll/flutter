@@ -18,8 +18,8 @@ void main() {
   final FeatureFlags enabledFlags = TestFeatureFlags(isLinuxEnabled: true);
   final FeatureFlags disabledFlags = TestFeatureFlags();
 
-  testWithoutContext('Applies to Linux platform', () {
-    final LinuxWorkflow linuxWorkflow = LinuxWorkflow(platform: linux, featureFlags: enabledFlags);
+  test('Applies to Linux platform', () {
+    final linuxWorkflow = LinuxWorkflow(platform: linux, featureFlags: enabledFlags);
 
     expect(linuxWorkflow.appliesToHostPlatform, true);
     expect(linuxWorkflow.canLaunchDevices, true);
@@ -27,11 +27,8 @@ void main() {
     expect(linuxWorkflow.canListEmulators, false);
   });
 
-  testWithoutContext('Does not apply to non-Linux platform', () {
-    final LinuxWorkflow linuxWorkflow = LinuxWorkflow(
-      platform: notLinux,
-      featureFlags: enabledFlags,
-    );
+  test('Does not apply to non-Linux platform', () {
+    final linuxWorkflow = LinuxWorkflow(platform: notLinux, featureFlags: enabledFlags);
 
     expect(linuxWorkflow.appliesToHostPlatform, false);
     expect(linuxWorkflow.canLaunchDevices, false);
@@ -39,8 +36,8 @@ void main() {
     expect(linuxWorkflow.canListEmulators, false);
   });
 
-  testWithoutContext('Does not apply when the Linux desktop feature is disabled', () {
-    final LinuxWorkflow linuxWorkflow = LinuxWorkflow(platform: linux, featureFlags: disabledFlags);
+  test('Does not apply when the Linux desktop feature is disabled', () {
+    final linuxWorkflow = LinuxWorkflow(platform: linux, featureFlags: disabledFlags);
 
     expect(linuxWorkflow.appliesToHostPlatform, false);
     expect(linuxWorkflow.canLaunchDevices, false);
